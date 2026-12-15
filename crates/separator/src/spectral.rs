@@ -19,6 +19,10 @@ pub enum SeparationError {
     InvalidInput(String),
     /// The source file is unreadable, corrupt or in an unsupported format.
     Decode(String),
+    /// A separation model cannot be used: its manifest is invalid, its weights
+    /// or runtime library are missing, its hash differs, or its inputs and
+    /// outputs differ from the manifest.
+    ModelUnavailable(String),
 }
 
 impl std::fmt::Display for SeparationError {
@@ -28,6 +32,7 @@ impl std::fmt::Display for SeparationError {
             Self::Backend(msg) => write!(f, "vocal separation failed: {msg}"),
             Self::InvalidInput(msg) => write!(f, "vocal separation input invalid: {msg}"),
             Self::Decode(msg) => write!(f, "audio decoding failed: {msg}"),
+            Self::ModelUnavailable(msg) => write!(f, "separation model unavailable: {msg}"),
         }
     }
 }

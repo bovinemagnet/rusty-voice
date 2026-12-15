@@ -57,6 +57,12 @@ jobs:
       - name: Run deterministic workspace tests
         run: cargo test --workspace --locked
 
+      - name: Check separator ONNX backend clippy warnings
+        run: cargo clippy -p rusty-voice-separator --features onnx --all-targets --locked -- -D warnings
+
+      - name: Run separator ONNX backend deterministic tests
+        run: cargo test -p rusty-voice-separator --features onnx --locked
+
       - name: Run PRD acceptance replay tests
         run: cargo test -p rusty-voice-fixtures --test prd_acceptance --locked
 

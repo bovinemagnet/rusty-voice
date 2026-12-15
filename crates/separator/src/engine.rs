@@ -33,6 +33,7 @@ pub trait ModelRunner: Send + Sync {
     fn segment_frames(&self) -> usize;
 
     /// Planar normalised stereo in, planar stereo vocal estimate out, both `segment_frames` long.
+    /// The engine has already normalised the input; runners must not normalise again.
     fn run_segment(
         &self,
         left: &[f32],
@@ -177,9 +178,15 @@ impl<R: ModelRunner> VocalSeparator for SegmentEngine<R> {
         let mut left = resample_planar(&left, sample_rate_hz, model_rate_hz, model_frames);
         let mut right = resample_planar(&right, sample_rate_hz, model_rate_hz, model_frames);
 
-        let (mean, std) = normalisation_stats(&left, &right);
-        normalise(&mut left, mean, std);
-        normalise(&mut right, mean, std);
+        let mix_mono: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| 0.5 * (l + r))
+            .collect();
+        let (mean, std) = normalise(&mix_mono);
+        drop(mix_mono);
+        apply_normalisation(&mut left, mean, std);
+        apply_normalisation(&mut right, mean, std);
 
         let (mut vocal_left, mut vocal_right) =
             self.run_segments(&left, &right, cancel_flag, on_progress)?;
@@ -209,25 +216,26 @@ impl<R: ModelRunner> VocalSeparator for SegmentEngine<R> {
     }
 }
 
-/// Mean and standard deviation of the mono mixture `(left + right) / 2`, as in
-/// demucs `apply_model`. A deviation below `1e-8` is replaced by `1.0`.
-fn normalisation_stats(left: &[f32], right: &[f32]) -> (f32, f32) {
-    let n = left.len();
-    let mono = || {
-        left.iter()
-            .zip(right)
-            .map(|(&l, &r)| 0.5 * (f64::from(l) + f64::from(r)))
-    };
-    let mean = mono().sum::<f64>() / n.max(1) as f64;
+/// Mean and standard deviation of the mono mixture, as in demucs `apply_model`.
+///
+/// The engine is the only layer that normalises: model runners receive the
+/// normalised segments and must not normalise again. A deviation below
+/// `1e-8` (silence) is replaced by `1.0`, so the result is always at least `1e-8`.
+pub(crate) fn normalise(mix_mono: &[f32]) -> (f32, f32) {
+    let n = mix_mono.len();
+    let mean = mix_mono.iter().map(|&m| f64::from(m)).sum::<f64>() / n.max(1) as f64;
     // Unbiased estimator, matching `torch.Tensor.std`.
-    let variance =
-        mono().map(|m| (m - mean).powi(2)).sum::<f64>() / n.saturating_sub(1).max(1) as f64;
+    let variance = mix_mono
+        .iter()
+        .map(|&m| (f64::from(m) - mean).powi(2))
+        .sum::<f64>()
+        / n.saturating_sub(1).max(1) as f64;
     let std = variance.sqrt();
     let std = if std < MIN_STD { 1.0 } else { std };
     (mean as f32, std as f32)
 }
 
-fn normalise(samples: &mut [f32], mean: f32, std: f32) {
+fn apply_normalisation(samples: &mut [f32], mean: f32, std: f32) {
     samples.iter_mut().for_each(|s| *s = (*s - mean) / std);
 }
 
@@ -414,6 +422,21 @@ mod tests {
                 assert!((stems.accompaniment_stereo[2 * i + c] - expected).abs() <= 1e-5);
             }
         }
+    }
+
+    #[test]
+    fn normalise_guards_zero_std() {
+        let (mean, std) = normalise(&[0.3_f32; 1_000]);
+        assert!((mean - 0.3).abs() <= 1e-6, "mean {mean}");
+        assert_eq!(std, 1.0, "silence is not scaled");
+
+        let (mean, std) = normalise(&[1.0, -1.0, 1.0, -1.0]);
+        assert!(mean.abs() <= 1e-6, "mean {mean}");
+        // Unbiased, as `torch.Tensor.std`: sqrt(4 / 3).
+        assert!((std - (4.0_f32 / 3.0).sqrt()).abs() <= 1e-6, "std {std}");
+
+        let (mean, std) = normalise(&[]);
+        assert_eq!((mean, std), (0.0, 1.0));
     }
 
     #[test]
