@@ -44,6 +44,10 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in step with rust-toolchain.toml; @master needs an explicit toolchain.
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -127,6 +131,10 @@ jobs:
 
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
+        with:
+          # Keep in step with rust-toolchain.toml; @master needs an explicit toolchain.
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
 
       - name: Run ignored hardware audio tests
         run: cargo test -p rusty-voice-audio --locked -- --ignored --nocapture
