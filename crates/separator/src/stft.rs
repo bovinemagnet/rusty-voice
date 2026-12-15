@@ -219,4 +219,104 @@ mod tests {
         // four overlapping ones contribute, and they carry half the envelope.
         assert!((y[0] - 0.5 * x[0]).abs() <= 1e-5, "{} vs {}", y[0], x[0]);
     }
+
+    /// Start, in input samples, of the window of `_spec` frame `k`. That frame is
+    /// `torch.stft` frame `k + 2` of the signal reflect-padded by `3 * hop / 2`
+    /// on the left and centre-padded by `n_fft / 2`, so it starts at
+    /// `(k + 2) * hop - n_fft / 2 - 3 * hop / 2 = k * hop - 3 * hop / 2`.
+    fn frame_start(k: usize) -> f64 {
+        k as f64 * HOP as f64 - 1.5 * HOP as f64
+    }
+
+    #[test]
+    fn stft_of_impulse_matches_demucs_framing_window_and_sign() {
+        // For a unit impulse at sample m, frame k windows x[s_k .. s_k + N] with
+        // s_k = frame_start(k). With the periodic Hann w[i] = sin²(πi / N),
+        // `normalized=True` (1 / sqrt(N)) and torch's forward kernel e^{-j2πbi/N}:
+        //   z[k][b] = w[m - s_k] / sqrt(N) · e^{-j2πb(m - s_k)/N}  if s_k <= m < s_k + N,
+        //   z[k][b] = 0 otherwise.
+        // The impulse is far from both ends, so the reflect padding holds no copy of it.
+        let len = 16 * HOP;
+        let m = 5_000;
+        let mut x = vec![0.0_f32; len];
+        x[m] = 1.0;
+
+        let spec = stft(&x, N_FFT, HOP);
+
+        let n = N_FFT as f64;
+        let mut frames_hit = 0;
+        for (k, frame) in spec.iter().enumerate() {
+            let offset = m as f64 - frame_start(k);
+            let inside = (0.0..n).contains(&offset);
+            frames_hit += usize::from(inside && offset > 0.0);
+            for (b, &got) in frame.iter().enumerate() {
+                let expected = if inside {
+                    let w = (std::f64::consts::PI * offset / n).sin().powi(2);
+                    let phase = -2.0 * std::f64::consts::PI * b as f64 * offset / n;
+                    Complex::new(w * phase.cos(), w * phase.sin()) / n.sqrt()
+                } else {
+                    Complex::new(0.0, 0.0)
+                };
+                let error = Complex::new(f64::from(got.re), f64::from(got.im)) - expected;
+                assert!(
+                    error.norm() <= 1e-6,
+                    "frame {k} bin {b}: {got} vs {expected}"
+                );
+            }
+        }
+        assert_eq!(
+            frames_hit, 4,
+            "a hop of N / 4 puts the impulse in four frames"
+        );
+    }
+
+    #[test]
+    fn stft_of_bin_centred_cosine_has_demucs_magnitude_and_phase() {
+        // x[n] = A cos(2π b0 n / N). In frame k the windowed segment is
+        // A cos(2π b0 i / N + θ_k) with θ_k = 2π b0 s_k / N. Its positive-frequency
+        // half (A/2) e^{jθ_k} e^{j2π b0 i/N} transforms to (A/2) e^{jθ_k} W(b - b0),
+        // where the periodic Hann has W(0) = N/2, W(±1) = -N/4 and W = 0 elsewhere;
+        // the negative-frequency half lands at -b0 ± 1, far away. After 1 / sqrt(N):
+        //   z[k][b0] = A sqrt(N) / 4 · e^{jθ_k},  z[k][b0 ± 1] = -A sqrt(N) / 8 · e^{jθ_k},
+        // and every other bin is zero. For b0 = 101, θ_k = π/4 + kπ/2 (mod 2π), so the
+        // imaginary part is non-zero and changes sign if the spectrum is conjugated.
+        let len = 16 * HOP;
+        let (amplitude, b0) = (0.5, 101);
+        let n = N_FFT as f64;
+        let x: Vec<f32> = (0..len)
+            .map(|i| {
+                (amplitude * (2.0 * std::f64::consts::PI * b0 as f64 * i as f64 / n).cos()) as f32
+            })
+            .collect();
+
+        let spec = stft(&x, N_FFT, HOP);
+
+        // Interior frames only: the window lies inside the signal, away from the padding.
+        let interior =
+            (0..spec.len()).filter(|&k| frame_start(k) >= 0.0 && frame_start(k) + n <= len as f64);
+        let mut checked = 0;
+        for k in interior {
+            // θ_k = 2π b0 s_k / N, which is π/4 + kπ/2 (mod 2π) for b0 = 101.
+            let theta = 2.0 * std::f64::consts::PI * b0 as f64 * frame_start(k) / n;
+            assert!(
+                theta.sin().abs() > 0.7,
+                "frame {k}: imaginary part must be non-zero"
+            );
+            let peak = Complex::from_polar(amplitude * n.sqrt() / 4.0, theta);
+            for (b, &got) in spec[k].iter().enumerate() {
+                let expected = match b.abs_diff(b0) {
+                    0 => peak,
+                    1 => -peak / 2.0,
+                    _ => Complex::new(0.0, 0.0),
+                };
+                let error = Complex::new(f64::from(got.re), f64::from(got.im)) - expected;
+                assert!(
+                    error.norm() <= 2e-4,
+                    "frame {k} bin {b}: {got} vs {expected}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 12, "frames 2..=13 lie inside the signal");
+    }
 }
