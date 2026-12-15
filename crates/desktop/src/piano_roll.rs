@@ -667,6 +667,8 @@ pub fn draw_song_overview(
     let pal = Palette::for_contrast(high_contrast);
     let desired = Vec2::new(ui.available_width().max(400.0), 54.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Song overview"));
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, CornerRadius::same(4), pal.ruler_bg);

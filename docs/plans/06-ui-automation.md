@@ -1,6 +1,6 @@
 # Plan 6 — Shared UI journeys and frontend comparison
 
-Status: implementation authorized. Requirements: LIB-01/02, PRO-01, AUD-02/04, PRA-01–04, SCO-01, HIS-01, PRD section 3. Depends on Plan 1's injectable controller; provides the automated acceptance gate for Plan 5. Automatic testing is the first migration criterion.
+Status (16 December 2026): shared contract, seven egui journeys, outcome comparator, CI reports and opt-in native macOS smoke runner implemented. Native execution is blocked locally by Accessibility permission; Windows/Linux native adapters, visual/performance qualification and GPUI adapter remain open. See [runnable commands and coverage](../testing/ui-automation.md). Requirements: LIB-01/02, PRO-01, AUD-02/04, PRA-01–04, SCO-01, HIS-01, PRD section 3. Depends on Plan 1's injectable controller; provides the automated acceptance gate for Plan 5. Automatic testing is the first migration criterion.
 
 ## Contract
 

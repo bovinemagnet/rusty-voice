@@ -151,6 +151,12 @@ impl UiTestEnvironment {
         let profiles = db.list_profiles().map_err(|e| e.to_string())?;
         let mut ev = Evidence {
             tracks: tracks.len(),
+            playing: self.telemetry.playing,
+            monitoring: self.telemetry.monitoring_enabled,
+            pending_reviews: db
+                .list_pending_reanalyses()
+                .map_err(|e| e.to_string())?
+                .len(),
             original_unchanged: compute_file_sha256(&self.fixture).map_err(|e| e.to_string())?
                 == self.original_hash,
             reduced_motion: db
@@ -165,10 +171,22 @@ impl UiTestEnvironment {
                 let attempts = db.list_attempts(&p.id, &t.id).map_err(|e| e.to_string())?;
                 ev.attempts += attempts.len();
                 ev.overall_score = attempts.first().and_then(|a| a.summary.overall_score);
-                ev.presets += db
-                    .list_presets(&p.id, &t.id)
+                let presets = db.list_presets(&p.id, &t.id).map_err(|e| e.to_string())?;
+                ev.presets += presets.len();
+                ev.saved_loop = presets.last().and_then(|p| {
+                    p.loop_start_frame.zip(p.loop_end_frame).map(|(a, b)| {
+                        (
+                            a as f64 / p.loop_sample_rate_hz as f64,
+                            b as f64 / p.loop_sample_rate_hz as f64,
+                        )
+                    })
+                });
+                if let Some(rev) = db
+                    .get_latest_melody_revision(&t.id)
                     .map_err(|e| e.to_string())?
-                    .len();
+                {
+                    ev.approved_notes += rev.notes.iter().filter(|n| n.user_approved).count();
+                }
             }
         }
         Ok(ev)
@@ -339,6 +357,53 @@ impl UiDriver for EguiDriver {
                 }
                 self.tick(vec![], false);
             }
+            Action::DragOverview { from, to } => {
+                if !(0.0..=1.0).contains(from) || !(0.0..=1.0).contains(to) {
+                    return Err("drag fractions outside viewport".into());
+                }
+                let ids: Vec<_> = self
+                    .nodes
+                    .iter()
+                    .filter(|(_, n)| self.name(n).as_deref() == Some("Song overview"))
+                    .map(|(id, _)| *id)
+                    .collect();
+                if ids.len() != 1 {
+                    return Err("missing or ambiguous overview".into());
+                }
+                let b = self.nodes[&ids[0]]
+                    .bounds()
+                    .ok_or("overview bounds missing")?;
+                let pos = |t: f32| {
+                    pos2(
+                        (b.x0 + (b.x1 - b.x0) * t as f64) as f32,
+                        ((b.y0 + b.y1) / 2.0) as f32,
+                    )
+                };
+                self.tick(vec![Event::PointerMoved(pos(*from))], false);
+                self.tick(
+                    vec![Event::PointerButton {
+                        pos: pos(*from),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    false,
+                );
+                // Cross the drag threshold before moving to the final position.
+                for t in [*from + (*to - *from) * 0.05, *to] {
+                    self.tick(vec![Event::PointerMoved(pos(t))], false);
+                }
+                self.tick(
+                    vec![Event::PointerButton {
+                        pos: pos(*to),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    false,
+                );
+                self.tick(vec![], false);
+            }
             Action::Text { field, value } => {
                 let id = self.find(field, false, AxAction::Focus)?;
                 self.ax(id, AxAction::Focus);
@@ -367,10 +432,14 @@ impl UiDriver for EguiDriver {
                 self.tick(vec![], false);
             }
             Action::Restart => {
-                let new = Self::new(&self.env.root)?;
+                let mut new = Self::new(&self.env.root)?;
+                // Preserve the initial digest across restarts so a rewritten
+                // original cannot become the new expected fixture.
+                new.env.original_hash = self.env.original_hash.clone();
                 *self = new;
             }
             _ => {
+                self.env.pump();
                 self.env.stimulus(a)?;
                 self.tick(vec![], false);
                 self.tick(vec![], false);
@@ -400,8 +469,8 @@ impl UiDriver for EguiDriver {
             .values()
             .filter(|n| !n.is_hidden())
             .filter_map(|n| {
-                n.label().or(n.value()).map(|name| Element {
-                    name: name.into(),
+                self.name(n).map(|name| Element {
+                    name,
                     role: format!("{:?}", n.role()),
                     enabled: !n.is_disabled(),
                     checked: n.toggled().map(|t| t == Toggled::True),

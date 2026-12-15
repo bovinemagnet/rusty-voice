@@ -25,6 +25,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Launch Desktop App
 
+UI-driven journeys and frontend comparison commands are documented in
+[UI automation](docs/testing/ui-automation.md). The shared suite is designed for
+both the current egui UI and a future GPUI driver.
+
 ```bash
 cargo run -p rusty-voice-desktop --bin rusty-voice
 ```

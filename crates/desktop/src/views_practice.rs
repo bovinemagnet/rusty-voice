@@ -261,11 +261,13 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
 
         // Save loop & key preset (PRA-04 / Core Journey 1 & 2)
         ui.separator();
+        let loop_name_label = ui.label("Loop name");
         ui.add(
             egui::TextEdit::singleline(&mut ctrl.loop_preset_name)
                 .desired_width(110.0)
                 .hint_text("Loop name"),
-        );
+        )
+        .labelled_by(loop_name_label.id);
         if ui.button("Save Loop / Key").clicked() {
             ctrl.save_current_preset();
         }

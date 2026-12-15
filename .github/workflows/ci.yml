@@ -75,6 +75,24 @@ jobs:
       - name: Run desktop headless controller & semantic UI tests
         run: cargo test -p rusty-voice-desktop --locked
 
+      - name: Check UI automation code
+        run: cargo clippy -p rusty-voice-desktop --features ui-test --all-targets --locked -- -D warnings
+
+      - name: Run shared UI journeys
+        run: cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked
+
+      - name: Record frontend comparison baseline
+        if: ${{ !cancelled() }}
+        run: cargo run -p rusty-voice-desktop --features ui-test --example ui_compare --locked -- egui --output ui-artifacts
+
+      - name: Upload UI journey evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-journeys-egui-${{ matrix.os }}
+          path: ui-artifacts/
+          if-no-files-found: error
+
       - name: Assemble staged package and run compiled binary offline smoke check
         shell: bash
         run: |

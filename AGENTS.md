@@ -37,6 +37,8 @@ Inject clocks, device events, analysis workers, and storage boundaries so compon
 
 Every implementation plan must name requirement IDs, affected components, dependencies, test seams, red/green/refactor steps, acceptance tests, commands, and remaining hardware or corpus validation. PRs report the initial regression failure and final checks, including skipped or blocked validation. Do not weaken an assertion or fixture to make a regression pass without explaining the corrected contract.
 
+For UI changes, run `cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked`. Reuse the toolkit-independent scenarios in `crates/ui-test` for new frontends; actions must traverse rendered controls rather than calling controller methods. Keep native-window and headless results distinct. See `docs/testing/ui-automation.md` for comparison reports and native smoke requirements.
+
 Cover the PRD's mandatory regressions: pitch conversion, duration-weighted fit, silence, seek/loop resets, and device loss. Use rights-cleared audio fixtures. Treat performance and accuracy gates as proposed targets until measured on documented hardware.
 
 ## Commit & Pull Request Guidelines
