@@ -14,5 +14,6 @@ Before claiming P0 public release readiness, record measurements on the PRD hard
 1. Run `packaging/smoke-check.sh` offline on a clean user profile.
 2. Verify VoiceOver (macOS), Narrator (Windows), and Orca (Linux) keyboard-only journeys, high DPI, large text, contrast, and reduced motion.
 3. Measure p95 live trace latency (<=100 ms), p95 calibrated timing error across 10 minutes (<=30 ms), and a 30-minute wired session without dropouts (Bluetooth tested separately).
-4. Evaluate held-out mixed-song corpus via `cargo run --release -p rusty-voice-fixtures --example eval_corpus -- <manifest.json> --check-gates`.
+4. Evaluate held-out mixed-song corpus via `cargo run --release -p rusty-voice-fixtures --example eval_corpus -- <manifest.json> --check-gates` (add `--features separator-onnx` and `--separator-model <manifest.json>` to compare a model backend).
+4a. Evaluate separation quality and cost per backend with `cargo run --release -p rusty-voice-separator --example eval_separation -- <corpus.json> [--model <manifest.json>]` (build with `--features onnx` for `--model`); record peak memory for a 4-minute track with `/usr/bin/time -l` (macOS) or `/usr/bin/time -v` (Linux). A missing corpus, model or asset reports blocked or failed, never pass.
 5. Verify >=8/10 first-time users complete import -> sing -> retry without assistance.

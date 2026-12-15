@@ -363,6 +363,45 @@ Otherwise ship the spectral backend and offer the model as an optional local ins
 - `eval_separation` and `eval_corpus --separator-model` have produced recorded results for both backends.
 - The backend selection gate below has a written decision.
 
+## Evidence
+
+Recorded after Task 7 (15 December 2026). Nothing below is a measurement of separation quality: no rights-cleared corpus with aligned isolated vocals, no model, no ONNX Runtime library and no PRD reference machine was available when the code landed.
+
+| Item | Status | Detail |
+|---|---|---|
+| Separation SDR on the held-out split | BLOCKED | No rights-cleared corpus with aligned vocals. Run `eval_separation` per backend once one exists. |
+| Model parity with upstream demucs (Task 6 parity test, 40 dB) | BLOCKED | No model, ONNX Runtime or upstream demucs reference available. |
+| CPU time and peak memory, 4-minute track, per reference machine | BLOCKED | Commands below; nothing recorded for the Mac mini M4, Windows x64 or Linux x86-64. |
+| Downstream melody and false-target gates with `eval_corpus --separator-model` | BLOCKED | Needs the corpus, a model and the `separator-onnx` feature. |
+| Weight licence | Unresolved | The HTDemucs weights are stated "for scientific purposes" by the Demucs author; that is not a distribution licence. No model is adopted and none is bundled. |
+| Model size | Not recorded | No model adopted. |
+
+**Known parity risk.** The segment engine cross-fades overlapping segments linearly and zero-pads the last segment. Upstream demucs `apply_model` uses triangular weighting. If a real parity run falls below 40 dB, the fix is localised in the engine's `segment_weights`.
+
+**Commands to run on each reference machine** (4-minute track, release build):
+
+```bash
+# macOS: peak resident set size is "maximum resident set size" (bytes)
+/usr/bin/time -l cargo run --release -p rusty-voice-separator --features onnx \
+  --example eval_separation -- corpus.json --model model.json > report-model.json
+# Linux: peak is "Maximum resident set size (kbytes)"
+/usr/bin/time -v cargo run --release -p rusty-voice-separator --features onnx \
+  --example eval_separation -- corpus.json --model model.json > report-model.json
+# Spectral backend, same corpus
+/usr/bin/time -l cargo run --release -p rusty-voice-separator \
+  --example eval_separation -- corpus.json > report-spectral.json
+# Downstream gates per backend
+cargo run --release -p rusty-voice-fixtures --example eval_corpus -- mixed.json --check-gates
+cargo run --release -p rusty-voice-fixtures --features separator-onnx --example eval_corpus -- \
+  mixed.json --check-gates --separator-model model.json
+```
+
+The report carries wall time, real-time factor, the backend `algorithm_version` and the runtime OS and CPU. Peak memory is not measured in code; take it from `time`. Run once for a 4-minute track on its own, because `time` covers the whole process.
+
+**Smoke test, not evidence.** `eval_separation` was run end to end on the spectral backend against a four-second synthetic corpus (a 220 Hz sine as the vocal plus a 660 Hz sine as accompaniment, two tracks, one per split) generated in a scratch directory. It proved the CLI, hashing, decoding, per-track output and the evaluation-only aggregate work. Its SDR figures describe a synthetic sine, not singing, and must not be cited. Empty corpora and `--model` without the `onnx` feature exit with code 2.
+
+**Backend decision.** `spectral-center-v1` remains the default. No model backend meets the selection gate: licence, downstream gates, SDR improvement and per-machine CPU and memory are all unestablished. The ONNX backend stays an opt-in feature, and the model an optional local install under PRD §8, until all four gate conditions are met on recorded evidence.
+
 ## Follow-on work (not in this plan)
 
 Wiring a configured model into `desktop` (settings, availability message under PRA-02, background loading) and making `library` choose a backend per analysis. Plan 3 slices 2 and 4 already own cancellation and the publication paths.
