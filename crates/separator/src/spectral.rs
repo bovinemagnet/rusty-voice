@@ -17,6 +17,8 @@ pub enum SeparationError {
     Backend(String),
     /// The supplied audio cannot be separated (for example, odd-length interleaved stereo).
     InvalidInput(String),
+    /// The source file is unreadable, corrupt or in an unsupported format.
+    Decode(String),
 }
 
 impl std::fmt::Display for SeparationError {
@@ -25,6 +27,7 @@ impl std::fmt::Display for SeparationError {
             Self::Cancelled => write!(f, "vocal separation cancelled"),
             Self::Backend(msg) => write!(f, "vocal separation failed: {msg}"),
             Self::InvalidInput(msg) => write!(f, "vocal separation input invalid: {msg}"),
+            Self::Decode(msg) => write!(f, "audio decoding failed: {msg}"),
         }
     }
 }

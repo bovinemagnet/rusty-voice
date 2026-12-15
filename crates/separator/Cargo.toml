@@ -7,3 +7,21 @@ license.workspace = true
 [dependencies]
 rubato = "5.1.1"
 rustfft = { workspace = true }
+symphonia = { workspace = true, optional = true }
+
+[dev-dependencies]
+hound = "3.5.1"
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+
+[features]
+default = ["files"]
+files = ["dep:symphonia"]
+
+[[test]]
+name = "files"
+required-features = ["files"]
+
+[[example]]
+name = "separate"
+required-features = ["files"]

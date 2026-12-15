@@ -5,9 +5,14 @@
 //! extracted as an independent module.
 
 mod engine;
+#[cfg(feature = "files")]
+mod files;
 pub mod metrics;
 mod resample;
 mod spectral;
 
 pub use engine::{ModelRunner, SegmentEngine};
 pub use spectral::{SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator};
+
+#[cfg(feature = "files")]
+pub use files::{DecodedSource, decode_file, separate_file};
