@@ -63,6 +63,12 @@ jobs:
       - name: Run separator ONNX backend deterministic tests
         run: cargo test -p rusty-voice-separator --features onnx --locked
 
+      - name: Check fixtures with separator ONNX backend clippy warnings
+        run: cargo clippy -p rusty-voice-fixtures --features separator-onnx --all-targets --locked -- -D warnings
+
+      - name: Run fixtures tests with separator ONNX backend
+        run: cargo test -p rusty-voice-fixtures --features separator-onnx --locked
+
       - name: Run PRD acceptance replay tests
         run: cargo test -p rusty-voice-fixtures --test prd_acceptance --locked
 

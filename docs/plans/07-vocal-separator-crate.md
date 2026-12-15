@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: proposed. Requirements: ANA-01, ANA-02 (separation quality feeds evidence states), PRA-02 (reduced-vocal stems), LIB-03 (cancellation), PRD §7.3 (alignment counted once), §8 (local inference, offline model installation, privacy), §9 (file compatibility, responsiveness), §11 (licence review). Depends on nothing; it refines Plan 3 slice 1 by giving the separator its own crate and evaluation. Melody, key and note detection stay in `analysis`.
+Status: implemented on branch feature/vocal-separator; evidence gates BLOCKED (see Evidence). Requirements: ANA-01, ANA-02 (separation quality feeds evidence states), PRA-02 (reduced-vocal stems), LIB-03 (cancellation), PRD §7.3 (alignment counted once), §8 (local inference, offline model installation, privacy), §9 (file compatibility, responsiveness), §11 (licence review). Depends on nothing; it refines Plan 3 slice 1 by giving the separator its own crate and evaluation. Melody, key and note detection stay in `analysis`.
 
 **Goal:** Create `crates/separator` (`rusty-voice-separator`), a leaf crate whose only job is to separate the vocal from the accompaniment in WAV, FLAC and MP3 sources. It must run both as part of the app and later as an independent module.
 
@@ -117,14 +117,14 @@ Status: proposed. Requirements: ANA-01, ANA-02 (separation quality feeds evidenc
 
 **Interfaces:** Consumes the existing `VocalSeparator` and `SpectralCenterVocalSeparator`. Produces tests that move unchanged in Task 2.
 
-- [ ] **Step 1: Add characterisation tests** (they must pass on current code; this is not a red step):
+- [x] **Step 1: Add characterisation tests** (they must pass on current code; this is not a red step):
   - `output_lengths_match_input_at_44100_and_48000`: 3.0 s of stereo noise at each rate; `vocal_mono.len() == frames` and `accompaniment_stereo.len() == 2 * frames`.
   - `accompaniment_is_input_minus_vocal`: the per-sample check above, within 1e-5.
   - `empty_input_returns_empty_stems`: `vocal_mono.is_empty()`, `algorithm_version == "spectral-center-v1"`.
   - `preset_cancel_flag_returns_cancelled`: a flag set before the call gives `Err(SeparationError::Cancelled)`.
   - `dual_mono_input_returns_band_limited_mix`: pins today's behaviour (decision 2). Assert the RMS of the vocal is at least 0.5 of the in-band mono RMS.
-- [ ] **Step 2: Run** `cargo test -p rusty-voice-analysis separator`. Expected: all pass. If one fails, record the actual behaviour in the test and its name rather than "fixing" it.
-- [ ] **Step 3: Commit** `Characterise spectral vocal separator before extraction`.
+- [x] **Step 2: Run** `cargo test -p rusty-voice-analysis separator`. Expected: all pass. If one fails, record the actual behaviour in the test and its name rather than "fixing" it.
+- [x] **Step 3: Commit** `Characterise spectral vocal separator before extraction`.
 
 ### Task 2: Extract `rusty-voice-separator` and make the trait fallible with progress
 
@@ -153,15 +153,15 @@ pub struct SpectralCenterVocalSeparator; // ALGORITHM_VERSION unchanged
 
 `analysis` re-exports all four names, so `library/cache.rs`, `desktop/worker.rs`, `library/tests/db_contracts.rs` and `fixtures` do not change. Odd-length interleaved input gives `InvalidInput`.
 
-- [ ] **Step 1: Red.** In `spectral.rs`, add tests `odd_length_interleaved_is_invalid_input` and `progress_is_monotonic_and_ends_at_one`. In `analysis` (`melody.rs` tests), add `full_mix_with_empty_center_dominance_still_tracks`: a stub `VocalSeparator` returns the mono mix as the vocal, an empty dominance array and `hop_size` 512, and a sung 220 Hz tone still produces voiced frames. Run `cargo test -p rusty-voice-separator`. Expected: compile failure, because the new signature does not exist yet.
-- [ ] **Step 2: Green.**
+- [x] **Step 1: Red.** In `spectral.rs`, add tests `odd_length_interleaved_is_invalid_input` and `progress_is_monotonic_and_ends_at_one`. In `analysis` (`melody.rs` tests), add `full_mix_with_empty_center_dominance_still_tracks`: a stub `VocalSeparator` returns the mono mix as the vocal, an empty dominance array and `hop_size` 512, and a sung 220 Hz tone still produces voiced frames. Run `cargo test -p rusty-voice-separator`. Expected: compile failure, because the new signature does not exist yet.
+- [x] **Step 2: Green.**
   - Move the code and Task 1 tests.
   - Replace the old `separate_stereo` and `separate_stereo_cancellable` pair with the single fallible method.
   - Report progress every 16 hops.
   - In `melody.rs:174`, map separator progress into the existing 0.05–0.35 band: `0.05 + 0.30 * p`.
-- [ ] **Step 3: Refactor.** Keep the re-export list in one `pub use` in `analysis/src/lib.rs`, have `melody.rs` import from the separator crate through it, and keep the moved tests unchanged.
-- [ ] **Step 4: Verify** `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all -- --check`. Expected: every pre-existing test passes unchanged, and `cargo tree -p rusty-voice-separator` shows no `rusty-voice-*` dependency.
-- [ ] **Step 5: Commit** `Extract vocal separator into standalone crate (ANA-01)`.
+- [x] **Step 3: Refactor.** Keep the re-export list in one `pub use` in `analysis/src/lib.rs`, have `melody.rs` import from the separator crate through it, and keep the moved tests unchanged.
+- [x] **Step 4: Verify** `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo fmt --all -- --check`. Expected: every pre-existing test passes unchanged, and `cargo tree -p rusty-voice-separator` shows no `rusty-voice-*` dependency.
+- [x] **Step 5: Commit** `Extract vocal separator into standalone crate (ANA-01)`.
 
 ### Task 3: Separation quality metrics
 
@@ -171,16 +171,16 @@ pub struct SpectralCenterVocalSeparator; // ALGORITHM_VERSION unchanged
 - `pub fn sdr_db(reference: &[f32], estimate: &[f32]) -> f64`: `10·log10((Σs² + 1e-7) / (Σ(s−ŝ)² + 1e-7))`, the MDX/MUSDB "new SDR".
 - `pub fn chunked_median_sdr_db(reference: &[f32], estimate: &[f32], chunk_frames: usize) -> Option<f64>`: the median over chunks, skipping chunks whose reference is all zero. Returns `None` if every chunk is silent.
 
-- [ ] **Step 1: Red.** Tests with hand-computed values:
+- [x] **Step 1: Red.** Tests with hand-computed values:
   - `half_gain_estimate_is_6_02_db`: reference `[1,0,1,0]`, estimate `[0.5,0,0.5,0]`; expect `6.0206 ± 1e-3`.
   - `identical_signals_give_large_finite_sdr`: greater than 60 and finite.
   - `silent_reference_chunks_are_skipped`: two chunks, the first silent; the result equals the second chunk's SDR.
   - `all_silent_reference_is_none`.
   - `length_mismatch_panics`: use `#[should_panic]` with `assert_eq!`, not `debug_assert!`.
-- [ ] **Step 2: Run** `cargo test -p rusty-voice-separator metrics`. Expected: fails (unresolved functions).
-- [ ] **Step 3: Green.** Implement in f64 accumulation.
-- [ ] **Step 4: Run again.** Expected: pass.
-- [ ] **Step 5: Commit** `Add separation SDR metrics`.
+- [x] **Step 2: Run** `cargo test -p rusty-voice-separator metrics`. Expected: fails (unresolved functions).
+- [x] **Step 3: Green.** Implement in f64 accumulation.
+- [x] **Step 4: Run again.** Expected: pass.
+- [x] **Step 5: Commit** `Add separation SDR metrics`.
 
 ### Task 4: Model-agnostic segment engine (no ONNX)
 
@@ -216,7 +216,7 @@ Pipeline:
 
 Progress equals completed segments divided by total segments.
 
-- [ ] **Step 1: Red.** Fakes live in `engine.rs` tests: `IdentityRunner` (returns its input) and `CountingRunner` (sets the cancel flag on call 2). Tests:
+- [x] **Step 1: Red.** Fakes live in `engine.rs` tests: `IdentityRunner` (returns its input) and `CountingRunner` (sets the cancel flag on call 2). Tests:
   - `identity_runner_returns_mono_mixture_as_vocal` (44.1 kHz; within 1e-4)
   - `crossfade_preserves_constant_signal_across_boundaries` (constant 0.25 over 3.5 segments; within 1e-4)
   - `resampled_impulse_keeps_frame_position` (48 kHz input, 44.1 kHz runner; the peak frame stays the same, ±0, and the length matches)
@@ -225,11 +225,11 @@ Progress equals completed segments divided by total segments.
   - `cancel_between_segments_stops_after_second_call` (`Err(Cancelled)`, exactly two calls)
   - `progress_reaches_one_once`
   - `runner_error_propagates_as_backend_error`
-- [ ] **Step 2: Run** `cargo test -p rusty-voice-separator engine`. Expected: fails (types missing).
-- [ ] **Step 3: Green.** Implement. Use `rubato`'s `output_delay()` for delay compensation.
-- [ ] **Step 4: Refactor.** Keep segmentation weights, normalisation and resampling as separate pure functions so later runners reuse them; no allocation per sample inside the overlap-add loop.
-- [ ] **Step 5: Run again,** then the workspace checks. Expected: pass.
-- [ ] **Step 6: Commit** `Add model-agnostic segment separation engine (PRD 7.3)`.
+- [x] **Step 2: Run** `cargo test -p rusty-voice-separator engine`. Expected: fails (types missing).
+- [x] **Step 3: Green.** Implement. Use `rubato`'s `output_delay()` for delay compensation.
+- [x] **Step 4: Refactor.** Keep segmentation weights, normalisation and resampling as separate pure functions so later runners reuse them; no allocation per sample inside the overlap-add loop.
+- [x] **Step 5: Run again,** then the workspace checks. Expected: pass.
+- [x] **Step 6: Commit** `Add model-agnostic segment separation engine (PRD 7.3)`.
 
 ### Task 5: File front-end and CLI (`files` feature)
 
@@ -244,11 +244,11 @@ Progress equals completed segments divided by total segments.
 - Add the error variant `SeparationError::Decode(String)` for unreadable, corrupt or unsupported files.
 - CLI: `cargo run -p rusty-voice-separator --example separate -- <input> <out-dir>` writes `vocals.wav` (mono f32) and `accompaniment.wav` (stereo f32) with the spectral backend. It refuses an output directory containing the input. Task 6 adds `--model`.
 
-- [ ] **Step 1: Create the MP3 fixture.**
+- [x] **Step 1: Create the MP3 fixture.**
   - Run `ffmpeg -f lavfi -i "sine=frequency=440:duration=1" -ar 44100 -ac 2 -b:a 128k crates/separator/tests/data/tone_a4_44k1_cbr128.mp3`.
   - Record the command, its SHA-256 and "self-generated, no third-party rights" in `PROVENANCE.md`.
   - WAV and FLAC fixtures are written in the tests, copying the byte writers from `crates/library/tests/codec_matrix.rs`.
-- [ ] **Step 2: Red.** Tests:
+- [x] **Step 2: Red.** Tests:
   - `wav_16_and_24_bit_decode_at_44100_and_48000`
   - `flac_stereo_decodes_exact_frames`
   - `mono_wav_upmixes_to_identical_channels`
@@ -256,11 +256,11 @@ Progress equals completed segments divided by total segments.
   - `corrupt_file_is_decode_error`
   - `ogg_extension_is_rejected`
   - `source_bytes_unchanged_after_separate_file` (SHA-256 before and after)
-- [ ] **Step 3: Run** `cargo test -p rusty-voice-separator --test files`. Expected: fails.
-- [ ] **Step 4: Green.** Implement. If gapless trimming leaves the MP3 test off by a fixed count, report it; do not loosen the assertion without recording the corrected contract.
-- [ ] **Step 5: Refactor.** Share one Symphonia probe/decode loop for all three formats; keep format checks in a single `supported_extension` function.
-- [ ] **Step 6: Run again,** plus the CLI on the fixture. Expected: pass, and two WAVs written.
-- [ ] **Step 7: Commit** `Add WAV/FLAC/MP3 front-end and separate CLI (LIB-01, ANA-01)`.
+- [x] **Step 3: Run** `cargo test -p rusty-voice-separator --test files`. Expected: fails.
+- [x] **Step 4: Green.** Implement. If gapless trimming leaves the MP3 test off by a fixed count, report it; do not loosen the assertion without recording the corrected contract.
+- [x] **Step 5: Refactor.** Share one Symphonia probe/decode loop for all three formats; keep format checks in a single `supported_extension` function.
+- [x] **Step 6: Run again,** plus the CLI on the fixture. Expected: pass, and two WAVs written.
+- [x] **Step 7: Commit** `Add WAV/FLAC/MP3 front-end and separate CLI (LIB-01, ANA-01)`.
 
 ### Task 6: ONNX backend and HTDemucs adapter (`onnx` feature)
 
@@ -289,8 +289,8 @@ pub(crate) fn normalise(mix_mono: &[f32]) -> (f32 /*mean*/, f32 /*std, ≥1e-8 g
 - The HTDemucs pre- and post-processing must replicate `demucs/htdemucs.py` `_spec`/`_ispec`/`_magnitude`/`_mask` for the export (n_fft 4096, hop 1024, complex-as-channels). The output is the time branch plus the iSTFT of the frequency branch.
 - Use `sevagh/demucs.onnx` (C++) and `charon-audio` (Rust) as cross-checks.
 
-- [ ] **Step 0: Confirm `ort` facts** on docs.rs for `=2.0.0-rc.15`: the feature names (`load-dynamic`, and what `default-features = false` removes), the dynamic-library variable, and whether `Session::run` takes `&mut self`. If it does, `OnnxRunner` holds `Mutex<Session>`; segments run sequentially, so there is no contention. Record the answers in the commit message.
-- [ ] **Step 1: Red** (deterministic, no model):
+- [x] **Step 0: Confirm `ort` facts** on docs.rs for `=2.0.0-rc.15`: the feature names (`load-dynamic`, and what `default-features = false` removes), the dynamic-library variable, and whether `Session::run` takes `&mut self`. If it does, `OnnxRunner` holds `Mutex<Session>`; segments run sequentially, so there is no contention. Record the answers in the commit message.
+- [x] **Step 1: Red** (deterministic, no model):
   - `stft_istft_round_trip_is_exact` (within 1e-5 on noise, matching the demucs padding convention)
   - `normalise_guards_zero_std`
   - `hash_mismatch_is_rejected_before_load` (temporary file with wrong bytes; `ModelUnavailable`, and the session is never created)
@@ -298,16 +298,16 @@ pub(crate) fn normalise(mix_mono: &[f32]) -> (f32 /*mean*/, f32 /*std, ≥1e-8 g
   - `manifest_requires_licence_and_provenance` (empty strings are rejected)
   - `version_string_encodes_weights_and_overlap`
   - `manifest_id_rejects_path_characters` (the id flows into `algorithm_version` and the stem-cache file name; only `^[a-z0-9-]{1,48}$` is accepted)
-- [ ] **Step 2: Run** `cargo test -p rusty-voice-separator --features onnx`. Expected: fails. (`stft`, `normalise` and `manifest` are not feature-gated; only `onnx.rs` is.)
-- [ ] **Step 3: Green.** Implement the manifest, STFT, normalisation and `OnnxRunner`. Compare session input and output metadata with the manifest at load time and give `manifest_io_mismatch_is_typed_error`.
-- [ ] **Step 4: Add the ignored parity test** `htdemucs_matches_reference_output`.
+- [x] **Step 2: Run** `cargo test -p rusty-voice-separator --features onnx`. Expected: fails. (`stft`, `normalise` and `manifest` are not feature-gated; only `onnx.rs` is.)
+- [x] **Step 3: Green.** Implement the manifest, STFT, normalisation and `OnnxRunner`. Compare session input and output metadata with the manifest at load time and give `manifest_io_mismatch_is_typed_error`.
+- [x] **Step 4: Add the ignored parity test** `htdemucs_matches_reference_output`.
   - With `RUSTY_VOICE_SEPARATOR_MANIFEST` and `RUSTY_VOICE_SEPARATOR_REFERENCE` set, separate a 10 s rights-cleared clip.
   - Produce the reference once with upstream PyTorch demucs and the same weights: `demucs -n htdemucs --shifts 0 --overlap 0.25 --float32 --two-stems vocals clip.wav`. `--shifts 0` disables the random time shift; the segment length must equal the manifest's `segment_frames`.
   - Assert `sdr_db(reference_vocals, ours) >= 40.0`. The 40 dB threshold is provisional; record the measured value and tighten or justify it.
   - The reference files stay outside the repository; record their hashes in the test docs.
-- [ ] **Step 4b: Refactor.** Keep HTDemucs-specific spectrogram packing inside `onnx.rs` behind `ModelFamily::HtDemucsHybrid`, so a later family adds a match arm rather than touching the engine.
-- [ ] **Step 5: Run** the deterministic suite, then `RUSTY_VOICE_SEPARATOR_MANIFEST=… cargo test -p rusty-voice-separator --features onnx -- --ignored --nocapture` on the macOS arm64 machine. Expected: deterministic tests pass. Report the parity test as passed with the SDR value, or as blocked.
-- [ ] **Step 6: Commit** `Add opt-in ONNX separator with HTDemucs adapter (ANA-01, PRD 8)`.
+- [x] **Step 4b: Refactor.** Keep HTDemucs-specific spectrogram packing inside `onnx.rs` behind `ModelFamily::HtDemucsHybrid`, so a later family adds a match arm rather than touching the engine.
+- [ ] **Step 5: Run** the deterministic suite, then `RUSTY_VOICE_SEPARATOR_MANIFEST=… cargo test -p rusty-voice-separator --features onnx -- --ignored --nocapture` on the macOS arm64 machine. Expected: deterministic tests pass. Report the parity test as passed with the SDR value, or as blocked. **BLOCKED:** the deterministic suite passes; the parity run could not execute (no model, ONNX Runtime library or upstream demucs reference). See Evidence.
+- [x] **Step 6: Commit** `Add opt-in ONNX separator with HTDemucs adapter (ANA-01, PRD 8)`.
 
 ### Task 7: Separation evaluation and backend selection evidence
 
@@ -320,19 +320,19 @@ pub(crate) fn normalise(mix_mono: &[f32]) -> (f32 /*mean*/, f32 /*std, ≥1e-8 g
 - `SeparationTrack { id, singer_id, mixture_rel_path, vocals_rel_path, mixture_sha256, vocals_sha256, licence, provenance, split: Tuning|Evaluation, style }`
 - `eval_separation <corpus.json> [--model <manifest.json>]` prints JSON per track and in aggregate: vocal and accompaniment `chunked_median_sdr_db` (1 s chunks), wall time and real-time factor, the backend `algorithm_version`, and the runtime OS/CPU.
 
-- [ ] **Step 1: Red.** Tests:
+- [x] **Step 1: Red.** Tests:
   - `empty_corpus_exits_with_code_2`
   - `missing_asset_is_reported_not_skipped`
   - `hash_mismatch_fails_track`
   - `evaluation_split_only_in_aggregate`
   - `identity_vocal_reference_scores_high` (synthetic WAVs with mixture = vocal give SDR > 60)
-- [ ] **Step 2: Run,** then implement until green; also add the fixtures flag and its contract test (`unknown_separator_manifest_fails_fast`).
-- [ ] **Step 3: Record evidence.**
+- [x] **Step 2: Run,** then implement until green; also add the fixtures flag and its contract test (`unknown_separator_manifest_fails_fast`).
+- [ ] **Step 3: Record evidence.** **BLOCKED:** no corpus, model or reference machine was available; the gaps and the commands to close them are recorded under Evidence.
   - On each PRD reference machine, run both backends on the held-out split.
   - Measure peak memory with `/usr/bin/time -l` (macOS) or `/usr/bin/time -v` (Linux) for a 4-minute track.
   - Write the results, the weight licence position and the model size into `docs/plans/07-vocal-separator-crate.md` under "Evidence".
-- [ ] **Step 4: Refactor.** Share the SHA-256 and missing-asset checks with `ModelManifest` loading rather than duplicating them.
-- [ ] **Step 5: Commit** `Add separation corpus evaluation (PRD 9)`.
+- [x] **Step 4: Refactor.** Share the SHA-256 and missing-asset checks with `ModelManifest` loading rather than duplicating them.
+- [x] **Step 5: Commit** `Add separation corpus evaluation (PRD 9)`.
 
 ## Backend selection gate (decision, not code)
 
@@ -373,30 +373,32 @@ Recorded after Task 7 (15 December 2026). Nothing below is a measurement of sepa
 | Model parity with upstream demucs (Task 6 parity test, 40 dB) | BLOCKED | No model, ONNX Runtime or upstream demucs reference available. |
 | CPU time and peak memory, 4-minute track, per reference machine | BLOCKED | Commands below; nothing recorded for the Mac mini M4, Windows x64 or Linux x86-64. |
 | Downstream melody and false-target gates with `eval_corpus --separator-model` | BLOCKED | Needs the corpus, a model and the `separator-onnx` feature. |
-| Weight licence | Unresolved | The HTDemucs weights are stated "for scientific purposes" by the Demucs author; that is not a distribution licence. No model is adopted and none is bundled. |
+| Weight licence | Unresolved | That the Demucs author released the HTDemucs weights "for scientific purposes" is reported (demucs issue #327, via charon-audio README); unconfirmed from a primary source. That is not a distribution licence. No model is adopted and none is bundled. |
 | Model size | Not recorded | No model adopted. |
 
 **Known parity risk.** The segment engine cross-fades overlapping segments linearly and zero-pads the last segment. Upstream demucs `apply_model` uses triangular weighting. If a real parity run falls below 40 dB, the fix is localised in the engine's `segment_weights`.
 
-**Commands to run on each reference machine** (4-minute track, release build):
+**Commands to run on each reference machine** (4-minute track, release build). Build first, then time the built binaries directly: wrapping `cargo run` in `time` measures Cargo as well as the program.
 
 ```bash
+cargo build --release -p rusty-voice-separator --features onnx --examples
+# App-like peak memory: one 4-minute track through `separate`.
 # macOS: peak resident set size is "maximum resident set size" (bytes)
-/usr/bin/time -l cargo run --release -p rusty-voice-separator --features onnx \
-  --example eval_separation -- corpus.json --model model.json > report-model.json
+/usr/bin/time -l target/release/examples/separate --model model.json song.flac out-model/
+/usr/bin/time -l target/release/examples/separate song.flac out-spectral/
 # Linux: peak is "Maximum resident set size (kbytes)"
-/usr/bin/time -v cargo run --release -p rusty-voice-separator --features onnx \
-  --example eval_separation -- corpus.json --model model.json > report-model.json
-# Spectral backend, same corpus
-/usr/bin/time -l cargo run --release -p rusty-voice-separator \
-  --example eval_separation -- corpus.json > report-spectral.json
+/usr/bin/time -v target/release/examples/separate --model model.json song.flac out-model/
+# SDR, wall time and real-time factor per backend. Its peak memory is not
+# app-like: eval_separation also holds the reference stems.
+target/release/examples/eval_separation corpus.json --model model.json > report-model.json
+target/release/examples/eval_separation corpus.json > report-spectral.json
 # Downstream gates per backend
 cargo run --release -p rusty-voice-fixtures --example eval_corpus -- mixed.json --check-gates
 cargo run --release -p rusty-voice-fixtures --features separator-onnx --example eval_corpus -- \
   mixed.json --check-gates --separator-model model.json
 ```
 
-The report carries wall time, real-time factor, the backend `algorithm_version` and the runtime OS and CPU. Peak memory is not measured in code; take it from `time`. Run once for a 4-minute track on its own, because `time` covers the whole process.
+The report carries wall time, real-time factor, the backend `algorithm_version` and the runtime OS and CPU. Its wall time covers separation only and excludes model load and decoding. Peak memory is not measured in code; take it from `time` on `separate`, run once for a 4-minute track on its own, because `time` covers the whole process.
 
 **Smoke test, not evidence.** `eval_separation` was run end to end on the spectral backend against a four-second synthetic corpus (a 220 Hz sine as the vocal plus a 660 Hz sine as accompaniment, two tracks, one per split) generated in a scratch directory. It proved the CLI, hashing, decoding, per-track output and the evaluation-only aggregate work. Its SDR figures describe a synthetic sine, not singing, and must not be cited. Empty corpora and `--model` without the `onnx` feature exit with code 2.
 
@@ -406,6 +408,8 @@ The report carries wall time, real-time factor, the backend `algorithm_version` 
 
 Wiring a configured model into `desktop` (settings, availability message under PRA-02, background loading) and making `library` choose a backend per analysis. Plan 3 slices 2 and 4 already own cancellation and the publication paths.
 
+Before that desktop wiring, `algorithm_version` must also encode `vocals_source_index`, `sample_rate_hz` and `segment_frames`, and a reliable runtime version rather than `unknown`. The current format string under-specifies the cache key, so cached stems would not be invalidated when those manifest fields or the runtime change.
+
 ## Commands
 
 ```bash
@@ -413,7 +417,7 @@ cargo test -p rusty-voice-separator                     # deterministic, default
 cargo test -p rusty-voice-separator --features onnx     # no model or runtime needed
 RUSTY_VOICE_SEPARATOR_MANIFEST=/abs/model.json ORT_DYLIB_PATH=/abs/libonnxruntime.dylib \
   cargo test -p rusty-voice-separator --features onnx -- --ignored --nocapture
-cargo run --release -p rusty-voice-separator --example separate -- song.flac out/ [--model model.json]
+cargo run --release -p rusty-voice-separator [--features onnx] --example separate -- [--model model.json] song.flac out/
 cargo run --release -p rusty-voice-separator --features onnx --example eval_separation -- corpus.json --model model.json
 cargo test --workspace --locked && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo fmt --all -- --check
 ```
