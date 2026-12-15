@@ -267,4 +267,92 @@ mod tests {
             assert!((rec_r - stereo[i * 2 + 1]).abs() < 1e-4);
         }
     }
+
+    /// Deterministic white-ish noise in [-0.5, 0.5) from a simple LCG.
+    fn lcg_stereo_noise(frames: usize) -> Vec<f32> {
+        let mut state = 0x1234_5678_u32;
+        (0..frames * 2)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            })
+            .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f64 {
+        let sum: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+        (sum / samples.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn output_lengths_match_input_at_44100_and_48000() {
+        for sr in [44_100_u32, 48_000_u32] {
+            let frames = (sr * 3) as usize;
+            let stereo = lcg_stereo_noise(frames);
+            let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+            assert_eq!(stems.vocal_mono.len(), frames, "vocal length at {sr} Hz");
+            assert_eq!(
+                stems.accompaniment_stereo.len(),
+                2 * frames,
+                "accompaniment length at {sr} Hz"
+            );
+            assert_eq!(stems.sample_rate_hz, sr);
+        }
+    }
+
+    #[test]
+    fn accompaniment_is_input_minus_vocal() {
+        let sr = 44_100_u32;
+        let frames = (sr * 3) as usize;
+        let stereo = lcg_stereo_noise(frames);
+        let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+        for i in 0..frames {
+            let v = stems.vocal_mono[i];
+            assert!((stems.accompaniment_stereo[i * 2] - (stereo[i * 2] - v)).abs() < 1e-5);
+            assert!((stems.accompaniment_stereo[i * 2 + 1] - (stereo[i * 2 + 1] - v)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn empty_input_returns_empty_stems() {
+        let stems = SpectralCenterVocalSeparator.separate_stereo(&[], 48_000);
+        assert!(stems.vocal_mono.is_empty());
+        assert!(stems.accompaniment_stereo.is_empty());
+        assert_eq!(stems.algorithm_version, "spectral-center-v1");
+    }
+
+    #[test]
+    fn preset_cancel_flag_returns_cancelled() {
+        let sr = 48_000_u32;
+        let stereo = lcg_stereo_noise(sr as usize);
+        let cancel = AtomicBool::new(true);
+        let result = SpectralCenterVocalSeparator.separate_stereo_cancellable(&stereo, sr, &cancel);
+        assert!(matches!(result, Err(SeparationError::Cancelled)));
+    }
+
+    #[test]
+    fn dual_mono_input_returns_band_limited_mix() {
+        // Identical L/R carries no side energy, so today's separator treats the whole
+        // in-band mix as "vocal". This pins that behaviour.
+        let sr = 48_000_u32;
+        let frames = (sr * 2) as usize;
+        let mut stereo = vec![0.0_f32; frames * 2];
+        let mut mono = vec![0.0_f32; frames];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            let x =
+                ((2.0 * PI * 220.0 * t).sin() * 0.3 + (2.0 * PI * 880.0 * t).sin() * 0.2) as f32;
+            stereo[i * 2] = x;
+            stereo[i * 2 + 1] = x;
+            mono[i] = x;
+        }
+        let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+        let skip = 2048..frames - 2048;
+        let vocal_rms = rms(&stems.vocal_mono[skip.clone()]);
+        let mono_rms = rms(&mono[skip]);
+        assert!(
+            vocal_rms >= 0.5 * mono_rms,
+            "vocal rms {vocal_rms} should be at least half of in-band mono rms {mono_rms}"
+        );
+    }
 }
