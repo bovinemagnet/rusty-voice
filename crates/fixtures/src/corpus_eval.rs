@@ -3,6 +3,7 @@
 //! PRD Section 9 metrics, and release-gate evaluation (Plan 3).
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use rusty_voice_analysis::{
@@ -21,7 +22,11 @@ pub struct TrackEvaluationReport {
     pub category: CorpusCategory,
     pub audio_duration_sec: f64,
     pub cpu_elapsed_sec: f64,
-    pub metrics: TrackEvalMetrics,
+    /// PRD Section 9 metrics; `None` when the track could not be analysed.
+    pub metrics: Option<TrackEvalMetrics>,
+    /// Why analysis failed (for example a separator backend error); `None` on success.
+    #[serde(default)]
+    pub failure: Option<String>,
 }
 
 /// Summary of PRD Section 9 / Plan 3 release gate checks against evaluated tracks.
@@ -53,6 +58,14 @@ pub struct CorpusEvalReport {
     pub tracks: Vec<TrackEvaluationReport>,
 }
 
+impl CorpusEvalReport {
+    /// Number of tracks that could not be analysed.
+    #[must_use]
+    pub fn failed_tracks(&self) -> usize {
+        self.tracks.iter().filter(|t| t.failure.is_some()).count()
+    }
+}
+
 fn mean_some(vals: impl Iterator<Item = Option<f64>>) -> Option<f64> {
     let mut sum = 0.0;
     let mut count = 0usize;
@@ -71,6 +84,10 @@ fn mean_some(vals: impl Iterator<Item = Option<f64>>) -> Option<f64> {
 ///   or tuning/evaluation singer overlap
 /// - any file's actual SHA-256 does not match `entry.sha256`
 /// - any audio file fails Symphonia decoding (e.g. a text file named `.wav`)
+///
+/// A track whose analysis fails (for example a separator backend error) does
+/// not abort the run: it is recorded with a `failure`, left out of the
+/// metrics and corpus-size counts, and fails the release gates.
 pub fn evaluate_corpus_manifest(manifest_path: &Path) -> Result<CorpusEvalReport, String> {
     evaluate_corpus_manifest_with(manifest_path, &SongAnalyzer::default())
 }
@@ -201,13 +218,31 @@ pub fn evaluate_corpus_manifest_with(
             }
         };
         let t0 = Instant::now();
-        let (result, _stems) = analyzer.analyze_stereo(
+        let never = AtomicBool::new(false);
+        let analysis = analyzer.analyze_stereo_cancellable(
             &decoded.stereo_interleaved,
             decoded.sample_rate_hz,
             mode,
+            &never,
             |_| {},
         );
         let cpu_elapsed_sec = t0.elapsed().as_secs_f64();
+        let result = match analysis {
+            Ok((result, _stems)) => result,
+            Err(e) => {
+                track_reports.push(TrackEvaluationReport {
+                    track_id: entry.id.clone(),
+                    singer_id: entry.singer_id.clone(),
+                    split: entry.split,
+                    category: entry.category,
+                    audio_duration_sec,
+                    cpu_elapsed_sec,
+                    metrics: None,
+                    failure: Some(format!("analysis failed: {e}")),
+                });
+                continue;
+            }
+        };
 
         // 4. Score predictions against ground-truth annotations using PRD Section 9 definitions.
         let metrics = evaluate_track(
@@ -227,25 +262,30 @@ pub fn evaluate_corpus_manifest_with(
             category: entry.category,
             audio_duration_sec,
             cpu_elapsed_sec,
-            metrics,
+            metrics: Some(metrics),
+            failure: None,
         });
     }
 
     // Aggregate metrics across evaluation split (falling back to all tracks if no eval split tracks).
+    // Failed tracks have no metrics and are left out of the aggregates and counts.
+    let analysed: Vec<&TrackEvaluationReport> = track_reports
+        .iter()
+        .filter(|t| t.failure.is_none())
+        .collect();
     let eval_tracks: Vec<&TrackEvaluationReport> = {
-        let ev: Vec<_> = track_reports
+        let ev: Vec<_> = analysed
             .iter()
+            .copied()
             .filter(|t| t.split == CorpusSplit::Evaluation)
             .collect();
-        if ev.is_empty() {
-            track_reports.iter().collect()
-        } else {
-            ev
-        }
+        if ev.is_empty() { analysed.clone() } else { ev }
     };
 
-    let eval_metrics: Vec<TrackEvalMetrics> =
-        eval_tracks.iter().map(|t| t.metrics.clone()).collect();
+    let eval_metrics: Vec<TrackEvalMetrics> = eval_tracks
+        .iter()
+        .filter_map(|t| t.metrics.clone())
+        .collect();
     let mean_live_pitch_accuracy = mean_some(eval_metrics.iter().map(|m| m.live_pitch_accuracy));
     let mean_accepted_melody_precision =
         mean_some(eval_metrics.iter().map(|m| m.accepted_melody_precision));
@@ -257,13 +297,13 @@ pub fn evaluate_corpus_manifest_with(
     let sustained_range_pass_rate_1st = sustained_range_pass_rate(&eval_metrics, 1.0);
 
     // Evaluate PRD Section 9 / Plan 3 release gates honestly.
-    let eval_single_lead_mix_count = track_reports
+    let eval_single_lead_mix_count = analysed
         .iter()
         .filter(|t| {
             t.split == CorpusSplit::Evaluation && t.category == CorpusCategory::SingleLeadMix
         })
         .count();
-    let eval_challenge_count = track_reports
+    let eval_challenge_count = analysed
         .iter()
         .filter(|t| {
             t.split == CorpusSplit::Evaluation
@@ -316,7 +356,20 @@ pub fn evaluate_corpus_manifest_with(
         ));
     }
 
-    let all_gates_passed = corpus_size_gate_passed && metrics_gate_passed;
+    let failed: Vec<&str> = track_reports
+        .iter()
+        .filter(|t| t.failure.is_some())
+        .map(|t| t.track_id.as_str())
+        .collect();
+    if !failed.is_empty() {
+        gate_failures.push(format!(
+            "{} track(s) could not be analysed: {}",
+            failed.len(),
+            failed.join(", ")
+        ));
+    }
+
+    let all_gates_passed = corpus_size_gate_passed && metrics_gate_passed && failed.is_empty();
     let realtime_factor = if total_audio_sec > 0.0 {
         total_cpu_sec / total_audio_sec
     } else {

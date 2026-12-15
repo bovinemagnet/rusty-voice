@@ -3,13 +3,15 @@
 //! computes PRD Section 9 metrics, and evaluates release gates (Plan 3, Issue 4).
 
 use std::fs;
+use std::sync::atomic::AtomicBool;
 
 use rusty_voice_analysis::{
     AnnotatedFrame, CorpusCategory, CorpusManifest, CorpusSplit, CorpusTrackEntry,
-    ExpectedSustainedRange,
+    ExpectedSustainedRange, SegmentationConfig, SeparatedStems, SeparationError, SongAnalyzer,
+    VocalSeparator,
 };
 use rusty_voice_fixtures::corpus_eval::{
-    evaluate_corpus_manifest, evaluate_with_optional_separator,
+    evaluate_corpus_manifest, evaluate_corpus_manifest_with, evaluate_with_optional_separator,
 };
 use rusty_voice_fixtures::{synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::compute_file_sha256;
@@ -243,4 +245,85 @@ fn unknown_separator_manifest_fails_fast() {
     } else {
         assert_eq!(error.exit_code, 2, "{}", error.message);
     }
+}
+
+/// Model backend whose inference always fails.
+struct FailingSeparator;
+
+impl VocalSeparator for FailingSeparator {
+    fn algorithm_version(&self) -> &str {
+        "failing-test"
+    }
+
+    fn separate_stereo(
+        &self,
+        _stereo_interleaved: &[f32],
+        _sample_rate_hz: u32,
+        _cancel_flag: &AtomicBool,
+        _on_progress: &mut dyn FnMut(f32),
+    ) -> Result<SeparatedStems, SeparationError> {
+        Err(SeparationError::Backend("inference failed".to_string()))
+    }
+}
+
+/// Writes a one-second stereo 220 Hz tone and returns its file name and SHA-256.
+fn write_tone_wav(dir: &TempDir, name: &str) -> (String, String) {
+    let sr = 48_000_u32;
+    let tone = synth_vocal_tone(220.0, 1.0, sr, 0.45, 0.0);
+    let stereo: Vec<f32> = tone.iter().flat_map(|&v| [v, v]).collect();
+    let path = dir.path().join(name);
+    write_wav_pcm16(&path, sr, 2, &stereo).unwrap();
+    (name.to_string(), compute_file_sha256(&path).unwrap())
+}
+
+fn track(id: &str, file: &(String, String), category: CorpusCategory) -> CorpusTrackEntry {
+    CorpusTrackEntry {
+        id: id.into(),
+        singer_id: "singer-a".into(),
+        audio_rel_path: file.0.clone(),
+        sha256: file.1.clone(),
+        license: "CC0".into(),
+        provenance: "synthesized in test".into(),
+        split: CorpusSplit::Evaluation,
+        category,
+        expected_sustained_range: None,
+        annotations: sample_annotations(),
+    }
+}
+
+#[test]
+fn failing_separator_is_reported_per_track_not_panicking() {
+    // The mix goes through the failing separator; the isolated vocal does not,
+    // so the run must carry on past the failure and score the second track.
+    let tmp = TempDir::new().unwrap();
+    let file = write_tone_wav(&tmp, "tone.wav");
+    let manifest = CorpusManifest {
+        schema_version: 1,
+        description: "failing separator".into(),
+        tracks: vec![
+            track("mix-1", &file, CorpusCategory::SingleLeadMix),
+            track("vocal-1", &file, CorpusCategory::IsolatedVocal),
+        ],
+    };
+    let analyzer = SongAnalyzer::new(Box::new(FailingSeparator), SegmentationConfig::default());
+
+    let report = evaluate_corpus_manifest_with(&write_manifest(&tmp, &manifest), &analyzer)
+        .expect("a per-track failure does not abort the run");
+
+    assert_eq!(report.track_count, 2);
+    assert_eq!(report.failed_tracks(), 1);
+    let failed = &report.tracks[0];
+    assert_eq!(failed.track_id, "mix-1");
+    let failure = failed.failure.as_deref().expect("mix-1 failed");
+    assert!(failure.contains("inference failed"), "{failure}");
+    assert!(failed.metrics.is_none());
+    let scored = &report.tracks[1];
+    assert_eq!(scored.track_id, "vocal-1");
+    assert!(scored.failure.is_none() && scored.metrics.is_some());
+    assert!(!report.gates.all_gates_passed);
+    assert!(
+        report.gates.failures.iter().any(|f| f.contains("mix-1")),
+        "{:?}",
+        report.gates.failures
+    );
 }

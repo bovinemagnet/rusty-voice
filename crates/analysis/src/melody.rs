@@ -115,8 +115,11 @@ impl SongAnalyzer {
     ///
     /// # Panics
     ///
-    /// Panics if `stereo_interleaved` has an odd length. Use
-    /// [`Self::analyze_stereo_cancellable`] to receive that as an error.
+    /// Panics on any separator error in `FullMix` mode (for example a model
+    /// backend's inference, shape or non-finite output error, or an
+    /// unsupported sample rate), and on an odd-length `stereo_interleaved` in
+    /// either mode. Use [`Self::analyze_stereo_cancellable`] to receive these
+    /// as errors.
     pub fn analyze_stereo<F>(
         &self,
         stereo_interleaved: &[f32],
@@ -135,11 +138,18 @@ impl SongAnalyzer {
             &never,
             on_progress,
         )
-        .expect("analysis failed: the only reachable failure is an odd-length (invalid) interleaved stereo buffer")
+        .expect("analysis failed on a separator error (any separator error, including an odd-length (invalid) interleaved stereo buffer)")
     }
 
     /// Cancellable variant of [`Self::analyze_stereo`] checking `cancel_flag`
     /// cooperatively at chunk boundaries inside separation and pitch tracking (Plan 3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError::Cancelled`] when `cancel_flag` is set, and
+    /// [`AnalysisError::Separation`] with [`SeparationError::InvalidInput`]
+    /// for an odd-length `stereo_interleaved`. In `FullMix` mode any other
+    /// separator error is returned as [`AnalysisError::Separation`].
     pub fn analyze_stereo_cancellable<F>(
         &self,
         stereo_interleaved: &[f32],

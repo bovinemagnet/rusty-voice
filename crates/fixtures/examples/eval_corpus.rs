@@ -5,7 +5,8 @@
 //!
 //! Verifies SHA-256 hashes, decodes every audio asset via Symphonia, runs
 //! `SongAnalyzer` separation and melody tracking, reports PRD Section 9 metrics
-//! as JSON, and exits non-zero on missing/corrupt assets or failed release gates
+//! as JSON, and exits non-zero on missing/corrupt assets, on any track whose
+//! analysis failed (exit 1, after the report), or on failed release gates
 //! when `--check-gates` is passed. `--separator-model` swaps in the local ONNX
 //! separation backend (needs the `separator-onnx` feature, otherwise exits 2
 //! as blocked) so the gates can be compared across backends.
@@ -56,6 +57,14 @@ fn main() -> ExitCode {
             eprintln!("Error serializing evaluation report: {e}");
             return ExitCode::from(1);
         }
+    }
+
+    if report.failed_tracks() > 0 {
+        eprintln!(
+            "Error: {} track(s) could not be analysed",
+            report.failed_tracks()
+        );
+        return ExitCode::from(1);
     }
 
     if check_gates && !report.gates.all_gates_passed {
