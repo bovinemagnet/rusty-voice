@@ -24,7 +24,7 @@ pub enum ModelFamily {
     /// Hybrid Transformer Demucs exported with the STFT and iSTFT outside the
     /// graph: inputs are the waveform and its complex-as-channels spectrogram,
     /// outputs are the time-branch waveforms and the frequency-branch spectrograms.
-    #[serde(rename = "htdemucs_hybrid")]
+    /// JSON: `"HtDemucsHybrid"`.
     HtDemucsHybrid,
 }
 
@@ -198,7 +198,7 @@ pub(crate) mod tests {
         serde_json::json!({
             "schema_version": 1,
             "id": "htdemucs-4s",
-            "family": "htdemucs_hybrid",
+            "family": "HtDemucsHybrid",
             "file": "htdemucs.onnx",
             "sha256": format!("1a2b3c4d{}", "0".repeat(56)),
             "licence": "MIT",
