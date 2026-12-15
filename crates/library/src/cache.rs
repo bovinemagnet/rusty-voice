@@ -1,0 +1,195 @@
+//! Disposable stem cache kept strictly outside user edits and practice history,
+//! with a configurable byte budget and clear-cache action (PRD Section 8).
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use rusty_voice_analysis::SeparatedStems;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CacheError {
+    #[error("cache I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid cached stem file header")]
+    InvalidFormat,
+}
+
+const MAGIC: &[u8; 8] = b"RVSTEM01";
+
+/// Manages disposable cached stems on local disk.
+#[derive(Debug, Clone)]
+pub struct StemCache {
+    root_dir: PathBuf,
+    budget_bytes: u64,
+}
+
+impl StemCache {
+    /// Opens or creates a stem cache directory with the given byte budget (default e.g. 512 MiB).
+    pub fn open(root_dir: PathBuf, budget_bytes: u64) -> Result<Self, CacheError> {
+        fs::create_dir_all(&root_dir)?;
+        Ok(Self {
+            root_dir,
+            budget_bytes: budget_bytes.max(16 * 1024 * 1024),
+        })
+    }
+
+    #[must_use]
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    #[must_use]
+    pub const fn budget_bytes(&self) -> u64 {
+        self.budget_bytes
+    }
+
+    pub fn set_budget_bytes(&mut self, budget_bytes: u64) {
+        self.budget_bytes = budget_bytes.max(16 * 1024 * 1024);
+    }
+
+    /// Computes a deterministic stem cache path keyed by content hash + separator version.
+    #[must_use]
+    pub fn stem_path(&self, content_hash: &str, separator_version: &str) -> PathBuf {
+        let safe_ver: String = separator_version
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        self.root_dir.join(format!(
+            "{}_{}.rvstem",
+            &content_hash[..content_hash.len().min(24)],
+            safe_ver
+        ))
+    }
+
+    /// Saves separated stems to the disposable cache and enforces the byte budget.
+    pub fn save_stems(
+        &self,
+        content_hash: &str,
+        stems: &SeparatedStems,
+    ) -> Result<PathBuf, CacheError> {
+        let path = self.stem_path(content_hash, &stems.algorithm_version);
+        let mut f = File::create(&path)?;
+        f.write_all(MAGIC)?;
+        f.write_all(&stems.sample_rate_hz.to_le_bytes())?;
+        f.write_all(&(stems.vocal_mono.len() as u64).to_le_bytes())?;
+        for &s in &stems.vocal_mono {
+            f.write_all(&s.to_le_bytes())?;
+        }
+        for &s in &stems.accompaniment_stereo {
+            f.write_all(&s.to_le_bytes())?;
+        }
+        f.flush()?;
+        let _ = self.enforce_budget();
+        Ok(path)
+    }
+
+    /// Loads cached stems if present and valid.
+    pub fn load_stems(
+        &self,
+        path: &Path,
+        algorithm_version: &str,
+    ) -> Result<SeparatedStems, CacheError> {
+        let mut f = File::open(path)?;
+        let mut magic = [0u8; 8];
+        f.read_exact(&mut magic)?;
+        if &magic != MAGIC {
+            return Err(CacheError::InvalidFormat);
+        }
+        let mut u32_buf = [0u8; 4];
+        let mut u64_buf = [0u8; 8];
+        f.read_exact(&mut u32_buf)?;
+        let sample_rate_hz = u32::from_le_bytes(u32_buf);
+        f.read_exact(&mut u64_buf)?;
+        let frames = u64::from_le_bytes(u64_buf) as usize;
+
+        let mut vocal_bytes = vec![0u8; frames * 4];
+        f.read_exact(&mut vocal_bytes)?;
+        let vocal_mono: Vec<f32> = vocal_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+
+        let mut acc_bytes = vec![0u8; frames * 2 * 4];
+        f.read_exact(&mut acc_bytes)?;
+        let accompaniment_stereo: Vec<f32> = acc_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
+            .collect();
+
+        Ok(SeparatedStems {
+            sample_rate_hz,
+            vocal_mono,
+            accompaniment_stereo,
+            center_dominance_hop_frames: Vec::new(),
+            hop_size: 512,
+            algorithm_version: algorithm_version.to_string(),
+        })
+    }
+
+    /// Total disk usage of disposable cached stems in bytes.
+    pub fn total_bytes(&self) -> u64 {
+        let Ok(entries) = fs::read_dir(&self.root_dir) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter_map(|e| e.metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// Evicts oldest cached stem files until disk usage is within `budget_bytes`.
+    pub fn enforce_budget(&self) -> Result<(), CacheError> {
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        let mut total = 0u64;
+        for entry in fs::read_dir(&self.root_dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.is_file() {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                total += len;
+                files.push((entry.path(), len, mtime));
+            }
+        }
+        if total <= self.budget_bytes {
+            return Ok(());
+        }
+        files.sort_by_key(|(_, _, mtime)| *mtime);
+        for (path, len, _) in files {
+            if total <= self.budget_bytes {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clears all disposable stem cache files without touching SQLite edits or history.
+    pub fn clear(&self) -> Result<usize, CacheError> {
+        let mut removed = 0usize;
+        for entry in fs::read_dir(&self.root_dir)? {
+            let entry = entry?;
+            if entry.metadata()?.is_file() {
+                fs::remove_file(entry.path())?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}

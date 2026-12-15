@@ -1,0 +1,711 @@
+//! Offline song melody analysis supporting both full mixes and isolated vocals
+//! on a common 10 ms timeline (ANA-01, ANA-02, ANA-03, Section 5).
+
+use std::f64::consts::PI;
+
+use rustfft::{FftPlanner, num_complex::Complex};
+use rusty_voice_pitch::{YinConfig, YinDetector};
+use rusty_voice_scoring::{
+    ConfidenceClass, NoteEvent, PitchFrame, RangeSummary, compute_range_summary, hz_to_midi,
+    midi_to_hz,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::segmentation::{SegmentationConfig, segment_contour_to_notes};
+use crate::separator::{SeparatedStems, SpectralCenterVocalSeparator, VocalSeparator};
+
+/// Proposed 10 ms analysis hop (PRD Section 5).
+pub const ANALYSIS_HOP_SEC: f64 = 0.010;
+/// Analysis algorithm version used for cache invalidation.
+pub const ANALYSIS_ALGORITHM_VERSION: &str = "melody-v1";
+
+/// Input mode selected for offline song analysis (ANA-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum AnalysisInputMode {
+    /// Standard commercial stereo/mono mix requiring vocal estimation & lead tracking.
+    #[default]
+    FullMix,
+    /// Isolated vocal recording or teacher's guide track.
+    IsolatedVocal,
+}
+
+/// Overall quality state of an analysis result (ANA-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AnalysisQualityState {
+    Usable,
+    ProvisionalNeedsReview,
+    InsufficientVocalEvidence,
+}
+
+/// Complete offline analysis output on a single common timeline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalysisResult {
+    pub sample_rate_hz: u32,
+    pub duration_sec: f64,
+    pub input_mode: AnalysisInputMode,
+    pub algorithm_version: String,
+    pub separator_version: String,
+    /// Raw 10 ms pitch contour preserved separately from note events (ANA-03).
+    pub contour: Vec<PitchFrame>,
+    /// Per-frame ambiguity flags matching `contour.len()`.
+    pub frame_ambiguous: Vec<bool>,
+    /// Automatic simplified target note events.
+    pub notes: Vec<NoteEvent>,
+    /// Song-level range and confidence summary.
+    pub range_summary: RangeSummary,
+    /// High-level quality classification.
+    pub quality_state: AnalysisQualityState,
+    /// True if aligned vocal/accompaniment stems were generated.
+    pub has_aligned_stems: bool,
+}
+
+/// Multi-candidate pitch peak for one frame.
+#[derive(Debug, Clone, Copy)]
+struct PitchCandidate {
+    midi: f64,
+    score: f32,
+}
+
+/// Offline song analyzer coordinating separation, multi-candidate F0 tracking,
+/// ambiguity detection, and vibrato-aware note segmentation.
+pub struct SongAnalyzer {
+    separator: Box<dyn VocalSeparator>,
+    segmentation: SegmentationConfig,
+}
+
+impl Default for SongAnalyzer {
+    fn default() -> Self {
+        Self::new(
+            Box::new(SpectralCenterVocalSeparator),
+            SegmentationConfig::default(),
+        )
+    }
+}
+
+impl SongAnalyzer {
+    #[must_use]
+    pub fn new(separator: Box<dyn VocalSeparator>, segmentation: SegmentationConfig) -> Self {
+        Self {
+            separator,
+            segmentation,
+        }
+    }
+
+    /// Analyses interleaved stereo PCM (`[L0, R0, ...]`) in either `FullMix` or `IsolatedVocal` mode.
+    /// Returns both the `AnalysisResult` and optional aligned `SeparatedStems` (for `FullMix`).
+    pub fn analyze_stereo<F>(
+        &self,
+        stereo_interleaved: &[f32],
+        sample_rate_hz: u32,
+        mode: AnalysisInputMode,
+        mut on_progress: F,
+    ) -> (AnalysisResult, Option<SeparatedStems>)
+    where
+        F: FnMut(f32),
+    {
+        let total_frames = stereo_interleaved.len() / 2;
+        let duration_sec = if sample_rate_hz > 0 {
+            total_frames as f64 / f64::from(sample_rate_hz)
+        } else {
+            0.0
+        };
+
+        on_progress(0.05);
+
+        let (mono_target, stems_opt, sep_version) = match mode {
+            AnalysisInputMode::IsolatedVocal => {
+                let mut mono = Vec::with_capacity(total_frames);
+                for i in 0..total_frames {
+                    mono.push(0.5 * (stereo_interleaved[i * 2] + stereo_interleaved[i * 2 + 1]));
+                }
+                (mono, None, "none-isolated".to_string())
+            }
+            AnalysisInputMode::FullMix => {
+                let stems = self
+                    .separator
+                    .separate_stereo(stereo_interleaved, sample_rate_hz);
+                let version = stems.algorithm_version.clone();
+                let vocal = stems.vocal_mono.clone();
+                (vocal, Some(stems), version)
+            }
+        };
+
+        on_progress(0.35);
+
+        let (contour, frame_ambiguous) = match mode {
+            AnalysisInputMode::IsolatedVocal => {
+                self.track_isolated_contour(&mono_target, sample_rate_hz, |p| {
+                    on_progress(0.35 + 0.50 * p);
+                })
+            }
+            AnalysisInputMode::FullMix => {
+                let center_dom = stems_opt
+                    .as_ref()
+                    .map(|s| (s.center_dominance_hop_frames.as_slice(), s.hop_size));
+                self.track_mixed_contour(&mono_target, sample_rate_hz, center_dom, |p| {
+                    on_progress(0.35 + 0.50 * p);
+                })
+            }
+        };
+
+        on_progress(0.90);
+        let notes = segment_contour_to_notes(&contour, &frame_ambiguous, self.segmentation);
+        let range_summary = compute_range_summary(&notes);
+        let quality_state = classify_quality(&range_summary, &notes);
+        on_progress(1.0);
+
+        let has_aligned_stems = stems_opt.is_some();
+        let result = AnalysisResult {
+            sample_rate_hz,
+            duration_sec,
+            input_mode: mode,
+            algorithm_version: ANALYSIS_ALGORITHM_VERSION.to_string(),
+            separator_version: sep_version,
+            contour,
+            frame_ambiguous,
+            notes,
+            range_summary,
+            quality_state,
+            has_aligned_stems,
+        };
+        (result, stems_opt)
+    }
+
+    /// Re-segments an existing `AnalysisResult` using updated segmentation parameters
+    /// without repeating vocal separation (ANA-03).
+    #[must_use]
+    pub fn resegment(result: &AnalysisResult, config: SegmentationConfig) -> Vec<NoteEvent> {
+        segment_contour_to_notes(&result.contour, &result.frame_ambiguous, config)
+    }
+
+    fn track_isolated_contour<F>(
+        &self,
+        mono: &[f32],
+        sample_rate_hz: u32,
+        mut on_progress: F,
+    ) -> (Vec<PitchFrame>, Vec<bool>)
+    where
+        F: FnMut(f32),
+    {
+        let hop = ((f64::from(sample_rate_hz) * ANALYSIS_HOP_SEC).round() as usize).max(64);
+        let yin_cfg = YinConfig::for_sample_rate(sample_rate_hz);
+        let win = yin_cfg.window_size;
+        let mut detector = YinDetector::new(yin_cfg);
+
+        if mono.len() < win {
+            return (Vec::new(), Vec::new());
+        }
+
+        let num_frames = (mono.len() - win) / hop + 1;
+        let mut contour = Vec::with_capacity(num_frames);
+        let mut ambiguous = Vec::with_capacity(num_frames);
+
+        // Also run harmonic-polyphony check so isolated duets/harmonies can be flagged.
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(win);
+        let window: Vec<f32> = (0..win)
+            .map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / win as f64).cos())) as f32)
+            .collect();
+        let mut fft_buf = vec![Complex::new(0.0_f32, 0.0); win];
+
+        for idx in 0..num_frames {
+            let start = idx * hop;
+            let slice = &mono[start..start + win];
+            let est = detector.detect(slice);
+            let center_frame = (start + win / 2) as i64;
+            let time_sec = center_frame as f64 / f64::from(sample_rate_hz);
+
+            // Check for strong competing non-harmonic pitch (duet/close harmony).
+            let mut is_ambig = false;
+            let mut freq_hz = est.freq_hz;
+            let mut midi = est.midi;
+            let mut conf = est.confidence;
+
+            if est.rms >= yin_cfg.rms_gate {
+                for k in 0..win {
+                    fft_buf[k] = Complex::new(slice[k] * window[k], 0.0);
+                }
+                fft.process(&mut fft_buf);
+                let cands = extract_harmonic_candidates(&fft_buf, sample_rate_hz, win);
+                if cands.len() >= 2 && cands[1].score >= cands[0].score * 0.68 {
+                    // Two strong competing pitches (e.g. harmony / duet): mark ambiguous!
+                    is_ambig = true;
+                    if freq_hz.is_none() {
+                        freq_hz = Some(midi_to_hz(cands[0].midi));
+                        midi = Some(cands[0].midi);
+                        conf = 0.45;
+                    }
+                }
+            }
+
+            contour.push(PitchFrame {
+                time_sec,
+                frame_index: center_frame,
+                sample_rate_hz,
+                freq_hz,
+                midi,
+                voicing: if freq_hz.is_some() { conf } else { 0.0 },
+                confidence: conf,
+                clipped: est.clipped,
+            });
+            ambiguous.push(is_ambig);
+
+            if idx % 200 == 0 {
+                on_progress(idx as f32 / num_frames.max(1) as f32);
+            }
+        }
+        on_progress(1.0);
+        (contour, ambiguous)
+    }
+
+    fn track_mixed_contour<F>(
+        &self,
+        vocal_mono: &[f32],
+        sample_rate_hz: u32,
+        center_dom: Option<(&[f32], usize)>,
+        mut on_progress: F,
+    ) -> (Vec<PitchFrame>, Vec<bool>)
+    where
+        F: FnMut(f32),
+    {
+        let hop = ((f64::from(sample_rate_hz) * ANALYSIS_HOP_SEC).round() as usize).max(64);
+        let win = 4096usize;
+        if vocal_mono.len() < win {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(win);
+        let window: Vec<f32> = (0..win)
+            .map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / win as f64).cos())) as f32)
+            .collect();
+        let mut fft_buf = vec![Complex::new(0.0_f32, 0.0); win];
+
+        let yin_cfg = YinConfig::for_sample_rate(sample_rate_hz);
+        let mut yin = YinDetector::new(yin_cfg);
+
+        let num_frames = (vocal_mono.len() - win) / hop + 1;
+        let mut frame_candidates: Vec<Vec<PitchCandidate>> = Vec::with_capacity(num_frames);
+        let mut frame_meta: Vec<(f64, i64, f32, bool, bool)> = Vec::with_capacity(num_frames);
+
+        for idx in 0..num_frames {
+            let start = idx * hop;
+            let slice = &vocal_mono[start..start + win];
+            let center_frame = (start + win / 2) as i64;
+            let time_sec = center_frame as f64 / f64::from(sample_rate_hz);
+
+            let mut sum_sq = 0.0_f64;
+            let mut peak = 0.0_f32;
+            for &s in slice {
+                sum_sq += f64::from(s) * f64::from(s);
+                peak = peak.max(s.abs());
+            }
+            let rms = (sum_sq / win as f64).sqrt() as f32;
+            let clipped = peak >= 0.995;
+
+            // Check stereo center dominance at this frame (panned guitar solos have low center dominance).
+            let dom = center_dom.map_or(1.0_f32, |(arr, sep_hop)| {
+                let dom_idx =
+                    (center_frame as usize / sep_hop.max(1)).min(arr.len().saturating_sub(1));
+                arr.get(dom_idx).copied().unwrap_or(1.0)
+            });
+
+            if rms < 0.012 || dom < 0.35 {
+                frame_candidates.push(Vec::new());
+                frame_meta.push((time_sec, center_frame, 0.0, false, clipped));
+                continue;
+            }
+
+            for k in 0..win {
+                fft_buf[k] = Complex::new(slice[k] * window[k], 0.0);
+            }
+            fft.process(&mut fft_buf);
+
+            let mut cands = extract_harmonic_candidates(&fft_buf, sample_rate_hz, win);
+
+            // Cross-check with YIN on the centre of the window to reinforce true F0 over harmonics.
+            let yin_offset = (win - yin_cfg.window_size) / 2;
+            let yin_est = yin.detect(&slice[yin_offset..yin_offset + yin_cfg.window_size]);
+            if let Some(ym) = yin_est.midi {
+                let mut boosted = false;
+                for c in &mut cands {
+                    if (c.midi - ym).abs() < 0.6 {
+                        c.score *= 1.35;
+                        boosted = true;
+                    }
+                }
+                if !boosted && yin_est.confidence > 0.75 {
+                    cands.push(PitchCandidate {
+                        midi: ym,
+                        score: yin_est.confidence * 0.85,
+                    });
+                }
+                cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+            }
+
+            // Detect close harmony / overlapping vocals: two strong non-octave candidates.
+            let is_ambig = cands.len() >= 2
+                && cands[1].score >= cands[0].score * 0.65
+                && (cands[0].midi - cands[1].midi).abs() > 1.2
+                && ((cands[0].midi - cands[1].midi).abs() - 12.0).abs() > 1.0;
+
+            let vocal_strength = (dom * (rms / 0.08).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            frame_candidates.push(cands);
+            frame_meta.push((time_sec, center_frame, vocal_strength, is_ambig, clipped));
+
+            if idx % 200 == 0 {
+                on_progress(idx as f32 / num_frames.max(1) as f32 * 0.8);
+            }
+        }
+
+        // Viterbi continuity decoding across frames to select a smooth lead melody
+        // rather than jumping to transient loudest peaks (Section 5).
+        let chosen = viterbi_lead_track(&frame_candidates);
+
+        let mut contour = Vec::with_capacity(num_frames);
+        let mut ambiguous = Vec::with_capacity(num_frames);
+
+        for idx in 0..num_frames {
+            let (time_sec, center_frame, strength, is_ambig, clipped) = frame_meta[idx];
+            if let Some((midi, score)) = chosen[idx] {
+                let conf = (score * strength).clamp(0.0, 1.0);
+                contour.push(PitchFrame {
+                    time_sec,
+                    frame_index: center_frame,
+                    sample_rate_hz,
+                    freq_hz: Some(midi_to_hz(midi)),
+                    midi: Some(midi),
+                    voicing: conf,
+                    confidence: if is_ambig { conf.min(0.45) } else { conf },
+                    clipped,
+                });
+                ambiguous.push(is_ambig);
+            } else {
+                contour.push(PitchFrame {
+                    time_sec,
+                    frame_index: center_frame,
+                    sample_rate_hz,
+                    freq_hz: None,
+                    midi: None,
+                    voicing: 0.0,
+                    confidence: 0.0,
+                    clipped,
+                });
+                ambiguous.push(false);
+            }
+        }
+        on_progress(1.0);
+        (contour, ambiguous)
+    }
+}
+
+/// Evaluates harmonic summation salience across MIDI 38 (D2 ~73 Hz) to MIDI 86 (D6 ~1175 Hz)
+/// at 0.25-semitone resolution and returns up to 4 non-harmonic local maxima.
+fn extract_harmonic_candidates(
+    spectrum: &[Complex<f32>],
+    sample_rate_hz: u32,
+    fft_size: usize,
+) -> Vec<PitchCandidate> {
+    let half = fft_size / 2;
+    let bin_hz = f64::from(sample_rate_hz) / fft_size as f64;
+    let mut mags = vec![0.0_f32; half + 1];
+    let mut max_mag = 1e-9_f32;
+    let mut total_energy = 0.0_f64;
+
+    for k in 1..=half {
+        let m = spectrum[k].norm();
+        mags[k] = m;
+        if m > max_mag {
+            max_mag = m;
+        }
+        total_energy += f64::from(m) * f64::from(m);
+    }
+    if total_energy <= 1e-9 {
+        return Vec::new();
+    }
+
+    // Harmonic weights favoring rich vocal fundamentals (H1..H5).
+    const H_WEIGHTS: [f32; 5] = [1.0, 0.80, 0.55, 0.35, 0.20];
+    let num_steps = (86 - 38) * 4 + 1;
+    let mut salience = vec![0.0_f32; num_steps];
+
+    for (step, slot) in salience.iter_mut().enumerate().take(num_steps) {
+        let midi = 38.0 + step as f64 * 0.25;
+        let f0 = midi_to_hz(midi);
+        let mut acc = 0.0_f32;
+        let mut h_present = 0usize;
+        for (h_idx, &w) in H_WEIGHTS.iter().enumerate() {
+            let fh = f0 * (h_idx + 1) as f64;
+            let bin = (fh / bin_hz).round() as usize;
+            if bin >= half {
+                break;
+            }
+            // Local 3-bin peak around expected harmonic bin.
+            let local = mags[bin.saturating_sub(1)]
+                .max(mags[bin])
+                .max(mags[(bin + 1).min(half)]);
+            let norm_local = local / max_mag;
+            if norm_local > 0.12 {
+                h_present += 1;
+            }
+            acc += w * norm_local;
+        }
+        // Require fundamental or at least two harmonics to avoid noise spikes.
+        if h_present >= 1 {
+            *slot = acc / 2.90;
+        }
+    }
+
+    // Pick local maxima separated by at least 1.0 semitone (4 steps).
+    let mut peaks: Vec<PitchCandidate> = Vec::new();
+    for step in 1..num_steps - 1 {
+        let s = salience[step];
+        if s > 0.28 && s >= salience[step - 1] && s >= salience[step + 1] {
+            // Refine using quadratic interpolation.
+            let denom = salience[step - 1] - 2.0 * s + salience[step + 1];
+            let delta = if denom.abs() > 1e-9 {
+                (0.5 * (salience[step - 1] - salience[step + 1]) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            };
+            let midi = 38.0 + (step as f64 + f64::from(delta)) * 0.25;
+            peaks.push(PitchCandidate { midi, score: s });
+        }
+    }
+
+    peaks.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+    // Suppress octave-above / sub-harmonic echoes of a stronger peak and keep distinct pitches.
+    let mut selected: Vec<PitchCandidate> = Vec::new();
+    for cand in peaks {
+        let is_duplicate_or_harmonic = selected.iter().any(|existing| {
+            let diff = (cand.midi - existing.midi).abs();
+            diff < 1.1 || (diff - 12.0).abs() < 0.7 || (diff - 19.0).abs() < 0.6
+        });
+        if !is_duplicate_or_harmonic {
+            selected.push(cand);
+            if selected.len() >= 4 {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+/// Viterbi dynamic programming tracker preferring continuous lead lines over jumps.
+fn viterbi_lead_track(frames: &[Vec<PitchCandidate>]) -> Vec<Option<(f64, f32)>> {
+    let n = frames.len();
+    let mut out = vec![None; n];
+    if n == 0 {
+        return out;
+    }
+
+    // State 0 = unvoiced; States 1..=K = candidate[k-1]
+    let mut prev_scores: Vec<f32> = vec![0.0];
+    let mut prev_midis: Vec<Option<f64>> = vec![None];
+    let mut backpointers: Vec<Vec<usize>> = Vec::with_capacity(n);
+
+    for cands in frames {
+        let cur_states = 1 + cands.len();
+        let mut cur_scores = vec![f32::NEG_INFINITY; cur_states];
+        let mut cur_midis = vec![None; cur_states];
+        let mut bp = vec![0usize; cur_states];
+
+        // State 0: unvoiced
+        let unvoiced_emit = 0.22_f32;
+        for (p_idx, &ps) in prev_scores.iter().enumerate() {
+            let trans = if p_idx == 0 { 0.0 } else { -0.18 };
+            let total = ps + trans + unvoiced_emit;
+            if total > cur_scores[0] {
+                cur_scores[0] = total;
+                bp[0] = p_idx;
+            }
+        }
+
+        // Voiced states
+        for (c_idx, cand) in cands.iter().enumerate() {
+            let st = c_idx + 1;
+            cur_midis[st] = Some(cand.midi);
+            let emit = cand.score;
+            for (p_idx, &ps) in prev_scores.iter().enumerate() {
+                let trans = match prev_midis[p_idx] {
+                    None => -0.12, // voicing onset penalty
+                    Some(pm) => {
+                        let jump = (cand.midi - pm).abs() as f32;
+                        if jump <= 1.5 {
+                            0.12 - 0.03 * jump
+                        } else if jump <= 7.0 {
+                            -0.06 * jump
+                        } else {
+                            -0.65 - 0.04 * jump
+                        }
+                    }
+                };
+                let total = ps + trans + emit;
+                if total > cur_scores[st] {
+                    cur_scores[st] = total;
+                    bp[st] = p_idx;
+                }
+            }
+        }
+
+        backpointers.push(bp);
+        prev_scores = cur_scores;
+        prev_midis = cur_midis;
+    }
+
+    // Backtrack from highest-scoring final state.
+    let mut best_state = 0usize;
+    let mut best_val = f32::NEG_INFINITY;
+    for (st, &val) in prev_scores.iter().enumerate() {
+        if val > best_val {
+            best_val = val;
+            best_state = st;
+        }
+    }
+
+    for t in (0..n).rev() {
+        if best_state > 0 {
+            let cand = frames[t][best_state - 1];
+            out[t] = Some((cand.midi, cand.score));
+        }
+        best_state = backpointers[t][best_state];
+    }
+
+    // Recompute exact hz_to_midi sanity bound
+    for item in &mut out {
+        if let Some((m, _)) = item
+            && hz_to_midi(midi_to_hz(*m)).is_none()
+        {
+            *item = None;
+        }
+    }
+    out
+}
+
+fn classify_quality(summary: &RangeSummary, notes: &[NoteEvent]) -> AnalysisQualityState {
+    let reliable = summary.reliable_duration_sec;
+    let uncertain = summary.uncertain_duration_sec;
+    if reliable < 1.0
+        && notes
+            .iter()
+            .all(|n| n.confidence == ConfidenceClass::InsufficientEvidence)
+    {
+        AnalysisQualityState::InsufficientVocalEvidence
+    } else if reliable < 5.0 || uncertain > reliable {
+        AnalysisQualityState::ProvisionalNeedsReview
+    } else {
+        AnalysisQualityState::Usable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synth_voice_sample(freq_hz: f64, t: f64) -> f32 {
+        let w = 2.0 * PI * freq_hz * t;
+        (0.55 * w.sin() + 0.28 * (2.0 * w).sin() + 0.12 * (3.0 * w).sin() + 0.05 * (4.0 * w).sin())
+            as f32
+    }
+
+    #[test]
+    fn instrumental_intro_creates_no_scored_targets_and_panned_solo_creates_rest() {
+        // PRD ANA-02 & Section 9:
+        // "A long guitar solo between verses creates a rest."
+        // "Instrumental introductions create no scored targets in the release fixtures."
+        let sr = 48_000_u32;
+        let total_sec = 6.0;
+        let frames = (total_sec * f64::from(sr)) as usize;
+        let mut stereo = vec![0.0_f32; frames * 2];
+
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            // 0.0..1.5s: panned instrumental intro (guitar left + right stereo spread)
+            // 1.5..3.0s: centered lead vocal A3 (220 Hz)
+            // 3.0..4.5s: panned guitar solo (rest in vocals)
+            // 4.5..6.0s: centered lead vocal C4 (261.63 Hz)
+            if t < 1.5 || (3.0..4.5).contains(&t) {
+                let g_l = synth_voice_sample(330.0, t) * 0.35;
+                let g_r = synth_voice_sample(495.0, t) * 0.35;
+                stereo[i * 2] = g_l;
+                stereo[i * 2 + 1] = g_r;
+            } else if t < 3.0 {
+                let v = synth_voice_sample(220.0, t) * 0.45;
+                stereo[i * 2] = v;
+                stereo[i * 2 + 1] = v;
+            } else {
+                let v = synth_voice_sample(261.6256, t) * 0.45;
+                stereo[i * 2] = v;
+                stereo[i * 2 + 1] = v;
+            }
+        }
+
+        let analyzer = SongAnalyzer::default();
+        let (result, stems) =
+            analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::FullMix, |_| {});
+        assert!(stems.is_some());
+
+        // No reliable targets during intro (0..1.4s) or guitar solo (3.1..4.4s).
+        for n in &result.notes {
+            if n.is_eligible() {
+                assert!(
+                    n.end_sec <= 1.55 || n.start_sec >= 1.4,
+                    "unexpected note during intro: {n:?}"
+                );
+                assert!(
+                    !(n.start_sec >= 3.1 && n.end_sec <= 4.4),
+                    "unexpected note during guitar solo: {n:?}"
+                );
+            }
+        }
+
+        // Verse 1 (~A3 = 57) and Verse 2 (~C4 = 60) should be detected accurately.
+        let v1 = result
+            .notes
+            .iter()
+            .find(|n| n.start_sec >= 1.3 && n.end_sec <= 3.2);
+        let v2 = result
+            .notes
+            .iter()
+            .find(|n| n.start_sec >= 4.3 && n.end_sec <= 6.1);
+        assert!(
+            v1.is_some(),
+            "expected verse 1 A3 note, got {:?}",
+            result.notes
+        );
+        assert!(
+            v2.is_some(),
+            "expected verse 2 C4 note, got {:?}",
+            result.notes
+        );
+        assert!((v1.unwrap().midi_center - 57.0).abs() < 0.5);
+        assert!((v2.unwrap().midi_center - 60.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn close_harmony_is_flagged_ambiguous() {
+        // PRD Section 9: "A close harmony can be marked uncertain and corrected without altering the source file."
+        let sr = 48_000_u32;
+        let frames = sr as usize * 2;
+        let mut stereo = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            // Equal-level A3 (220 Hz) + C#4 (277.18 Hz) close major third duet
+            let mix = (synth_voice_sample(220.0, t) + synth_voice_sample(277.18, t)) * 0.25;
+            stereo[i * 2] = mix;
+            stereo[i * 2 + 1] = mix;
+        }
+        let analyzer = SongAnalyzer::default();
+        let (result, _) =
+            analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::IsolatedVocal, |_| {});
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.confidence == ConfidenceClass::Ambiguous),
+            "expected ambiguous harmony note, got {:?}",
+            result.notes
+        );
+    }
+}

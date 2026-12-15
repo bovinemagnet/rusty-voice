@@ -1,0 +1,35 @@
+# Rusty Voice
+
+Local-first desktop singing practice application for Windows, macOS, and Linux built in Rust.
+
+## Workspace Architecture
+
+- `crates/scoring` (`rusty-voice-scoring`): Deterministic pitch math (`m = 69 + 12 * log2(f / 440)`), duration-weighted range fit & key recommendations (`-6..=+6` semitones), guided range exercise state machine, phrase scoring (`H/V`, `V/E`, `100*H/E`), and evidence-based coaching prompts. Zero UI or audio device dependencies.
+- `crates/pitch` (`rusty-voice-pitch`): Low-latency monophonic YIN pitch tracker (`60–1,200 Hz`, zero hot-path allocations, explicit low-voice G2/A2 support, silence/unvoiced suppression, clipping detection).
+- `crates/transport` (`rusty-voice-transport`): Sample-accurate playback engine, device clock drift model & calibration signature invalidation, audible chirp loopback calibration, duration-preserving phase-vocoder pitch shifter (`±6` to `±12` semitones, bit-exact bypass at `0`), A–B loops, 2-second count-in, reference tones, stem mixing, and `44.1 kHz <-> 48 kHz` resampling.
+- `crates/analysis` (`rusty-voice-analysis`): Pluggable `VocalSeparator` trait with pure-Rust spectral center-channel separator, multi-candidate harmonic + Viterbi lead melody tracker, ambiguity/harmony detection, vibrato-aware note segmentation preserving raw 10 ms contours separately, undo/redo melody revisions & reanalysis review, and resumable priority analysis queue.
+- `crates/library` (`rusty-voice-library`): Read-only FLAC, MP3 (CBR/VBR), and PCM WAV decoding via Symphonia, recursive Unicode folder scanning with per-file error reporting, SHA-256 content tracking & relinking, local SQLite persistence (`rusqlite`), disposable stem cache with byte budget, search/filter, and path-redacted diagnostic export.
+- `crates/audio` (`rusty-voice-audio`): CPAL device discovery & independent input/channel/output routing, lock-free preallocated `rtrb` ring buffers (zero allocations/locks/I/O inside callbacks), on-demand microphone lifecycle, opt-in monitoring (off by default), and device-loss recovery.
+- `crates/desktop` (`rusty-voice`): Native `eframe`/`egui` desktop UI featuring the horizontal scrolling piano roll (playhead at 30%, sticky pitch ruler, comfortable-range shading, striped uncertain targets, reduced-motion & high-contrast modes, whole-song overview with draggable A–B loops, inline melody editor, library browser, profile range setup, and audio calibration).
+- `crates/fixtures` (`rusty-voice-fixtures`): Deterministic offline audio fixture generators, simulated delayed capture replay, and end-to-end PRD acceptance regression tests.
+
+## Build, Test, and Lint Commands
+
+```bash
+cargo build --workspace
+cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Launch Desktop App
+
+```bash
+cargo run -p rusty-voice-desktop --bin rusty-voice
+```
+
+For faster real-time DSP and analysis performance:
+
+```bash
+cargo run --release -p rusty-voice-desktop --bin rusty-voice
+```

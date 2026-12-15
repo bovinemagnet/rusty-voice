@@ -1,0 +1,416 @@
+//! End-to-end integration tests covering every mandatory regression and P0
+//! acceptance check from `docs/prd/RustyVoice-PRD.md`.
+
+use std::fs;
+use std::path::PathBuf;
+
+use rusty_voice_analysis::{
+    AnalysisInputMode, AnalysisQueue, MelodyEditor, ReanalysisReview, SongAnalyzer,
+};
+use rusty_voice_fixtures::{
+    replay_simulated_capture, synth_vocal_tone, write_wav_pcm16, write_wav_pcm24,
+};
+use rusty_voice_library::{
+    AttemptRecord, CalibrationRecord, LibraryDb, LibraryFilter, LibrarySort, PracticePreset,
+    StemCache, TrackAnalysisStatus, compute_file_sha256, decode_audio_file, filter_and_sort_tracks,
+    import_paths, rescan_library,
+};
+use rusty_voice_pitch::YinConfig;
+use rusty_voice_scoring::{
+    AttemptFault, ConfidenceClass, Difficulty, NoteEvent, ScoringConfig, SingerProfile, VocalRange,
+    cents_error, compute_fit_summary, compute_range_summary, detect_playback_leakage, hz_to_midi,
+    midi_to_hz, parse_note_name, score_phrase,
+};
+use rusty_voice_transport::{
+    AudioSource, DeviceRouteSignature, DeviceTimingModel, LatencyComponents, LoopRegion,
+    TransportEngine, estimate_loopback_offset, generate_calibration_signal, resample_mono,
+};
+use tempfile::TempDir;
+
+#[test]
+fn lib_01_and_lib_02_mixed_unicode_folder_corrupt_file_rescan_and_relink() {
+    let dir = TempDir::new().unwrap();
+    let unicode_sub = dir.path().join("日本語_Vocal_フォルダ");
+    fs::create_dir_all(&unicode_sub).unwrap();
+
+    // 16-bit stereo 44.1 kHz WAV
+    let wav16_path = unicode_sub.join("track_16bit_44k.wav");
+    let tone = synth_vocal_tone(220.0, 1.0, 44_100, 0.4, 0.0);
+    let mut stereo = Vec::with_capacity(tone.len() * 2);
+    for s in &tone {
+        stereo.push(*s);
+        stereo.push(*s);
+    }
+    write_wav_pcm16(&wav16_path, 44_100, 2, &stereo).unwrap();
+
+    // 24-bit mono 48 kHz WAV
+    let wav24_path = dir.path().join("track_24bit_48k.wav");
+    let tone48 = synth_vocal_tone(261.63, 1.0, 48_000, 0.4, 0.0);
+    write_wav_pcm24(&wav24_path, 48_000, 1, &tone48).unwrap();
+
+    // Broken / corrupt audio file
+    let broken_path = dir.path().join("broken_song.wav");
+    fs::write(&broken_path, b"NOT_A_VALID_RIFF_WAV_PAYLOAD").unwrap();
+
+    // Unrelated document
+    let doc_path = dir.path().join("lyrics_notes.txt");
+    fs::write(&doc_path, b"Some unrelated text document").unwrap();
+
+    let hash_before = compute_file_sha256(&wav16_path).unwrap();
+    let db = LibraryDb::open_in_memory().unwrap();
+
+    let report = import_paths(&db, &[dir.path().to_path_buf()]).unwrap();
+    assert_eq!(report.imported.len(), 2, "both valid WAVs must import");
+    assert_eq!(report.ignored_unsupported, 1, "txt file must be ignored");
+    assert_eq!(
+        report.failures.len(),
+        1,
+        "broken wav must fail individually"
+    );
+
+    // Originals stay strictly read-only (hash unchanged).
+    assert_eq!(compute_file_sha256(&wav16_path).unwrap(), hash_before);
+
+    // Rescan skips unchanged content.
+    let report2 = import_paths(&db, &[dir.path().to_path_buf()]).unwrap();
+    assert_eq!(report2.imported.len(), 0);
+    assert_eq!(report2.skipped_unchanged, 2);
+
+    // Simulate missing file & relink without losing practice history.
+    let track = db
+        .find_track_by_path(&wav16_path.to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let moved_path = dir.path().join("relocated_track.wav");
+    fs::rename(&wav16_path, &moved_path).unwrap();
+
+    let (avail, missing) = rescan_library(&db).unwrap();
+    assert_eq!(avail, 1);
+    assert_eq!(missing, 1);
+    assert!(!db.get_track(&track.id).unwrap().unwrap().available);
+
+    assert!(
+        db.relink_track(&track.id, &moved_path.to_string_lossy())
+            .unwrap()
+    );
+    assert!(db.get_track(&track.id).unwrap().unwrap().available);
+
+    // Decode 24-bit WAV cleanly via Symphonia.
+    let dec24 = decode_audio_file(&wav24_path).unwrap();
+    assert_eq!(dec24.sample_rate_hz, 48_000);
+    assert!(!dec24.stereo_interleaved.is_empty());
+}
+
+#[test]
+fn aud_03_and_pra_01_calibrated_end_to_end_replay_and_loop_generation_isolation() {
+    let play_sr = 44_100_u32;
+    let cap_sr = 48_000_u32;
+    let known_delay_sec = 0.055; // 55 ms device loopback delay
+
+    // 1. Calibrate device pair (44.1k out / 48k in) with known 55 ms delay.
+    let probe = generate_calibration_signal(play_sr);
+    let resampled_probe = resample_mono(&probe.samples, play_sr, cap_sr);
+    let delay_cap_frames = (known_delay_sec * f64::from(cap_sr)).round() as usize;
+    let mut loopback_cap = vec![0.0_f32; delay_cap_frames];
+    loopback_cap.extend_from_slice(&resampled_probe);
+
+    let cal_res = estimate_loopback_offset(&probe, &loopback_cap, cap_sr);
+    assert!(
+        cal_res.accepted,
+        "calibration must succeed: {}",
+        cal_res.reason
+    );
+    assert!((cal_res.measured_offset_ms - 55.0).abs() < 2.0);
+
+    let sig = DeviceRouteSignature {
+        input_device_id: "in:usb-mic".into(),
+        input_channel: 0,
+        output_device_id: "out:wired-hp".into(),
+        input_sample_rate_hz: cap_sr,
+        output_sample_rate_hz: play_sr,
+        input_buffer_frames: 256,
+        output_buffer_frames: 256,
+        route_description: "wired".into(),
+    };
+
+    // Persist calibration in SQLite and verify route change invalidation.
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.save_calibration(&CalibrationRecord {
+        signature: sig.clone(),
+        measured_offset_sec: cal_res.measured_offset_sec,
+        manual_offset_sec: 0.0,
+        calibrated_at_utc: "2026-12-15T00:00:00Z".into(),
+    })
+    .unwrap();
+    let loaded_cal = db
+        .load_calibration(&sig)
+        .unwrap()
+        .expect("saved calibration");
+
+    let mut timing = DeviceTimingModel::new(
+        sig.clone(),
+        LatencyComponents {
+            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
+                .window_center_delay_sec(),
+            ..Default::default()
+        },
+    );
+    assert!(timing.apply_saved_calibration(
+        &loaded_cal.signature,
+        loaded_cal.measured_offset_sec,
+        loaded_cal.manual_offset_sec
+    ));
+    timing.set_anchor(0, 0.0);
+
+    // 2. Build a 4-second melody: A3 (0.5..2.0s) then C4 (2.2..3.7s).
+    let target_notes = vec![
+        NoteEvent::new(1, 0.5, 2.0, play_sr, 57.0, ConfidenceClass::Reliable, 0.95),
+        NoteEvent::new(2, 2.2, 3.7, play_sr, 60.0, ConfidenceClass::Reliable, 0.95),
+    ];
+
+    // 3. Simulate an in-tune singer singing those exact notes, captured with 55 ms latency at 48 kHz.
+    let total_frames = (4.2 * f64::from(play_sr)) as usize;
+    let mut singer_pcm = vec![0.0_f32; total_frames];
+    let n1 = synth_vocal_tone(220.0, 1.5, play_sr, 0.45, 0.0);
+    let n2 = synth_vocal_tone(261.6256, 1.5, play_sr, 0.45, 0.0);
+    let o1 = (0.5 * f64::from(play_sr)) as usize;
+    let o2 = (2.2 * f64::from(play_sr)) as usize;
+    singer_pcm[o1..o1 + n1.len()].copy_from_slice(&n1);
+    singer_pcm[o2..o2 + n2.len()].copy_from_slice(&n2);
+
+    let samples = replay_simulated_capture(&singer_pcm, play_sr, cap_sr, known_delay_sec, &timing);
+    let summary = score_phrase(
+        &target_notes,
+        &samples,
+        ScoringConfig {
+            difficulty: Difficulty::Standard,
+            semitone_shift: 0,
+            phrase_window_sec: None,
+        },
+        &[],
+    );
+
+    assert!(
+        summary.pitch_accuracy.unwrap() > 0.95,
+        "expected >95% pitch accuracy after calibration, got {:?}",
+        summary.pitch_accuracy
+    );
+    assert!(
+        summary.coverage.unwrap() > 0.90,
+        "expected >90% coverage after calibration, got {:?}",
+        summary.coverage
+    );
+    assert!(
+        summary.overall_score.unwrap() > 88.0,
+        "expected high overall score, got {:?}",
+        summary.overall_score
+    );
+
+    // 4. Verify playback leakage detection during listen-only test.
+    assert!(detect_playback_leakage(&target_notes, &samples, 0));
+
+    // 5. Verify route/sample-rate change invalidates calibration (AUD-03 / Section 9).
+    let mut changed_sig = sig;
+    changed_sig.output_sample_rate_hz = 48_000;
+    assert!(db.load_calibration(&changed_sig).unwrap().is_none());
+    assert!(!timing.apply_saved_calibration(&changed_sig, 0.055, 0.0));
+}
+
+#[test]
+fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
+    let tmp = TempDir::new().unwrap();
+    let db = LibraryDb::open(&tmp.path().join("rv.sqlite")).unwrap();
+    let cache = StemCache::open(tmp.path().join("stems"), 64 * 1024 * 1024).unwrap();
+
+    // Create a stereo full mix: 1.0s panned guitar intro + 3.0s centered A3 + 2.5s centered D4.
+    let sr = 48_000_u32;
+    let frames = (6.8 * f64::from(sr)) as usize;
+    let mut stereo = vec![0.0_f32; frames * 2];
+    let a3 = synth_vocal_tone(220.0, 3.0, sr, 0.45, 35.0); // with vibrato!
+    let d4 = synth_vocal_tone(293.66, 2.5, sr, 0.45, 0.0);
+
+    for i in 0..frames {
+        let t = i as f64 / f64::from(sr);
+        if t < 1.0 {
+            // Panned intro guitar
+            stereo[i * 2] = (2.0 * std::f64::consts::PI * 330.0 * t).sin() as f32 * 0.35;
+            stereo[i * 2 + 1] = (2.0 * std::f64::consts::PI * 495.0 * t).sin() as f32 * 0.35;
+        }
+    }
+    let s1 = (1.1 * f64::from(sr)) as usize;
+    for (k, &v) in a3.iter().enumerate() {
+        stereo[(s1 + k) * 2] = v;
+        stereo[(s1 + k) * 2 + 1] = v;
+    }
+    let s2 = (4.2 * f64::from(sr)) as usize;
+    for (k, &v) in d4.iter().enumerate() {
+        stereo[(s2 + k) * 2] = v;
+        stereo[(s2 + k) * 2 + 1] = v;
+    }
+
+    let wav_path = tmp.path().join("full_mix.wav");
+    write_wav_pcm16(&wav_path, sr, 2, &stereo).unwrap();
+
+    let rep = import_paths(&db, std::slice::from_ref(&wav_path)).unwrap();
+    let track = &rep.imported[0];
+
+    let analyzer = SongAnalyzer::default();
+    let (analysis, stems) =
+        analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::FullMix, |_| {});
+    let stems = stems.expect("full mix should generate aligned stems");
+    let stem_path = cache.save_stems(&track.content_hash, &stems).unwrap();
+    let (stored, rev1) = db
+        .save_analysis(&track.id, &analysis, Some(&stem_path.to_string_lossy()))
+        .unwrap();
+
+    // Range & Fit with manual profile A2..C4 (PRO-01, no mic needed).
+    let mut profile = SingerProfile::new("prof-1", "Alex");
+    let range = VocalRange::new(
+        parse_note_name("A2").unwrap(),
+        parse_note_name("C4").unwrap(),
+    )
+    .unwrap();
+    profile.set_comfortable_range(range, Some("2026-12-15T00:00:00Z".into()));
+    // Single outlier never expands comfortable range (PRO-01).
+    profile.record_observed_pitch(80.0);
+    assert_eq!(profile.comfortable_range, Some(range));
+    assert_eq!(profile.observed_range.unwrap().high_midi, 80.0);
+    db.upsert_profile(&profile).unwrap();
+
+    // Save an attempt referencing rev1.
+    let sum1 = score_phrase(&rev1.notes, &[], ScoringConfig::default(), &[]);
+    db.save_attempt(&AttemptRecord {
+        id: "att-1".into(),
+        profile_id: profile.id.clone(),
+        track_id: track.id.clone(),
+        melody_revision_id: rev1.id.clone(),
+        semitone_shift: -2,
+        difficulty: Difficulty::Standard,
+        phrase_start_sec: Some(1.0),
+        phrase_end_sec: Some(4.0),
+        calibrated: true,
+        completion_status: "completed".into(),
+        summary: sum1,
+        created_at_utc: "2026-12-15T00:01:00Z".into(),
+    })
+    .unwrap();
+
+    // Edit melody (ANA-04), save rev2, verify rev1 attempt retains original reference revision!
+    let mut editor = MelodyEditor::new(analysis.notes.clone(), rev1.notes.clone());
+    let first_id = editor.notes()[0].id;
+    assert!(editor.move_note_pitch(first_id, 58.0));
+    let rev2 = editor.commit_revision(
+        &stored.id,
+        Some(rev1.id.clone()),
+        "2026-12-15T00:02:00Z".into(),
+    );
+    db.save_melody_revision(&track.id, &rev2).unwrap();
+
+    let saved_attempts = db.list_attempts(&profile.id, &track.id).unwrap();
+    assert_eq!(saved_attempts[0].melody_revision_id, rev1.id);
+    assert_ne!(
+        db.get_latest_melody_revision(&track.id)
+            .unwrap()
+            .unwrap()
+            .id,
+        rev1.id
+    );
+
+    // Reanalysis review protects user edits (ANA-04).
+    let review = ReanalysisReview::prepare(&rev2, analysis.notes.clone());
+    assert!(review.requires_user_confirmation);
+
+    // Save loop preset and reopen (PRA-04).
+    let preset = PracticePreset {
+        id: "pre-1".into(),
+        profile_id: profile.id.clone(),
+        track_id: track.id.clone(),
+        name: "Chorus".into(),
+        loop_start_frame: Some(48_000),
+        loop_end_frame: Some(192_000),
+        loop_sample_rate_hz: sr,
+        loop_enabled: true,
+        semitone_shift: -2,
+        guide_level: 0.3,
+        difficulty: Difficulty::Standard,
+        updated_at_utc: "2026-12-15T00:03:00Z".into(),
+    };
+    db.save_preset(&preset).unwrap();
+    assert_eq!(db.list_presets(&profile.id, &track.id).unwrap().len(), 1);
+
+    // Clear disposable stem cache: melody edits and practice history MUST survive (Section 8).
+    assert!(cache.clear().unwrap() >= 1);
+    assert!(
+        db.get_latest_melody_revision(&track.id)
+            .unwrap()
+            .unwrap()
+            .user_modified
+    );
+    assert_eq!(db.list_attempts(&profile.id, &track.id).unwrap().len(), 1);
+
+    // Diagnostics export redacts file paths by default (Section 8).
+    let diag = db.export_redacted_diagnostics().unwrap();
+    assert!(!diag.contains("full_mix.wav"));
+    assert!(diag.contains("<redacted:"));
+
+    // Library search/filter (LIB-04) & fit computation.
+    let rs = compute_range_summary(&rev2.notes);
+    assert!(rs.reliable_duration_sec >= 4.0);
+    let fit = compute_fit_summary(&rev2.notes, range);
+    assert!(fit.suggested.is_some());
+    let item = rusty_voice_library::TrackListItem {
+        track: db.get_track(&track.id).unwrap().unwrap(),
+        range_summary: Some(rs),
+        fit_summary: Some(fit),
+    };
+    let filtered = filter_and_sort_tracks(
+        &[item],
+        &LibraryFilter {
+            search_query: "full_mix".into(),
+            status_filter: Some(TrackAnalysisStatus::Ready),
+            only_available: true,
+            ..Default::default()
+        },
+        LibrarySort::BestFitDesc,
+    );
+    assert_eq!(filtered.len(), 1);
+
+    // Transport PRA-02 & PRA-03: verify stems + transposition + return to 0.
+    let mut src = AudioSource::from_stereo(sr, stereo);
+    src.vocal_stem_mono = Some(stems.vocal_mono);
+    src.accompaniment_stereo = Some(stems.accompaniment_stereo);
+    assert!(src.has_aligned_stems());
+    let mut transport = TransportEngine::new();
+    transport.load_source(src);
+    transport.set_loop_region(Some(LoopRegion::from_seconds(1.0, 3.0, sr, true)));
+    transport.set_semitone_shift(2);
+    assert_eq!(transport.semitone_shift(), 2);
+    transport.set_semitone_shift(0);
+    assert_eq!(transport.pitch_shifter_delay_sec(sr), 0.0);
+
+    // Sanity check queue persistence across restart (LIB-03).
+    let mut q = AnalysisQueue::new(2);
+    q.enqueue(&track.id, &track.title, AnalysisInputMode::FullMix, 5);
+    let claimed = q.claim_next_pending().unwrap();
+    db.persist_queue_job(&claimed).unwrap();
+    let recovered = db.load_pending_queue_jobs().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(
+        recovered[0].state,
+        rusty_voice_analysis::AnalysisJobState::Pending
+    );
+
+    // Sanity check mandatory math & faults.
+    assert!((hz_to_midi(220.0).unwrap() - 57.0).abs() < 1e-9);
+    assert!((midi_to_hz(57.0) - 220.0).abs() < 1e-9);
+    assert!((cents_error(220.0, 440.0).unwrap() - (-1200.0)).abs() < 1e-9);
+    let faulted = score_phrase(
+        &rev2.notes,
+        &[],
+        ScoringConfig::default(),
+        &[AttemptFault::DeviceLoss],
+    );
+    assert!(faulted.incomplete);
+
+    let _unused: PathBuf = wav_path;
+}

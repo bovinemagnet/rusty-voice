@@ -1,0 +1,24 @@
+[package]
+name = "rusty-voice-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rusty-voice"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { workspace = true }
+crossbeam-channel = { workspace = true }
+dirs = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+rfd = { workspace = true }
+rusty-voice-analysis = { workspace = true }
+rusty-voice-audio = { workspace = true }
+rusty-voice-library = { workspace = true }
+rusty-voice-pitch = { workspace = true }
+rusty-voice-scoring = { workspace = true }
+rusty-voice-transport = { workspace = true }
+uuid = { workspace = true }

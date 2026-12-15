@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/scoring",
+    "crates/pitch",
+    "crates/transport",
+    "crates/analysis",
+    "crates/library",
+    "crates/audio",
+    "crates/fixtures",
+    "crates/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+cpal = "0.17"
+crossbeam-channel = "0.5"
+dirs = "6.0"
+eframe = "0.36"
+egui = "0.36"
+rfd = "0.17"
+rtrb = "0.3"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustfft = "6.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "pcm", "wav"] }
+tempfile = "3.20"
+thiserror = "2.0"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+walkdir = "2.5"
+
+rusty-voice-scoring = { path = "crates/scoring" }
+rusty-voice-pitch = { path = "crates/pitch" }
+rusty-voice-transport = { path = "crates/transport" }
+rusty-voice-analysis = { path = "crates/analysis" }
+rusty-voice-library = { path = "crates/library" }
+rusty-voice-audio = { path = "crates/audio" }

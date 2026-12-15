@@ -1,0 +1,221 @@
+//! Pluggable vocal separation abstraction and deterministic pure-Rust spectral
+//! center-channel separator (PRD Sections 5, 8, 10).
+//!
+//! Keeping separation behind the `VocalSeparator` trait allows swapping in a
+//! validated local ONNX model (e.g., Demucs) without changing analysis, caching,
+//! transport, or UI code.
+
+use std::f64::consts::PI;
+
+use rustfft::{FftPlanner, num_complex::Complex};
+
+/// Aligned vocal and accompaniment stems returned by a separator.
+#[derive(Debug, Clone)]
+pub struct SeparatedStems {
+    pub sample_rate_hz: u32,
+    /// Estimated mono lead vocal stem, exact same frame count as input.
+    pub vocal_mono: Vec<f32>,
+    /// Residual stereo accompaniment stem (`original - vocal`), exact same length as input stereo.
+    pub accompaniment_stereo: Vec<f32>,
+    /// Per-frame stereo center-dominance ratio in `[0.0, 1.0]` (useful for distinguishing
+    /// centered lead vocals from panned instruments).
+    pub center_dominance_hop_frames: Vec<f32>,
+    /// Hop size in samples for `center_dominance_hop_frames`.
+    pub hop_size: usize,
+    pub algorithm_version: String,
+}
+
+/// Replaceable vocal separator interface.
+pub trait VocalSeparator: Send + Sync {
+    fn algorithm_version(&self) -> &str;
+    fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems;
+}
+
+/// Pure-Rust STFT center-channel + vocal-band harmonic mask separator.
+///
+/// Extracts centered energy in the singing band (80 Hz–4.8 kHz) while attenuating
+/// panned accompaniment (e.g. stereo guitars, keyboards, wide reverb) and
+/// sub-bass/kick energy, producing exact-length aligned vocal and accompaniment stems.
+#[derive(Debug, Clone, Default)]
+pub struct SpectralCenterVocalSeparator;
+
+impl SpectralCenterVocalSeparator {
+    pub const ALGORITHM_VERSION: &'static str = "spectral-center-v1";
+}
+
+impl VocalSeparator for SpectralCenterVocalSeparator {
+    fn algorithm_version(&self) -> &str {
+        Self::ALGORITHM_VERSION
+    }
+
+    fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems {
+        let frames = stereo_interleaved.len() / 2;
+        if frames == 0 || sample_rate_hz == 0 {
+            return SeparatedStems {
+                sample_rate_hz,
+                vocal_mono: Vec::new(),
+                accompaniment_stereo: Vec::new(),
+                center_dominance_hop_frames: Vec::new(),
+                hop_size: 512,
+                algorithm_version: Self::ALGORITHM_VERSION.to_string(),
+            };
+        }
+
+        let fft_size = 2048usize;
+        let hop_size = 512usize;
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(fft_size);
+        let ifft = planner.plan_fft_inverse(fft_size);
+
+        let window: Vec<f32> = (0..fft_size)
+            .map(|i| (0.5 * (1.0 - (2.0 * PI * i as f64 / fft_size as f64).cos())) as f32)
+            .collect();
+
+        let padded_len = frames + fft_size;
+        let mut mid = vec![0.0_f32; padded_len];
+        let mut side = vec![0.0_f32; padded_len];
+        for i in 0..frames {
+            let l = stereo_interleaved[i * 2];
+            let r = stereo_interleaved[i * 2 + 1];
+            mid[i + fft_size / 2] = 0.5 * (l + r);
+            side[i + fft_size / 2] = 0.5 * (l - r);
+        }
+
+        let mut vocal_accum = vec![0.0_f32; padded_len];
+        let mut win_norm = vec![0.0_f32; padded_len];
+        let mut center_dominance = Vec::new();
+
+        let mut mid_buf = vec![Complex::new(0.0_f32, 0.0); fft_size];
+        let mut side_buf = vec![Complex::new(0.0_f32, 0.0); fft_size];
+
+        let freq_per_bin = f64::from(sample_rate_hz) / fft_size as f64;
+        let half = fft_size / 2;
+
+        let mut pos = 0usize;
+        while pos + fft_size <= padded_len {
+            for k in 0..fft_size {
+                let w = window[k];
+                mid_buf[k] = Complex::new(mid[pos + k] * w, 0.0);
+                side_buf[k] = Complex::new(side[pos + k] * w, 0.0);
+            }
+            fft.process(&mut mid_buf);
+            fft.process(&mut side_buf);
+
+            let mut vocal_band_mid_energy = 0.0_f64;
+            let mut vocal_band_side_energy = 0.0_f64;
+
+            for k in 0..=half {
+                let freq = k as f64 * freq_per_bin;
+                let m_mag2 = f64::from(mid_buf[k].norm_sqr());
+                let s_mag2 = f64::from(side_buf[k].norm_sqr());
+
+                // Smooth vocal frequency band weight: 80 Hz..4800 Hz.
+                let band_weight = if freq < 70.0 {
+                    0.0
+                } else if freq < 110.0 {
+                    (freq - 70.0) / 40.0
+                } else if freq <= 4_200.0 {
+                    1.0
+                } else if freq < 5_800.0 {
+                    1.0 - (freq - 4_200.0) / 1_600.0
+                } else {
+                    0.0
+                };
+
+                if (120.0..=3_200.0).contains(&freq) {
+                    vocal_band_mid_energy += m_mag2;
+                    vocal_band_side_energy += s_mag2;
+                }
+
+                // Wiener-like center-channel mask: suppresses panned accompaniment when side energy is strong.
+                let center_mask = if m_mag2 + s_mag2 > 1e-12 {
+                    let excess = (m_mag2 - 1.2 * s_mag2).max(0.0);
+                    (excess / (m_mag2 + 1e-12)).sqrt()
+                } else {
+                    0.0
+                };
+
+                let mask = (band_weight * center_mask) as f32;
+                mid_buf[k] *= mask;
+                if k > 0 && k < half {
+                    mid_buf[fft_size - k] *= mask;
+                }
+            }
+
+            let dom = if vocal_band_mid_energy + vocal_band_side_energy > 1e-12 {
+                (vocal_band_mid_energy / (vocal_band_mid_energy + 2.0 * vocal_band_side_energy))
+                    as f32
+            } else {
+                0.0
+            };
+            center_dominance.push(dom.clamp(0.0, 1.0));
+
+            ifft.process(&mut mid_buf);
+            let inv_n = 1.0 / fft_size as f32;
+            for k in 0..fft_size {
+                let w = window[k];
+                vocal_accum[pos + k] += mid_buf[k].re * inv_n * w;
+                win_norm[pos + k] += w * w;
+            }
+            pos += hop_size;
+        }
+
+        let mut vocal_mono = vec![0.0_f32; frames];
+        let mut accompaniment_stereo = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let idx = i + fft_size / 2;
+            let v = if win_norm[idx] > 1e-6 {
+                vocal_accum[idx] / win_norm[idx]
+            } else {
+                0.0
+            };
+            vocal_mono[i] = v;
+            accompaniment_stereo[i * 2] = stereo_interleaved[i * 2] - v;
+            accompaniment_stereo[i * 2 + 1] = stereo_interleaved[i * 2 + 1] - v;
+        }
+
+        SeparatedStems {
+            sample_rate_hz,
+            vocal_mono,
+            accompaniment_stereo,
+            center_dominance_hop_frames: center_dominance,
+            hop_size,
+            algorithm_version: Self::ALGORITHM_VERSION.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_centered_vocal_and_attenuates_panned_instrument() {
+        let sr = 48_000_u32;
+        let frames = sr as usize; // 1 second
+        let mut stereo = vec![0.0_f32; frames * 2];
+
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            // Centered vocal at 220 Hz (A3)
+            let vocal = (2.0 * PI * 220.0 * t).sin() as f32 * 0.4;
+            // Hard-panned guitar on left channel at 330 Hz
+            let guitar_l = (2.0 * PI * 330.0 * t).sin() as f32 * 0.4;
+            stereo[i * 2] = vocal + guitar_l;
+            stereo[i * 2 + 1] = vocal;
+        }
+
+        let sep = SpectralCenterVocalSeparator;
+        let stems = sep.separate_stereo(&stereo, sr);
+        assert_eq!(stems.vocal_mono.len(), frames);
+        assert_eq!(stems.accompaniment_stereo.len(), frames * 2);
+
+        // Reconstructing accompaniment + vocal restores original stereo signal.
+        for i in 1024..frames - 1024 {
+            let rec_l = stems.accompaniment_stereo[i * 2] + stems.vocal_mono[i];
+            let rec_r = stems.accompaniment_stereo[i * 2 + 1] + stems.vocal_mono[i];
+            assert!((rec_l - stereo[i * 2]).abs() < 1e-4);
+            assert!((rec_r - stereo[i * 2 + 1]).abs() < 1e-4);
+        }
+    }
+}

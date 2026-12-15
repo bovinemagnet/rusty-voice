@@ -1,0 +1,9 @@
+[package]
+name = "rusty-voice-pitch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusty-voice-scoring = { workspace = true }
+serde = { workspace = true }

@@ -1,0 +1,682 @@
+//! Core transport engine handling playback positions, transport generations,
+//! A–B loops, count-in, reference tones, stem mixing, and transposition
+//! (PRA-01, PRA-02, PRA-03, PRA-04).
+
+use std::f64::consts::PI;
+
+use rusty_voice_scoring::midi_to_hz;
+use serde::{Deserialize, Serialize};
+
+use crate::pitch_shift::PitchShifter;
+use crate::resample::resample_linear_cubic;
+
+/// Practice listening/singing mode (PRA-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PracticeMode {
+    /// Play original/guide track without scoring.
+    ListenOnly,
+    /// Play track and score live singer microphone input.
+    #[default]
+    SingAlong,
+    /// Reduce guide vocal stem when aligned stems are available and score singer.
+    ReducedVocal,
+}
+
+/// Sample-accurate A–B loop boundaries (PRA-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopRegion {
+    pub start_frame: i64,
+    pub end_frame: i64,
+    pub sample_rate_hz: u32,
+    pub enabled: bool,
+}
+
+impl LoopRegion {
+    /// Creates a loop from start/end seconds at `sample_rate_hz`.
+    #[must_use]
+    pub fn from_seconds(start_sec: f64, end_sec: f64, sample_rate_hz: u32, enabled: bool) -> Self {
+        let a = (start_sec.min(end_sec).max(0.0) * f64::from(sample_rate_hz)).round() as i64;
+        let b = (start_sec.max(end_sec).max(0.0) * f64::from(sample_rate_hz)).round() as i64;
+        Self {
+            start_frame: a,
+            end_frame: b.max(a + 1),
+            sample_rate_hz,
+            enabled,
+        }
+    }
+
+    #[must_use]
+    pub fn start_sec(&self) -> f64 {
+        self.start_frame as f64 / f64::from(self.sample_rate_hz.max(1))
+    }
+
+    #[must_use]
+    pub fn end_sec(&self) -> f64 {
+        self.end_frame as f64 / f64::from(self.sample_rate_hz.max(1))
+    }
+}
+
+/// Decoded audio track plus optional aligned vocal and accompaniment stems.
+#[derive(Debug, Clone)]
+pub struct AudioSource {
+    pub sample_rate_hz: u32,
+    /// Interleaved stereo `[L0, R0, L1, R1, ...]` of the original recording (never modified on disk).
+    pub original_stereo: Vec<f32>,
+    /// Optional aligned mono vocal stem (same frame count & sample rate as original).
+    pub vocal_stem_mono: Option<Vec<f32>>,
+    /// Optional aligned stereo accompaniment stem (same frame count & sample rate as original).
+    pub accompaniment_stereo: Option<Vec<f32>>,
+}
+
+impl AudioSource {
+    /// Creates an audio source from interleaved stereo samples without stems.
+    #[must_use]
+    pub fn from_stereo(sample_rate_hz: u32, original_stereo: Vec<f32>) -> Self {
+        Self {
+            sample_rate_hz,
+            original_stereo,
+            vocal_stem_mono: None,
+            accompaniment_stereo: None,
+        }
+    }
+
+    /// Creates an audio source from mono samples (duplicated to stereo).
+    #[must_use]
+    pub fn from_mono(sample_rate_hz: u32, mono: &[f32]) -> Self {
+        let mut stereo = Vec::with_capacity(mono.len() * 2);
+        for &s in mono {
+            stereo.push(s);
+            stereo.push(s);
+        }
+        Self::from_stereo(sample_rate_hz, stereo)
+    }
+
+    /// Total number of frames in the source.
+    #[must_use]
+    pub fn total_frames(&self) -> i64 {
+        (self.original_stereo.len() / 2) as i64
+    }
+
+    /// Total duration in seconds.
+    #[must_use]
+    pub fn duration_sec(&self) -> f64 {
+        if self.sample_rate_hz == 0 {
+            return 0.0;
+        }
+        self.total_frames() as f64 / f64::from(self.sample_rate_hz)
+    }
+
+    /// Whether aligned stems exist for vocal level reduction (PRA-02).
+    #[must_use]
+    pub fn has_aligned_stems(&self) -> bool {
+        let frames = self.total_frames() as usize;
+        self.vocal_stem_mono
+            .as_ref()
+            .is_some_and(|v| v.len() == frames)
+            && self
+                .accompaniment_stereo
+                .as_ref()
+                .is_some_and(|a| a.len() == frames * 2)
+    }
+}
+
+/// Active reference tone synthesizer state (PRA-04, PRO-02).
+#[derive(Debug, Clone)]
+pub struct ReferenceTone {
+    pub freq_hz: f64,
+    pub remaining_samples: usize,
+    pub total_samples: usize,
+    pub phase: f64,
+    pub gain: f32,
+}
+
+impl ReferenceTone {
+    /// Creates a warm vocal-friendly reference tone for `midi` lasting `duration_sec`.
+    #[must_use]
+    pub fn for_midi(midi: f64, duration_sec: f64, output_sample_rate_hz: u32) -> Self {
+        let total = ((duration_sec * f64::from(output_sample_rate_hz)).round() as usize).max(1);
+        Self {
+            freq_hz: midi_to_hz(midi),
+            remaining_samples: total,
+            total_samples: total,
+            phase: 0.0,
+            gain: 0.25,
+        }
+    }
+
+    fn next_sample(&mut self, sr: u32) -> f32 {
+        if self.remaining_samples == 0 {
+            return 0.0;
+        }
+        let played = self.total_samples - self.remaining_samples;
+        let fade_samples = ((f64::from(sr) * 0.015) as usize).max(1);
+        let env = if played < fade_samples {
+            played as f32 / fade_samples as f32
+        } else if self.remaining_samples < fade_samples {
+            self.remaining_samples as f32 / fade_samples as f32
+        } else {
+            1.0
+        };
+        let s = (0.75 * self.phase.sin()
+            + 0.20 * (2.0 * self.phase).sin()
+            + 0.05 * (3.0 * self.phase).sin()) as f32;
+        self.phase += 2.0 * PI * self.freq_hz / f64::from(sr);
+        if self.phase > 2.0 * PI {
+            self.phase -= 2.0 * PI;
+        }
+        self.remaining_samples -= 1;
+        s * env * self.gain
+    }
+}
+
+/// Metadata returned for each rendered output block so scoring and UI stay
+/// locked to the exact transport generation and playback timeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransportBlockMeta {
+    pub generation_id: u64,
+    pub start_song_sec: f64,
+    pub end_song_sec: f64,
+    pub count_in_active: bool,
+    pub reference_tone_active: bool,
+    pub looped_in_block: bool,
+    pub reached_end: bool,
+}
+
+/// Authoritative transport engine controlling playback position, generations,
+/// A–B loops, count-in, key shift, and stem mixing.
+pub struct TransportEngine {
+    source: Option<AudioSource>,
+    generation_id: u64,
+    playing: bool,
+    /// Fractional playback position in source sample frames.
+    position_frame_f64: f64,
+    loop_region: Option<LoopRegion>,
+    mode: PracticeMode,
+    /// Guide vocal level in `[0.0, 1.0]` when aligned stems exist.
+    guide_vocal_level: f32,
+    /// Audition isolated estimated vocal stem only (for melody editing / review).
+    audition_vocal_only: bool,
+    semitone_shift: i8,
+    master_volume: f32,
+    count_in_enabled: bool,
+    count_in_remaining_out_samples: usize,
+    count_in_total_out_samples: usize,
+    reference_tone: Option<ReferenceTone>,
+    shifter_left: PitchShifter,
+    shifter_right: PitchShifter,
+    scratch_in_l: Vec<f32>,
+    scratch_in_r: Vec<f32>,
+    scratch_out_l: Vec<f32>,
+    scratch_out_r: Vec<f32>,
+}
+
+impl Default for TransportEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TransportEngine {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            source: None,
+            generation_id: 1,
+            playing: false,
+            position_frame_f64: 0.0,
+            loop_region: None,
+            mode: PracticeMode::SingAlong,
+            guide_vocal_level: 1.0,
+            audition_vocal_only: false,
+            semitone_shift: 0,
+            master_volume: 0.85,
+            count_in_enabled: false,
+            count_in_remaining_out_samples: 0,
+            count_in_total_out_samples: 0,
+            reference_tone: None,
+            shifter_left: PitchShifter::new(2048, 4),
+            shifter_right: PitchShifter::new(2048, 4),
+            scratch_in_l: Vec::with_capacity(4096),
+            scratch_in_r: Vec::with_capacity(4096),
+            scratch_out_l: Vec::with_capacity(4096),
+            scratch_out_r: Vec::with_capacity(4096),
+        }
+    }
+
+    /// Loads a new audio source, resets playhead to 0, and increments generation.
+    pub fn load_source(&mut self, source: AudioSource) {
+        self.source = Some(source);
+        self.playing = false;
+        self.position_frame_f64 = 0.0;
+        self.loop_region = None;
+        self.count_in_remaining_out_samples = 0;
+        self.bump_generation();
+    }
+
+    #[must_use]
+    pub fn source(&self) -> Option<&AudioSource> {
+        self.source.as_ref()
+    }
+
+    #[must_use]
+    pub const fn generation_id(&self) -> u64 {
+        self.generation_id
+    }
+
+    #[must_use]
+    pub const fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    #[must_use]
+    pub fn position_sec(&self) -> f64 {
+        let Some(src) = &self.source else {
+            return 0.0;
+        };
+        if src.sample_rate_hz == 0 {
+            return 0.0;
+        }
+        self.position_frame_f64 / f64::from(src.sample_rate_hz)
+    }
+
+    #[must_use]
+    pub fn duration_sec(&self) -> f64 {
+        self.source.as_ref().map_or(0.0, AudioSource::duration_sec)
+    }
+
+    #[must_use]
+    pub const fn semitone_shift(&self) -> i8 {
+        self.semitone_shift
+    }
+
+    #[must_use]
+    pub const fn mode(&self) -> PracticeMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub const fn guide_vocal_level(&self) -> f32 {
+        self.guide_vocal_level
+    }
+
+    #[must_use]
+    pub const fn master_volume(&self) -> f32 {
+        self.master_volume
+    }
+
+    #[must_use]
+    pub const fn loop_region(&self) -> Option<LoopRegion> {
+        self.loop_region
+    }
+
+    #[must_use]
+    pub const fn count_in_enabled(&self) -> bool {
+        self.count_in_enabled
+    }
+
+    #[must_use]
+    pub fn is_count_in_active(&self) -> bool {
+        self.count_in_remaining_out_samples > 0
+    }
+
+    #[must_use]
+    pub fn is_reference_tone_active(&self) -> bool {
+        self.reference_tone
+            .as_ref()
+            .is_some_and(|t| t.remaining_samples > 0)
+    }
+
+    #[must_use]
+    pub fn pitch_shifter_delay_sec(&self, output_sample_rate_hz: u32) -> f64 {
+        if output_sample_rate_hz == 0 {
+            return 0.0;
+        }
+        self.shifter_left.latency_samples() as f64 / f64::from(output_sample_rate_hz)
+    }
+
+    pub fn set_mode(&mut self, mode: PracticeMode) {
+        self.mode = mode;
+        if mode == PracticeMode::ReducedVocal && self.guide_vocal_level > 0.5 {
+            self.guide_vocal_level = 0.25;
+        } else if mode != PracticeMode::ReducedVocal {
+            self.guide_vocal_level = 1.0;
+        }
+    }
+
+    pub fn set_guide_vocal_level(&mut self, level: f32) {
+        self.guide_vocal_level = level.clamp(0.0, 1.0);
+    }
+
+    pub fn set_audition_vocal_only(&mut self, enabled: bool) {
+        self.audition_vocal_only = enabled;
+    }
+
+    pub fn set_master_volume(&mut self, vol: f32) {
+        self.master_volume = vol.clamp(0.0, 1.5);
+    }
+
+    pub fn set_count_in_enabled(&mut self, enabled: bool) {
+        self.count_in_enabled = enabled;
+    }
+
+    /// Sets key shift in semitones (`±6` minimum, up to `±12`) without altering loop boundaries (PRA-03).
+    pub fn set_semitone_shift(&mut self, semitones: i8) {
+        let clamped = semitones.clamp(-12, 12);
+        if clamped != self.semitone_shift {
+            self.semitone_shift = clamped;
+            self.shifter_left.set_semitones(clamped);
+            self.shifter_right.set_semitones(clamped);
+        }
+    }
+
+    /// Sets or clears the A–B loop region.
+    pub fn set_loop_region(&mut self, region: Option<LoopRegion>) {
+        self.loop_region = region;
+    }
+
+    /// Starts playback, optionally prepending a 2-second count-in (PRA-04).
+    pub fn play(&mut self, output_sample_rate_hz: u32) {
+        if self.source.is_none() {
+            return;
+        }
+        if let Some(loop_reg) = self.loop_region
+            && loop_reg.enabled
+            && (self.position_frame_f64 < loop_reg.start_frame as f64
+                || self.position_frame_f64 >= loop_reg.end_frame as f64)
+        {
+            self.position_frame_f64 = loop_reg.start_frame as f64;
+        }
+        self.playing = true;
+        if self.count_in_enabled && self.mode != PracticeMode::ListenOnly {
+            let two_sec = (f64::from(output_sample_rate_hz) * 2.0).round() as usize;
+            self.count_in_remaining_out_samples = two_sec;
+            self.count_in_total_out_samples = two_sec;
+        }
+        self.bump_generation();
+    }
+
+    /// Pauses playback cleanly.
+    pub fn pause(&mut self) {
+        self.playing = false;
+        self.count_in_remaining_out_samples = 0;
+    }
+
+    /// Seeks to `target_sec`, flushes pitch-shifter buffers, and increments generation (PRA-01, Section 7.5).
+    pub fn seek_seconds(&mut self, target_sec: f64) {
+        let Some(src) = &self.source else {
+            return;
+        };
+        let clamped_sec = target_sec.clamp(0.0, src.duration_sec());
+        self.position_frame_f64 = clamped_sec * f64::from(src.sample_rate_hz);
+        self.count_in_remaining_out_samples = 0;
+        self.bump_generation();
+    }
+
+    /// Restarts the active loop or beginning of the track with a new transport generation.
+    pub fn restart_phrase(&mut self, output_sample_rate_hz: u32) {
+        let start_sec = self
+            .loop_region
+            .filter(|r| r.enabled)
+            .map_or(0.0, |r| r.start_sec());
+        self.seek_seconds(start_sec);
+        self.play(output_sample_rate_hz);
+    }
+
+    /// Triggers a reference tone for a MIDI note (PRA-04). Never contributes to scores.
+    pub fn trigger_reference_tone(
+        &mut self,
+        midi: f64,
+        duration_sec: f64,
+        output_sample_rate_hz: u32,
+    ) {
+        self.reference_tone = Some(ReferenceTone::for_midi(
+            midi,
+            duration_sec,
+            output_sample_rate_hz,
+        ));
+    }
+
+    fn bump_generation(&mut self) {
+        self.generation_id = self.generation_id.wrapping_add(1).max(1);
+        self.shifter_left.reset();
+        self.shifter_right.reset();
+    }
+
+    /// Renders `out_stereo.len() / 2` stereo frames into `out_stereo` at `output_sample_rate_hz`.
+    /// Designed to be safe and bounded with preallocated scratch vectors.
+    pub fn render_block(
+        &mut self,
+        out_stereo: &mut [f32],
+        output_sample_rate_hz: u32,
+    ) -> TransportBlockMeta {
+        let out_frames = out_stereo.len() / 2;
+        out_stereo.fill(0.0);
+
+        let start_song_sec = self.position_sec();
+        let mut count_in_active = false;
+        let mut reference_tone_active = false;
+        let mut looped_in_block = false;
+        let mut reached_end = false;
+
+        // Render reference tone overlay if active.
+        if let Some(tone) = self.reference_tone.as_mut()
+            && tone.remaining_samples > 0
+        {
+            reference_tone_active = true;
+            for f in 0..out_frames {
+                let s = tone.next_sample(output_sample_rate_hz) * self.master_volume;
+                out_stereo[f * 2] += s;
+                out_stereo[f * 2 + 1] += s;
+            }
+        }
+
+        if !self.playing || self.source.is_none() || output_sample_rate_hz == 0 {
+            return TransportBlockMeta {
+                generation_id: self.generation_id,
+                start_song_sec,
+                end_song_sec: start_song_sec,
+                count_in_active,
+                reference_tone_active,
+                looped_in_block,
+                reached_end,
+            };
+        }
+
+        // Handle 2-second count-in clicks (4 beats at 0.5s intervals) without advancing song playhead.
+        if self.count_in_remaining_out_samples > 0 {
+            count_in_active = true;
+            let beat_samples = (output_sample_rate_hz / 2).max(1) as usize;
+            let click_len = (output_sample_rate_hz / 50).max(1) as usize;
+            for f in 0..out_frames {
+                if self.count_in_remaining_out_samples == 0 {
+                    break;
+                }
+                let elapsed = self.count_in_total_out_samples - self.count_in_remaining_out_samples;
+                let within_beat = elapsed % beat_samples;
+                if within_beat < click_len {
+                    let beat_idx = elapsed / beat_samples;
+                    let click_freq = if beat_idx == 0 { 1_000.0 } else { 750.0 };
+                    let env = 1.0 - (within_beat as f32 / click_len as f32);
+                    let click = (2.0 * PI * click_freq * within_beat as f64
+                        / f64::from(output_sample_rate_hz))
+                    .sin() as f32
+                        * env
+                        * 0.25
+                        * self.master_volume;
+                    out_stereo[f * 2] += click;
+                    out_stereo[f * 2 + 1] += click;
+                }
+                self.count_in_remaining_out_samples -= 1;
+            }
+            return TransportBlockMeta {
+                generation_id: self.generation_id,
+                start_song_sec,
+                end_song_sec: start_song_sec,
+                count_in_active,
+                reference_tone_active,
+                looped_in_block,
+                reached_end,
+            };
+        }
+
+        // Ensure scratch capacity without reallocating in steady state.
+        if self.scratch_in_l.len() < out_frames {
+            self.scratch_in_l.resize(out_frames, 0.0);
+            self.scratch_in_r.resize(out_frames, 0.0);
+            self.scratch_out_l.resize(out_frames, 0.0);
+            self.scratch_out_r.resize(out_frames, 0.0);
+        }
+
+        let src = self.source.as_ref().expect("checked above");
+        let src_sr = src.sample_rate_hz;
+        let total_frames = src.total_frames() as f64;
+        let step = f64::from(src_sr) / f64::from(output_sample_rate_hz);
+        let has_stems = src.has_aligned_stems();
+        let vocal_level = self.guide_vocal_level;
+        let audition_vocal_only = self.audition_vocal_only;
+
+        for f in 0..out_frames {
+            if let Some(loop_reg) = self.loop_region
+                && loop_reg.enabled
+                && self.position_frame_f64 >= loop_reg.end_frame as f64
+            {
+                self.position_frame_f64 = loop_reg.start_frame as f64;
+                looped_in_block = true;
+                self.generation_id = self.generation_id.wrapping_add(1).max(1);
+                self.shifter_left.reset();
+                self.shifter_right.reset();
+            }
+
+            if self.position_frame_f64 >= total_frames {
+                self.scratch_in_l[f] = 0.0;
+                self.scratch_in_r[f] = 0.0;
+                reached_end = true;
+                self.playing = false;
+                continue;
+            }
+
+            let (l, r) = sample_source_frame(
+                src,
+                self.position_frame_f64,
+                has_stems,
+                vocal_level,
+                audition_vocal_only,
+            );
+            self.scratch_in_l[f] = l;
+            self.scratch_in_r[f] = r;
+            self.position_frame_f64 += step;
+        }
+
+        // Apply duration-preserving pitch shifter (exact bypass at 0 semitones).
+        self.shifter_left.process(
+            &self.scratch_in_l[..out_frames],
+            &mut self.scratch_out_l[..out_frames],
+        );
+        self.shifter_right.process(
+            &self.scratch_in_r[..out_frames],
+            &mut self.scratch_out_r[..out_frames],
+        );
+
+        let vol = self.master_volume;
+        for f in 0..out_frames {
+            out_stereo[f * 2] = (out_stereo[f * 2] + self.scratch_out_l[f] * vol).clamp(-1.0, 1.0);
+            out_stereo[f * 2 + 1] =
+                (out_stereo[f * 2 + 1] + self.scratch_out_r[f] * vol).clamp(-1.0, 1.0);
+        }
+
+        TransportBlockMeta {
+            generation_id: self.generation_id,
+            start_song_sec,
+            end_song_sec: self.position_sec(),
+            count_in_active,
+            reference_tone_active,
+            looped_in_block,
+            reached_end,
+        }
+    }
+}
+
+fn sample_source_frame(
+    src: &AudioSource,
+    pos: f64,
+    has_stems: bool,
+    vocal_level: f32,
+    audition_vocal_only: bool,
+) -> (f32, f32) {
+    let idx = (pos.floor() as usize).min((src.total_frames() as usize).saturating_sub(1));
+    let frac = (pos - pos.floor()) as f32;
+    let next_idx = (idx + 1).min((src.total_frames() as usize).saturating_sub(1));
+
+    if has_stems && (audition_vocal_only || (vocal_level - 1.0).abs() > 1e-3) {
+        let vocal = src.vocal_stem_mono.as_ref().expect("has_stems");
+        let v = resample_linear_cubic(vocal, pos);
+        if audition_vocal_only {
+            return (v, v);
+        }
+        let acc = src.accompaniment_stereo.as_ref().expect("has_stems");
+        let al = acc[idx * 2] + (acc[next_idx * 2] - acc[idx * 2]) * frac;
+        let ar = acc[idx * 2 + 1] + (acc[next_idx * 2 + 1] - acc[idx * 2 + 1]) * frac;
+        (al + v * vocal_level, ar + v * vocal_level)
+    } else {
+        let orig = &src.original_stereo;
+        let l = orig[idx * 2] + (orig[next_idx * 2] - orig[idx * 2]) * frac;
+        let r = orig[idx * 2 + 1] + (orig[next_idx * 2 + 1] - orig[idx * 2 + 1]) * frac;
+        (l, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seek_and_loop_increment_generation_and_preserve_loop_across_key_shift() {
+        let sr = 48_000;
+        let mono = vec![0.2_f32; sr as usize * 4]; // 4 seconds
+        let mut eng = TransportEngine::new();
+        eng.load_source(AudioSource::from_mono(sr, &mono));
+        let gen0 = eng.generation_id();
+
+        let region = LoopRegion::from_seconds(1.0, 2.0, sr, true);
+        eng.set_loop_region(Some(region));
+        eng.set_semitone_shift(2);
+        // Loop boundaries must stay unchanged after transposition (PRA-03).
+        assert_eq!(eng.loop_region().unwrap().start_frame, region.start_frame);
+        assert_eq!(eng.loop_region().unwrap().end_frame, region.end_frame);
+
+        eng.seek_seconds(1.99);
+        let gen_after_seek = eng.generation_id();
+        assert!(gen_after_seek > gen0);
+
+        eng.play(sr);
+        let gen_after_play = eng.generation_id();
+        assert!(gen_after_play > gen_after_seek);
+
+        let mut buf = vec![0.0_f32; 2048 * 2]; // > 40ms -> crosses 2.0s boundary
+        let meta = eng.render_block(&mut buf, sr);
+        assert!(meta.looped_in_block);
+        assert!(meta.generation_id > gen_after_play);
+    }
+
+    #[test]
+    fn count_in_and_reference_tone_flag_non_scorable_blocks() {
+        let sr = 48_000;
+        let mono = vec![0.1_f32; sr as usize * 3];
+        let mut eng = TransportEngine::new();
+        eng.load_source(AudioSource::from_mono(sr, &mono));
+        eng.set_count_in_enabled(true);
+        eng.play(sr);
+
+        let mut buf = vec![0.0_f32; 1024 * 2];
+        let meta = eng.render_block(&mut buf, sr);
+        assert!(meta.count_in_active);
+        assert!((meta.start_song_sec - 0.0).abs() < 1e-9);
+        assert!((meta.end_song_sec - 0.0).abs() < 1e-9);
+
+        eng.pause();
+        eng.trigger_reference_tone(57.0, 0.5, sr);
+        let meta_tone = eng.render_block(&mut buf, sr);
+        assert!(meta_tone.reference_tone_active);
+        assert!(buf.iter().any(|&x| x.abs() > 0.01));
+    }
+}
