@@ -5,4 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rubato = "5.1.1"
 rustfft = { workspace = true }
