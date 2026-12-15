@@ -110,6 +110,12 @@ impl SongAnalyzer {
         }
     }
 
+    /// `algorithm_version` of the separation backend used in `FullMix` mode.
+    #[must_use]
+    pub fn separator_version(&self) -> &str {
+        self.separator.algorithm_version()
+    }
+
     /// Analyses interleaved stereo PCM (`[L0, R0, ...]`) in either `FullMix` or `IsolatedVocal` mode.
     /// Returns both the `AnalysisResult` and optional aligned `SeparatedStems` (for `FullMix`).
     ///

@@ -11,7 +11,8 @@ use rusty_voice_analysis::{
     VocalSeparator,
 };
 use rusty_voice_fixtures::corpus_eval::{
-    evaluate_corpus_manifest, evaluate_corpus_manifest_with, evaluate_with_optional_separator,
+    EvalCorpusArgs, evaluate_corpus_manifest, evaluate_corpus_manifest_with,
+    evaluate_with_optional_separator, parse_eval_corpus_args,
 };
 use rusty_voice_fixtures::{synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::compute_file_sha256;
@@ -326,4 +327,65 @@ fn failing_separator_is_reported_per_track_not_panicking() {
         "{:?}",
         report.gates.failures
     );
+}
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|a| (*a).to_string()).collect()
+}
+
+#[test]
+fn unknown_flag_is_rejected_with_exit_2() {
+    // A misspelt flag must not silently fall back to the spectral backend.
+    for list in [
+        &["corpus.json", "--separator-modle", "model.json"][..],
+        &["--check-gate", "corpus.json"][..],
+    ] {
+        let error = parse_eval_corpus_args(&args(list)).unwrap_err();
+        assert_eq!(error.exit_code, 2, "{list:?}: {}", error.message);
+        assert!(
+            error
+                .message
+                .contains(list.iter().find(|a| a.starts_with("--")).unwrap())
+        );
+        assert!(error.message.contains("Usage"), "{}", error.message);
+    }
+
+    let parsed = parse_eval_corpus_args(&args(&[
+        "corpus.json",
+        "--check-gates",
+        "--separator-model",
+        "model.json",
+    ]))
+    .expect("known flags parse");
+    assert_eq!(
+        parsed,
+        EvalCorpusArgs {
+            manifest: "corpus.json".into(),
+            check_gates: true,
+            separator_model: Some("model.json".into()),
+        }
+    );
+    for list in [&[][..], &["--separator-model"][..]] {
+        let error = parse_eval_corpus_args(&args(list)).unwrap_err();
+        assert_eq!(error.exit_code, 2, "{list:?}: {}", error.message);
+    }
+}
+
+#[test]
+fn report_records_separator_version() {
+    let tmp = TempDir::new().unwrap();
+    let file = write_tone_wav(&tmp, "tone.wav");
+    let manifest = CorpusManifest {
+        schema_version: 1,
+        description: "separator identity".into(),
+        tracks: vec![track("mix-1", &file, CorpusCategory::SingleLeadMix)],
+    };
+    let manifest_path = write_manifest(&tmp, &manifest);
+
+    let spectral = evaluate_corpus_manifest(&manifest_path).unwrap();
+    assert_eq!(spectral.separator_version, "spectral-center-v1");
+
+    let analyzer = SongAnalyzer::new(Box::new(FailingSeparator), SegmentationConfig::default());
+    let failing = evaluate_corpus_manifest_with(&manifest_path, &analyzer).unwrap();
+    assert_eq!(failing.separator_version, "failing-test");
 }

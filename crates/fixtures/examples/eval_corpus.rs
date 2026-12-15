@@ -11,45 +11,28 @@
 //! separation backend (needs the `separator-onnx` feature, otherwise exits 2
 //! as blocked) so the gates can be compared across backends.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use rusty_voice_fixtures::corpus_eval::evaluate_with_optional_separator;
+use rusty_voice_fixtures::corpus_eval::{evaluate_with_optional_separator, parse_eval_corpus_args};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let check_gates = args.iter().any(|a| a == "--check-gates");
-    let mut separator_model: Option<PathBuf> = None;
-    let mut manifest_arg: Option<&String> = None;
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--separator-model" {
-            let Some(value) = iter.next() else {
-                eprintln!("Error: --separator-model needs a manifest path");
-                return ExitCode::from(2);
-            };
-            separator_model = Some(PathBuf::from(value));
-        } else if !arg.starts_with("--") && manifest_arg.is_none() {
-            manifest_arg = Some(arg);
-        }
-    }
-    let Some(manifest_arg) = manifest_arg else {
-        eprintln!(
-            "Usage: eval_corpus <manifest.json> [--check-gates] [--separator-model <separator-manifest.json>]\nError: corpus manifest path is required; refusing to report empty success."
-        );
-        return ExitCode::from(2);
-    };
-
-    let report = match evaluate_with_optional_separator(
-        &PathBuf::from(manifest_arg),
-        separator_model.as_deref(),
-    ) {
-        Ok(r) => r,
+    let args = match parse_eval_corpus_args(&args) {
+        Ok(args) => args,
         Err(e) => {
-            eprintln!("Error: {}", e.message);
+            eprintln!("{}", e.message);
             return ExitCode::from(e.exit_code);
         }
     };
+
+    let report =
+        match evaluate_with_optional_separator(&args.manifest, args.separator_model.as_deref()) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("Error: {}", e.message);
+                return ExitCode::from(e.exit_code);
+            }
+        };
 
     match serde_json::to_string_pretty(&report) {
         Ok(json) => println!("{json}"),
@@ -67,7 +50,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    if check_gates && !report.gates.all_gates_passed {
+    if args.check_gates && !report.gates.all_gates_passed {
         eprintln!(
             "Release gates FAILED:\n - {}",
             report.gates.failures.join("\n - ")

@@ -2,7 +2,7 @@
 //! Symphonia audio decoding, `SongAnalyzer` separation + melody tracking,
 //! PRD Section 9 metrics, and release-gate evaluation (Plan 3).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -44,6 +44,8 @@ pub struct ReleaseGateSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CorpusEvalReport {
     pub description: String,
+    /// `algorithm_version` of the separation backend used for `FullMix` tracks.
+    pub separator_version: String,
     pub track_count: usize,
     pub total_audio_duration_sec: f64,
     pub total_cpu_elapsed_sec: f64,
@@ -92,13 +94,70 @@ pub fn evaluate_corpus_manifest(manifest_path: &Path) -> Result<CorpusEvalReport
     evaluate_corpus_manifest_with(manifest_path, &SongAnalyzer::default())
 }
 
-/// A CLI-level failure with its process exit code (backend blocked or unusable,
-/// or the corpus evaluation itself failed).
+/// A CLI-level failure with its process exit code (bad command line, backend
+/// blocked or unusable, or the corpus evaluation itself failed).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvalCliError {
-    /// 2 when the capability is blocked in this build, 1 when the model is unusable.
+    /// 2 for a command-line error or when the capability is blocked in this
+    /// build, 1 when the model is unusable.
     pub exit_code: u8,
     pub message: String,
+}
+
+/// Command-line usage of the `eval_corpus` example.
+pub const EVAL_CORPUS_USAGE: &str = "Usage: eval_corpus <manifest.json> [--check-gates] [--separator-model <separator-manifest.json>]";
+
+/// Parsed `eval_corpus` command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalCorpusArgs {
+    /// Corpus manifest to evaluate.
+    pub manifest: PathBuf,
+    /// Exit non-zero when a release gate fails.
+    pub check_gates: bool,
+    /// Separator model manifest; `None` uses the default spectral backend.
+    pub separator_model: Option<PathBuf>,
+}
+
+/// Parses the `eval_corpus` arguments (program name excluded).
+///
+/// # Errors
+///
+/// Exit code 2 with the usage text for an unknown `--` flag, a missing
+/// `--separator-model` value or a missing corpus manifest path, so a misspelt
+/// flag never silently runs the default backend.
+pub fn parse_eval_corpus_args(args: &[String]) -> Result<EvalCorpusArgs, EvalCliError> {
+    let usage = |message: &str| EvalCliError {
+        exit_code: 2,
+        message: format!("{EVAL_CORPUS_USAGE}\nError: {message}"),
+    };
+    let mut check_gates = false;
+    let mut separator_model: Option<PathBuf> = None;
+    let mut manifest: Option<PathBuf> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--check-gates" => check_gates = true,
+            "--separator-model" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| usage("--separator-model needs a manifest path"))?;
+                separator_model = Some(PathBuf::from(value));
+            }
+            flag if flag.starts_with("--") => {
+                return Err(usage(&format!("unknown flag {flag}")));
+            }
+            path if manifest.is_none() => manifest = Some(PathBuf::from(path)),
+            _ => {}
+        }
+    }
+    let manifest = manifest.ok_or_else(|| {
+        usage("corpus manifest path is required; refusing to report empty success.")
+    })?;
+    Ok(EvalCorpusArgs {
+        manifest,
+        check_gates,
+        separator_model,
+    })
 }
 
 /// Builds the analyzer for `--separator-model <manifest.json>`. The manifest is
@@ -378,6 +437,7 @@ pub fn evaluate_corpus_manifest_with(
 
     Ok(CorpusEvalReport {
         description: manifest.description,
+        separator_version: analyzer.separator_version().to_string(),
         track_count: track_reports.len(),
         total_audio_duration_sec: total_audio_sec,
         total_cpu_elapsed_sec: total_cpu_sec,

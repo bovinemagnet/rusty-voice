@@ -729,6 +729,7 @@ mod tests {
             vec![],
             vec!["--model".to_string()],
             vec!["a".into(), "b".into()],
+            vec!["corpus.json".into(), "--modle".into(), "m.json".into()],
         ] {
             let error = run_cli(&args).unwrap_err();
             assert_eq!(exit_code(&error), 2, "{args:?}");
