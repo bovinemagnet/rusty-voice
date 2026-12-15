@@ -1,0 +1,406 @@
+//! Toolkit-independent user journeys. Drivers must dispatch through rendered
+//! controls, never call controller actions. Environment commands simulate only
+//! external inputs; evidence is read-only, obtained from persistent storage.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Action {
+    Click(String),
+    ClickContaining(String),
+    PointerClick(String),
+    DragOverview { from: f32, to: f32 },
+    Text { field: String, value: String },
+    Key(String),
+    DropFixture,
+    Restart,
+    DenyMicrophone,
+    LoseDevice,
+    Sing,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Element {
+    pub name: String,
+    pub role: String,
+    pub enabled: bool,
+    pub checked: Option<bool>,
+    pub value: Option<String>,
+}
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub tracks: usize,
+    pub attempts: usize,
+    pub presets: usize,
+    pub range: Option<(f64, f64)>,
+    pub reduced_motion: bool,
+    pub original_unchanged: bool,
+    pub overall_score: Option<f64>,
+    pub playing: bool,
+    pub monitoring: bool,
+    pub saved_loop: Option<(f64, f64)>,
+    pub approved_notes: usize,
+    pub pending_reviews: usize,
+}
+pub trait UiDriver {
+    fn frontend(&self) -> &str;
+    fn act(&mut self, action: &Action) -> Result<(), String>;
+    /// Wait for observable UI state using a finite deadline, returning a useful error.
+    fn wait_visible(&mut self, text: &str) -> Result<(), String>;
+    fn elements(&self) -> Vec<Element>;
+    fn evidence(&self) -> Result<Evidence, String>;
+}
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scenario {
+    ImportTransport,
+    ProfileRestart,
+    ScoredHistory,
+    Recovery,
+    Guardrails,
+    Timeline,
+    Reanalysis,
+}
+impl Scenario {
+    pub const ALL: [Self; 7] = [
+        Self::ImportTransport,
+        Self::ProfileRestart,
+        Self::ScoredHistory,
+        Self::Recovery,
+        Self::Guardrails,
+        Self::Timeline,
+        Self::Reanalysis,
+    ];
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub schema_version: u32,
+    pub frontend: String,
+    pub platform: String,
+    pub duration_ms: u128,
+    pub scenario: Scenario,
+    pub passed: bool,
+    pub error: Option<String>,
+    pub actions: Vec<Action>,
+    pub elements: Vec<Element>,
+    pub evidence: Option<Evidence>,
+    pub checkpoints: Vec<(String, Evidence)>,
+}
+impl Report {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("report serialization")
+    }
+}
+
+pub fn run_scenario(driver: &mut dyn UiDriver, scenario: Scenario) -> Report {
+    let started = std::time::Instant::now();
+    let mut actions = Vec::new();
+    let mut checkpoints = Vec::new();
+    let result = journey(driver, scenario, &mut actions, &mut checkpoints);
+    Report {
+        schema_version: 1,
+        platform: std::env::consts::OS.into(),
+        duration_ms: started.elapsed().as_millis(),
+        frontend: driver.frontend().into(),
+        scenario,
+        passed: result.is_ok(),
+        error: result.err(),
+        actions,
+        elements: driver.elements(),
+        evidence: driver.evidence().ok(),
+        checkpoints,
+    }
+}
+fn check(ok: bool, message: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(message.into()) }
+}
+fn act(d: &mut dyn UiDriver, log: &mut Vec<Action>, a: Action) -> Result<(), String> {
+    log.push(a.clone());
+    d.act(&a)
+}
+fn click(d: &mut dyn UiDriver, log: &mut Vec<Action>, name: &str) -> Result<(), String> {
+    act(d, log, Action::Click(name.into()))
+}
+fn open_fixture(d: &mut dyn UiDriver, log: &mut Vec<Action>) -> Result<(), String> {
+    click(d, log, "Isolated Vocal")?;
+    act(d, log, Action::DropFixture)?;
+    d.wait_visible("Analysis Queue (0 active/pending")?;
+    act(d, log, Action::ClickContaining("ui-guide —".into()))?;
+    click(d, log, "▶ Start Practice")?;
+    d.wait_visible("▶ Play (Space)")
+}
+fn journey(
+    d: &mut dyn UiDriver,
+    s: Scenario,
+    log: &mut Vec<Action>,
+    checkpoints: &mut Vec<(String, Evidence)>,
+) -> Result<(), String> {
+    match s {
+        Scenario::ProfileRestart => {
+            click(d, log, "Profile & Range")?;
+            for (field, value) in [("Low note", "A2"), ("High note", "C4")] {
+                act(
+                    d,
+                    log,
+                    Action::Text {
+                        field: field.into(),
+                        value: value.into(),
+                    },
+                )?;
+            }
+            click(d, log, "Save Comfortable Range")?;
+            click(d, log, "Reduced Motion")?;
+            check(
+                d.evidence()?.range == Some((45.0, 60.0)),
+                "range not saved by UI",
+            )?;
+            act(d, log, Action::Restart)?;
+            check(
+                d.evidence()?.reduced_motion,
+                "reduced motion lost on restart",
+            )?;
+            check(
+                d.elements()
+                    .iter()
+                    .any(|e| e.name == "Reduced Motion" && e.checked == Some(true)),
+                "restarted UI does not show saved preference",
+            )?;
+        }
+        Scenario::ImportTransport => {
+            open_fixture(d, log)?;
+            act(d, log, Action::PointerClick("▶ Play (Space)".into()))?;
+            d.wait_visible("⏸ Pause (Space)")?;
+            act(d, log, Action::Key("Space".into()))?;
+            d.wait_visible("▶ Play (Space)")?;
+            act(d, log, Action::Key("ArrowUp".into()))?;
+            d.wait_visible("Key: +1 st")?;
+            click(d, log, "Save Loop / Key")?;
+            check(d.evidence()?.presets == 1, "UI did not save preset")?;
+            check(
+                d.evidence()?.original_unchanged,
+                "original fixture was changed",
+            )?;
+        }
+        Scenario::ScoredHistory => {
+            open_fixture(d, log)?;
+            // The synthetic harmonic guide is currently marked uncertain by the
+            // production estimator. Review it through the UI, never seed targets.
+            act(d, log, Action::ClickContaining("Note #1 ".into()))?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "Approve Reliable")?;
+            click(d, log, "Save Revision")?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "2s Count-In")?;
+            click(d, log, "▶ Play (Space)")?;
+            act(d, log, Action::Sing)?;
+            click(d, log, "⏸ Pause (Space)")?;
+            d.wait_visible("Overall:")?;
+            let e = d.evidence()?;
+            check(
+                e.attempts == 1 && e.overall_score.is_some_and(|x| x > 80.0),
+                "expected one accurate persisted replay attempt",
+            )?;
+            let visible_score = format!("Overall: {:.0}/100", e.overall_score.unwrap());
+            check(
+                d.elements()
+                    .iter()
+                    .any(|element| element.name == visible_score),
+                "visible score disagrees with persisted summary",
+            )?;
+            checkpoints.push(("scored attempt".into(), e));
+            click(d, log, "Reopen")?;
+            d.wait_visible("Overall:")?;
+            click(d, log, "Delete")?;
+            check(
+                d.evidence()?.attempts == 0,
+                "Delete did not remove saved attempt",
+            )?;
+        }
+        Scenario::Recovery => {
+            open_fixture(d, log)?;
+            act(d, log, Action::DenyMicrophone)?;
+            d.wait_visible("Retry Mic")?;
+            click(d, log, "Retry Mic")?;
+            d.wait_visible("MIC LIVE")?;
+            click(d, log, "▶ Play (Space)")?;
+            act(d, log, Action::LoseDevice)?;
+            d.wait_visible("Audio Route Interrupted")?;
+            d.wait_visible("▶ Play (Space)")?;
+            check(
+                !d.evidence()?.monitoring && !d.evidence()?.playing,
+                "device loss left playback or monitoring active",
+            )?;
+        }
+        Scenario::Timeline => {
+            open_fixture(d, log)?;
+            act(d, log, Action::DragOverview { from: 0.2, to: 0.8 })?;
+            d.wait_visible("Loop A–B: ON")?;
+            click(d, log, "Save Loop / Key")?;
+            checkpoints.push(("saved loop".into(), d.evidence()?));
+            let original = d.evidence()?.saved_loop.ok_or("saved loop missing")?;
+            check(
+                original.0 > 0.5 && original.1 > original.0 + 2.0,
+                "overview drag did not select expected phrase",
+            )?;
+            act(d, log, Action::Key("ArrowUp".into()))?;
+            click(d, log, "Save Loop / Key")?;
+            check(
+                d.evidence()?.saved_loop == Some(original),
+                "key change moved loop boundaries",
+            )?;
+        }
+        Scenario::Reanalysis => {
+            open_fixture(d, log)?;
+            act(d, log, Action::ClickContaining("Note #1 ".into()))?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "Approve Reliable")?;
+            click(d, log, "Save Revision")?;
+            click(d, log, "Library")?;
+            click(d, log, "Re-analyse (Isolated)")?;
+            d.wait_visible("Keep My Edits + Merge New Regions")?;
+            check(
+                d.evidence()?.pending_reviews == 1,
+                "pending reanalysis is not durable",
+            )?;
+            act(d, log, Action::Restart)?;
+            d.wait_visible("Keep My Edits + Merge New Regions")?;
+            click(d, log, "Keep My Edits + Merge New Regions")?;
+            check(
+                d.evidence()?.pending_reviews == 0 && d.evidence()?.approved_notes > 0,
+                "review did not preserve approved notes",
+            )?;
+        }
+        Scenario::Guardrails => {
+            check(
+                d.act(&Action::Click("not a control".into())).is_err(),
+                "missing control must fail",
+            )?;
+            open_fixture(d, log)?;
+            check(
+                d.act(&Action::Click("Reduced Vocal".into())).is_err(),
+                "disabled control must fail",
+            )?;
+            check(
+                d.elements()
+                    .iter()
+                    .any(|e| e.name == "Reduced Vocal" && !e.enabled),
+                "disabled Reduced Vocal control must be exposed",
+            )?;
+            act(
+                d,
+                log,
+                Action::Text {
+                    field: "Loop name".into(),
+                    value: "ui-guide".into(),
+                },
+            )?;
+            act(d, log, Action::Key("Space".into()))?;
+            check(
+                !d.evidence()?.playing,
+                "text input triggered playback shortcut",
+            )?;
+            check(
+                d.elements()
+                    .iter()
+                    .any(|e| e.name == "Loop name" && e.value.as_deref() == Some("ui-guide")),
+                "named text field did not accept input",
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Compare business outcomes, not pixels or framework-specific accessibility roles.
+/// Requires every scenario exactly once on both sides; unavailable/failed suites
+/// cannot be mistaken for parity. Scores allow 0.01 points of numeric tolerance.
+pub fn compare_reports(baseline: &[Report], candidate: &[Report]) -> Result<(), String> {
+    for reports in [baseline, candidate] {
+        if reports.len() != Scenario::ALL.len() {
+            return Err("incomplete scenario suite".into());
+        }
+        for scenario in Scenario::ALL {
+            let entries: Vec<_> = reports.iter().filter(|r| r.scenario == scenario).collect();
+            if entries.len() != 1
+                || !entries[0].passed
+                || entries[0].schema_version != 1
+                || entries[0].evidence.is_none()
+            {
+                return Err(format!(
+                    "missing, duplicate, failed or unsupported report: {scenario:?}"
+                ));
+            }
+        }
+    }
+    for a in baseline {
+        let b = candidate
+            .iter()
+            .find(|r| r.scenario == a.scenario)
+            .expect("validated suite");
+        if !equivalent(a.evidence.as_ref().unwrap(), b.evidence.as_ref().unwrap())
+            || a.checkpoints.len() != b.checkpoints.len()
+        {
+            return Err(format!("different outcomes: {:?}", a.scenario));
+        }
+        for ((name, av), (other, bv)) in a.checkpoints.iter().zip(&b.checkpoints) {
+            if name != other || !equivalent(av, bv) {
+                return Err(format!("different checkpoint {name}: {:?}", a.scenario));
+            }
+        }
+    }
+    Ok(())
+}
+fn equivalent(a: &Evidence, b: &Evidence) -> bool {
+    let scores_match = match (a.overall_score, b.overall_score) {
+        (Some(a), Some(b)) => a.is_finite() && b.is_finite() && (a - b).abs() <= 0.01,
+        (None, None) => true,
+        _ => false,
+    };
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.overall_score = None;
+    b.overall_score = None;
+    scores_match && a == b
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+    #[test]
+    fn comparison_rejects_missing_failed_and_changed_outcomes() {
+        assert!(compare_reports(&[], &[]).is_err());
+        let reports = || {
+            Scenario::ALL
+                .into_iter()
+                .map(|scenario| Report {
+                    schema_version: 1,
+                    frontend: "test-driver".into(),
+                    platform: "test".into(),
+                    duration_ms: 0,
+                    scenario,
+                    passed: true,
+                    error: None,
+                    actions: vec![],
+                    elements: vec![],
+                    evidence: Some(Evidence::default()),
+                    checkpoints: vec![(
+                        "score".into(),
+                        Evidence {
+                            overall_score: Some(99.0),
+                            ..Default::default()
+                        },
+                    )],
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(compare_reports(&reports(), &reports()).is_ok());
+        let mut other = reports();
+        other[0].passed = false;
+        assert!(compare_reports(&reports(), &other).is_err());
+        let mut other = reports();
+        other[1].evidence.as_mut().unwrap().attempts = 3;
+        assert!(compare_reports(&reports(), &other).is_err());
+        let mut other = reports();
+        other[2].checkpoints[0].1.overall_score = Some(82.0);
+        assert!(compare_reports(&reports(), &other).is_err());
+        let mut other = reports();
+        other[2].scenario = other[0].scenario;
+        assert!(compare_reports(&reports(), &other).is_err());
+    }
+}

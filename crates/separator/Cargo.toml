@@ -1,0 +1,39 @@
+[package]
+name = "rusty-voice-separator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic"], optional = true }
+rubato = "5.1.1"
+rustfft = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+symphonia = { workspace = true, optional = true }
+
+[dev-dependencies]
+hound = "3.5.1"
+tempfile = { workspace = true }
+
+[features]
+default = ["files"]
+files = ["dep:symphonia"]
+onnx = ["dep:ort"]
+
+[[test]]
+name = "files"
+required-features = ["files"]
+
+[[test]]
+name = "model_parity"
+required-features = ["onnx"]
+
+[[example]]
+name = "separate"
+required-features = ["files"]
+
+[[example]]
+name = "eval_separation"
+required-features = ["files"]

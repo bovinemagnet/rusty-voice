@@ -1,26 +1,22 @@
 //! Main practice screen implementing PRD Section 3, PRA-01..04, ANA-04,
 //! SCO-01, and HIS-01.
 
-use chrono::Utc;
 use egui::Ui;
-use rusty_voice_audio::{AudioCommand, MicStatus};
-use rusty_voice_library::PracticePreset;
+use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::{Difficulty, midi_to_note_name};
 use rusty_voice_transport::{LoopRegion, PracticeMode};
-use uuid::Uuid;
 
-use crate::app::{ActiveTab, RustyVoiceApp};
+use crate::controller::{ActiveTab, AppController};
 use crate::piano_roll::{draw_piano_roll, draw_song_overview, update_vertical_scale_for_rest};
 
-pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
-    let Some(track) = app.loaded_track.clone() else {
+pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
+    let Some(track) = ctrl.loaded_track.clone() else {
         ui.centered_and_justified(|ui| {
             ui.vertical_centered(|ui| {
                 ui.heading("No Track Loaded");
                 ui.label("Select a track in the Library to start practising.");
                 if ui.button("Go to Library").clicked() {
-                    app.active_tab = ActiveTab::Library;
-                    app.sync_mic_lifecycle();
+                    ctrl.set_active_tab(ActiveTab::Library);
                 }
             });
         });
@@ -34,43 +30,43 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
         ui.separator();
         ui.label(format!(
             "{} / {}",
-            fmt_mmss(app.telemetry.position_sec),
-            fmt_mmss(app.telemetry.duration_sec)
+            fmt_mmss(ctrl.telemetry.position_sec),
+            fmt_mmss(ctrl.telemetry.duration_sec)
         ));
         ui.separator();
-        ui.label(format!("Key: {:+} st", app.telemetry.semitone_shift));
+        ui.label(format!("Key: {:+} st", ctrl.telemetry.semitone_shift));
         ui.separator();
-        ui.label(format!("Out: {}", app.telemetry.output_device_name));
-        if app.telemetry.count_in_active {
+        ui.label(format!("Out: {}", ctrl.telemetry.output_device_name));
+        if ctrl.telemetry.count_in_active {
             ui.colored_label(egui::Color32::from_rgb(248, 212, 92), "COUNT-IN…");
         }
-        if app.telemetry.input_clipped {
+        if ctrl.telemetry.input_clipped {
             ui.colored_label(egui::Color32::from_rgb(255, 80, 80), "CLIPPING!");
         }
     });
 
     // Microphone denial recovery banner (AUD-02)
-    if let MicStatus::Denied { reason } = &app.telemetry.mic_status {
+    if let MicStatus::Denied { reason } = ctrl.telemetry.mic_status.clone() {
         ui.horizontal(|ui| {
             ui.colored_label(
                 egui::Color32::from_rgb(245, 130, 100),
                 format!("Microphone unavailable (playback & melody review still work): {reason}"),
             );
             if ui.button("Retry Mic").clicked() {
-                app.audio.send(AudioCommand::StartMicCapture);
+                ctrl.retry_mic_access();
             }
         });
     }
 
     // Playback leakage warning banner (Section 6)
-    if app.playback_leakage_warning {
+    if ctrl.playback_leakage_warning {
         ui.horizontal(|ui| {
             ui.colored_label(
                 egui::Color32::from_rgb(245, 195, 85),
                 "Playback leakage detected in microphone during listen-only test. Use headphones for accurate scoring.",
             );
             if ui.small_button("Dismiss").clicked() {
-                app.playback_leakage_warning = false;
+                ctrl.playback_leakage_warning = false;
             }
         });
     }
@@ -78,39 +74,36 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
     ui.separator();
 
     // Update auto-fit vertical range during rests (kept stable during active phrases).
-    let comfortable_range = app.active_profile().and_then(|p| p.comfortable_range);
-    let notes_snapshot = app.active_notes().to_vec();
+    let comfortable_range = ctrl.active_profile().and_then(|p| p.comfortable_range);
+    let notes_snapshot = ctrl.active_notes().to_vec();
     update_vertical_scale_for_rest(
-        &mut app.piano_roll,
+        &mut ctrl.piano_roll,
         &notes_snapshot,
-        app.telemetry.position_sec,
-        app.telemetry.semitone_shift,
+        ctrl.telemetry.position_sec,
+        ctrl.telemetry.semitone_shift,
     );
 
     // Main Horizontal Scrolling Piano Roll (Section 3)
     let roll_height = (ui.available_height() * 0.48).clamp(240.0, 420.0);
     let roll_actions = draw_piano_roll(
         ui,
-        &mut app.piano_roll,
+        &mut ctrl.piano_roll,
         &notes_snapshot,
-        &app.loaded_raw_contour,
-        &app.live_trace,
-        app.telemetry.position_sec,
-        app.telemetry.semitone_shift,
-        app.difficulty,
+        &ctrl.loaded_raw_contour,
+        &ctrl.live_trace,
+        ctrl.telemetry.position_sec,
+        ctrl.telemetry.semitone_shift,
+        ctrl.difficulty,
         comfortable_range,
-        app.active_loop,
+        ctrl.active_loop,
         roll_height,
     );
 
     if let Some(note_id) = roll_actions.clicked_note_id
         && let Some(note) = notes_snapshot.iter().find(|n| n.id == note_id)
     {
-        let shifted = note.shifted_midi(app.telemetry.semitone_shift);
-        app.audio.send(AudioCommand::TriggerReferenceTone {
-            midi: shifted,
-            duration_sec: 0.75,
-        });
+        let shifted = note.shifted_midi(ctrl.telemetry.semitone_shift);
+        ctrl.trigger_reference_tone(shifted, 0.75);
     }
 
     ui.add_space(4.0);
@@ -119,42 +112,40 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
     let overview_actions = draw_song_overview(
         ui,
         &notes_snapshot,
-        app.telemetry.duration_sec,
-        app.telemetry.position_sec,
-        app.telemetry.semitone_shift,
+        ctrl.telemetry.duration_sec,
+        ctrl.telemetry.position_sec,
+        ctrl.telemetry.semitone_shift,
         comfortable_range,
-        app.active_loop,
-        app.piano_roll.high_contrast,
-        &mut app.overview_drag_anchor,
+        ctrl.active_loop,
+        ctrl.piano_roll.high_contrast,
+        &mut ctrl.overview_drag_anchor,
     );
     if let Some(sec) = overview_actions.seek_to_sec {
-        app.audio.send(AudioCommand::SeekSeconds(sec));
+        ctrl.seek_seconds(sec);
     }
     if let Some((a, b)) = overview_actions.new_loop_sec {
         let region = LoopRegion::from_seconds(a, b, track.sample_rate_hz, true);
-        app.active_loop = Some(region);
-        app.audio.send(AudioCommand::SetLoopRegion(Some(region)));
+        ctrl.set_loop_region(Some(region));
     }
 
     ui.add_space(4.0);
 
     // Transport, Key Shift, Mode & Mix Controls (PRA-01..04)
     ui.horizontal_wrapped(|ui| {
-        if app.telemetry.playing {
+        if ctrl.telemetry.playing {
             if ui.button("⏸ Pause (Space)").clicked() {
-                app.audio.send(AudioCommand::Pause);
-                app.finalize_pass_score(true);
+                ctrl.pause();
             }
         } else if ui.button("▶ Play (Space)").clicked() {
-            app.audio.send(AudioCommand::Play);
+            ctrl.play();
         }
 
         if ui.button("↺ Restart Phrase (R)").clicked() {
-            app.audio.send(AudioCommand::RestartPhrase);
+            ctrl.restart_phrase();
         }
 
         // Loop toggle & clear
-        let loop_on = app.active_loop.is_some_and(|l| l.enabled);
+        let loop_on = ctrl.active_loop.is_some_and(|l| l.enabled);
         if ui
             .selectable_label(
                 loop_on,
@@ -166,29 +157,15 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
             )
             .clicked()
         {
-            if let Some(mut l) = app.active_loop {
-                l.enabled = !l.enabled;
-                app.active_loop = Some(l);
-                app.audio.send(AudioCommand::SetLoopRegion(Some(l)));
-            } else {
-                let start = app.telemetry.position_sec;
-                let end = (start + 8.0).min(app.telemetry.duration_sec.max(start + 1.0));
-                let l = LoopRegion::from_seconds(start, end, track.sample_rate_hz, true);
-                app.active_loop = Some(l);
-                app.audio.send(AudioCommand::SetLoopRegion(Some(l)));
-            }
+            ctrl.toggle_loop();
         }
-        if app.active_loop.is_some() && ui.small_button("Clear Loop").clicked() {
-            app.active_loop = None;
-            app.audio.send(AudioCommand::SetLoopRegion(None));
+        if ctrl.active_loop.is_some() && ui.small_button("Clear Loop").clicked() {
+            ctrl.set_loop_region(None);
         }
 
-        if ui
-            .checkbox(&mut app.count_in_enabled, "2s Count-In")
-            .changed()
-        {
-            app.audio
-                .send(AudioCommand::SetCountIn(app.count_in_enabled));
+        let mut count_in = ctrl.count_in_enabled;
+        if ui.checkbox(&mut count_in, "2s Count-In").changed() {
+            ctrl.set_count_in_enabled(count_in);
         }
 
         ui.separator();
@@ -196,42 +173,38 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
         // Key shift ±6 semitones (PRA-03)
         ui.label("Key:");
         if ui.small_button("−").clicked() {
-            let next = (app.telemetry.semitone_shift - 1).max(-6);
-            app.audio.send(AudioCommand::SetSemitoneShift(next));
+            ctrl.set_semitone_shift(ctrl.telemetry.semitone_shift - 1);
         }
-        ui.strong(format!("{:+} st", app.telemetry.semitone_shift));
+        ui.strong(format!("{:+} st", ctrl.telemetry.semitone_shift));
         if ui.small_button("+").clicked() {
-            let next = (app.telemetry.semitone_shift + 1).min(6);
-            app.audio.send(AudioCommand::SetSemitoneShift(next));
+            ctrl.set_semitone_shift(ctrl.telemetry.semitone_shift + 1);
         }
-        if app.telemetry.semitone_shift != 0 && ui.small_button("0").clicked() {
-            app.audio.send(AudioCommand::SetSemitoneShift(0));
+        if ctrl.telemetry.semitone_shift != 0 && ui.small_button("0").clicked() {
+            ctrl.set_semitone_shift(0);
         }
 
         ui.separator();
 
         // Mode selector (PRA-02)
-        let mut mode = app.telemetry.mode;
+        let mut mode = ctrl.telemetry.mode;
         let prev_mode = mode;
         ui.selectable_value(&mut mode, PracticeMode::ListenOnly, "Listen");
         ui.selectable_value(&mut mode, PracticeMode::SingAlong, "Sing Along");
-        ui.add_enabled_ui(app.loaded_has_stems, |ui| {
+        ui.add_enabled_ui(ctrl.loaded_has_stems, |ui| {
             ui.selectable_value(&mut mode, PracticeMode::ReducedVocal, "Reduced Vocal");
         });
         if mode != prev_mode {
-            app.audio.send(AudioCommand::SetMode(mode));
-            app.telemetry.mode = mode;
-            app.sync_mic_lifecycle();
+            ctrl.set_practice_mode(mode);
         }
 
         // Guide vocal level control (PRA-02)
-        if app.loaded_has_stems {
-            let mut gl = app.telemetry.guide_vocal_level;
+        if ctrl.loaded_has_stems {
+            let mut gl = ctrl.telemetry.guide_vocal_level;
             if ui
                 .add(egui::Slider::new(&mut gl, 0.0..=1.0).text("Guide Vocal"))
                 .changed()
             {
-                app.audio.send(AudioCommand::SetGuideVocalLevel(gl));
+                ctrl.set_guide_vocal_level(gl);
             }
         } else {
             ui.weak("(No separated stems — original playback active)");
@@ -240,12 +213,12 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
         ui.separator();
 
         // Volume
-        let mut vol = app.telemetry.master_volume;
+        let mut vol = ctrl.telemetry.master_volume;
         if ui
             .add(egui::Slider::new(&mut vol, 0.0..=1.2).text("Vol"))
             .changed()
         {
-            app.audio.send(AudioCommand::SetMasterVolume(vol));
+            ctrl.set_master_volume(vol);
         }
     });
 
@@ -253,73 +226,56 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Tolerance:");
         egui::ComboBox::from_id_salt("practice_diff")
-            .selected_text(app.difficulty.label())
+            .selected_text(ctrl.difficulty.label())
             .show_ui(ui, |ui| {
                 ui.selectable_value(
-                    &mut app.difficulty,
+                    &mut ctrl.difficulty,
                     Difficulty::Beginner,
                     Difficulty::Beginner.label(),
                 );
                 ui.selectable_value(
-                    &mut app.difficulty,
+                    &mut ctrl.difficulty,
                     Difficulty::Standard,
                     Difficulty::Standard.label(),
                 );
                 ui.selectable_value(
-                    &mut app.difficulty,
+                    &mut ctrl.difficulty,
                     Difficulty::Advanced,
                     Difficulty::Advanced.label(),
                 );
             });
 
         ui.separator();
-        ui.add(egui::Slider::new(&mut app.piano_roll.span_sec, 4.0..=20.0).text("Span (s)"));
-        ui.checkbox(&mut app.piano_roll.vertical_locked, "Lock Pitch Scale");
-        ui.checkbox(&mut app.piano_roll.show_raw_contour, "Vibrato Contour");
-        ui.add(egui::Slider::new(&mut app.piano_roll.label_scale, 0.85..=1.5).text("Label Size"));
+        ui.add(egui::Slider::new(&mut ctrl.piano_roll.span_sec, 4.0..=20.0).text("Span (s)"));
+        ui.checkbox(&mut ctrl.piano_roll.vertical_locked, "Lock Pitch Scale");
+        ui.checkbox(&mut ctrl.piano_roll.show_raw_contour, "Vibrato Contour");
+        if ui
+            .add(egui::Slider::new(&mut ctrl.piano_roll.label_scale, 0.85..=1.5).text("Label Size"))
+            .changed()
+        {
+            ctrl.save_ui_preferences();
+        }
 
         ui.separator();
-        ui.toggle_value(&mut app.show_melody_editor, "Edit Melody (ANA-04)");
+        ui.toggle_value(&mut ctrl.show_melody_editor, "Edit Melody (ANA-04)");
 
         // Save loop & key preset (PRA-04 / Core Journey 1 & 2)
         ui.separator();
+        let loop_name_label = ui.label("Loop name");
         ui.add(
-            egui::TextEdit::singleline(&mut app.loop_preset_name)
+            egui::TextEdit::singleline(&mut ctrl.loop_preset_name)
                 .desired_width(110.0)
                 .hint_text("Loop name"),
-        );
+        )
+        .labelled_by(loop_name_label.id);
         if ui.button("Save Loop / Key").clicked() {
-            let preset = PracticePreset {
-                id: Uuid::new_v4().to_string(),
-                profile_id: app.active_profile_id.clone(),
-                track_id: track.id.clone(),
-                name: if app.loop_preset_name.trim().is_empty() {
-                    "Saved Loop".into()
-                } else {
-                    app.loop_preset_name.trim().to_string()
-                },
-                loop_start_frame: app.active_loop.map(|l| l.start_frame),
-                loop_end_frame: app.active_loop.map(|l| l.end_frame),
-                loop_sample_rate_hz: track.sample_rate_hz,
-                loop_enabled: app.active_loop.is_some_and(|l| l.enabled),
-                semitone_shift: app.telemetry.semitone_shift,
-                guide_level: app.telemetry.guide_vocal_level,
-                difficulty: app.difficulty,
-                updated_at_utc: Utc::now().to_rfc3339(),
-            };
-            if app.db.save_preset(&preset).is_ok() {
-                app.saved_presets = app
-                    .db
-                    .list_presets(&app.active_profile_id, &track.id)
-                    .unwrap_or_default();
-                app.status_banner = Some(format!("Saved preset '{}'.", preset.name));
-            }
+            ctrl.save_current_preset();
         }
-        if !app.saved_presets.is_empty() {
+        if !ctrl.saved_presets.is_empty() {
             egui::ComboBox::from_id_salt("load_preset_combo")
                 .selected_text("Load Preset…")
                 .show_ui(ui, |ui| {
-                    let presets = app.saved_presets.clone();
+                    let presets = ctrl.saved_presets.clone();
                     for p in presets {
                         if ui
                             .selectable_label(
@@ -328,22 +284,7 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                             )
                             .clicked()
                         {
-                            app.difficulty = p.difficulty;
-                            app.audio
-                                .send(AudioCommand::SetSemitoneShift(p.semitone_shift));
-                            app.audio
-                                .send(AudioCommand::SetGuideVocalLevel(p.guide_level));
-                            if let (Some(a), Some(b)) = (p.loop_start_frame, p.loop_end_frame) {
-                                let l = LoopRegion {
-                                    start_frame: a,
-                                    end_frame: b,
-                                    sample_rate_hz: p.loop_sample_rate_hz,
-                                    enabled: p.loop_enabled,
-                                };
-                                app.active_loop = Some(l);
-                                app.audio.send(AudioCommand::SetLoopRegion(Some(l)));
-                                app.audio.send(AudioCommand::SeekSeconds(l.start_sec()));
-                            }
+                            ctrl.apply_preset(&p);
                         }
                     }
                 });
@@ -352,33 +293,63 @@ pub fn show_practice_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
 
     ui.separator();
 
+    // Keyboard-operable accessible note & phrase list alongside custom piano-roll canvas (Plan 4 Slice 4).
+    if !notes_snapshot.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Target Notes:");
+            for note in notes_snapshot.iter().take(16) {
+                let shifted = note.shifted_midi(ctrl.telemetry.semitone_shift);
+                let name = midi_to_note_name(shifted);
+                let status_suffix = if note.excluded {
+                    " (excluded)"
+                } else if note.confidence == rusty_voice_scoring::ConfidenceClass::Ambiguous
+                    && !note.user_approved
+                {
+                    " (uncertain)"
+                } else {
+                    ""
+                };
+                let label = format!(
+                    "Note #{} {} @ {}{status_suffix}",
+                    note.id,
+                    name,
+                    fmt_mmss(note.start_sec)
+                );
+                let selected = ctrl.piano_roll.selected_note_id == Some(note.id);
+                if ui.selectable_label(selected, label).clicked() {
+                    ctrl.piano_roll.selected_note_id = Some(note.id);
+                    ctrl.trigger_reference_tone(shifted, 0.75);
+                }
+            }
+        });
+        ui.separator();
+    }
+
     // Bottom split: Melody Editor (if open) OR Phrase Summary + Like-for-like Attempt History
     ui.columns(2, |cols| {
-        if app.show_melody_editor {
-            show_melody_editor_panel(app, &mut cols[0], track.sample_rate_hz);
+        if ctrl.show_melody_editor {
+            show_melody_editor_panel(ctrl, &mut cols[0], track.sample_rate_hz);
         } else {
-            show_phrase_summary_panel(app, &mut cols[0], track.sample_rate_hz);
+            show_phrase_summary_panel(ctrl, &mut cols[0]);
         }
-        show_attempt_history_panel(app, &mut cols[1]);
+        show_attempt_history_panel(ctrl, &mut cols[1]);
     });
 }
 
-fn show_melody_editor_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
+fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
     ui.heading("Melody Editor (ANA-04)");
     ui.horizontal_wrapped(|ui| {
-        if app.loaded_has_stems
-            && ui
-                .checkbox(
-                    &mut app.audition_vocal_only,
-                    "Audition Estimated Vocal Only",
-                )
+        if ctrl.loaded_has_stems {
+            let mut audition = ctrl.audition_vocal_only;
+            if ui
+                .checkbox(&mut audition, "Audition Estimated Vocal Only")
                 .changed()
-        {
-            app.audio
-                .send(AudioCommand::SetAuditionVocalOnly(app.audition_vocal_only));
+            {
+                ctrl.set_audition_vocal_only(audition);
+            }
         }
 
-        if let Some(ed) = app.melody_editor.as_mut() {
+        if let Some(ed) = ctrl.melody_editor.as_mut() {
             if ui
                 .add_enabled(ed.can_undo(), egui::Button::new("Undo"))
                 .clicked()
@@ -396,12 +367,17 @@ fn show_melody_editor_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
             }
         }
         if ui.button("Save Revision").clicked() {
-            app.save_current_melody_revision();
+            ctrl.save_current_melody_revision();
         }
     });
 
-    if let Some(note_id) = app.piano_roll.selected_note_id {
-        if let Some(note) = app.active_notes().iter().find(|n| n.id == note_id).cloned() {
+    if let Some(note_id) = ctrl.piano_roll.selected_note_id {
+        if let Some(note) = ctrl
+            .active_notes()
+            .iter()
+            .find(|n| n.id == note_id)
+            .cloned()
+        {
             ui.label(format!(
                 "Selected Note #{}: {} ({:.2}s – {:.2}s, {:?})",
                 note.id,
@@ -412,27 +388,27 @@ fn show_melody_editor_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
             ));
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Pitch −1 st").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.move_note_pitch(note.id, note.midi_center - 1.0);
                 }
                 if ui.button("Pitch +1 st").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.move_note_pitch(note.id, note.midi_center + 1.0);
                 }
                 if ui.button("Start −0.1s").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.adjust_note_bounds(note.id, (note.start_sec - 0.1).max(0.0), note.end_sec);
                 }
                 if ui.button("End +0.1s").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.adjust_note_bounds(note.id, note.start_sec, note.end_sec + 0.1);
                 }
                 if ui.button("Approve Reliable").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.approve_note(note.id);
                 }
@@ -442,15 +418,15 @@ fn show_melody_editor_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
                     "Mark Accompaniment"
                 };
                 if ui.button(excl_lbl).clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.set_excluded(note.id, !note.excluded);
                 }
                 if ui.button("Delete Note").clicked()
-                    && let Some(ed) = app.melody_editor.as_mut()
+                    && let Some(ed) = ctrl.melody_editor.as_mut()
                 {
                     ed.delete_note(note.id);
-                    app.piano_roll.selected_note_id = None;
+                    ctrl.piano_roll.selected_note_id = None;
                 }
             });
         }
@@ -459,18 +435,18 @@ fn show_melody_editor_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
     }
 
     if ui.button("Insert Note at Playhead (A3, 1.0s)").clicked() {
-        let start = app.telemetry.position_sec;
-        if let Some(ed) = app.melody_editor.as_mut()
+        let start = ctrl.telemetry.position_sec;
+        if let Some(ed) = ctrl.melody_editor.as_mut()
             && let Some(new_id) = ed.insert_note(start, start + 1.0, sr, 57.0)
         {
-            app.piano_roll.selected_note_id = Some(new_id);
+            ctrl.piano_roll.selected_note_id = Some(new_id);
         }
     }
 }
 
-fn show_phrase_summary_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
+fn show_phrase_summary_panel(ctrl: &mut AppController, ui: &mut Ui) {
     ui.heading("Phrase Summary & Coaching (SCO-01)");
-    if let Some(sum) = app.last_score_summary.clone() {
+    if let Some(sum) = ctrl.last_score_summary.clone() {
         if sum.unscored {
             ui.colored_label(
                 egui::Color32::from_rgb(240, 180, 90),
@@ -527,12 +503,7 @@ fn show_phrase_summary_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
         if let Some(coach) = &sum.largest_repeatable_error {
             ui.colored_label(egui::Color32::from_rgb(248, 212, 92), &coach.message);
             if ui.button("↺ Retry Problem Passage").clicked() {
-                let start = (coach.replay_sec - 1.5).max(0.0);
-                let end = (coach.replay_sec + 4.5).min(app.telemetry.duration_sec.max(start + 2.0));
-                let l = LoopRegion::from_seconds(start, end, sr, true);
-                app.active_loop = Some(l);
-                app.audio.send(AudioCommand::SetLoopRegion(Some(l)));
-                app.audio.send(AudioCommand::RestartPhrase);
+                ctrl.retry_passage(coach.replay_sec - 1.5, coach.replay_sec + 4.5);
             }
         } else if !sum.missed_notes.is_empty() {
             let first = &sum.missed_notes[0];
@@ -542,12 +513,7 @@ fn show_phrase_summary_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
                 fmt_mmss(first.start_sec)
             ));
             if ui.button("↺ Retry Missed Note").clicked() {
-                let start = (first.start_sec - 1.5).max(0.0);
-                let end = (first.end_sec + 2.0).min(app.telemetry.duration_sec.max(start + 2.0));
-                let l = LoopRegion::from_seconds(start, end, sr, true);
-                app.active_loop = Some(l);
-                app.audio.send(AudioCommand::SetLoopRegion(Some(l)));
-                app.audio.send(AudioCommand::RestartPhrase);
+                ctrl.retry_passage(first.start_sec - 1.5, first.end_sec + 2.0);
             }
         }
     } else {
@@ -555,24 +521,23 @@ fn show_phrase_summary_panel(app: &mut RustyVoiceApp, ui: &mut Ui, sr: u32) {
     }
 }
 
-fn show_attempt_history_panel(app: &mut RustyVoiceApp, ui: &mut Ui) {
+fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
     ui.heading("Like-for-Like Attempt Comparison (HIS-01)");
-    let shift = app.telemetry.semitone_shift;
-    let diff = app.difficulty;
-    let matching: Vec<_> = app
-        .track_attempts
-        .iter()
-        .filter(|a| a.semitone_shift == shift && a.difficulty == diff)
-        .collect();
+    let shift = ctrl.telemetry.semitone_shift;
+    let diff = ctrl.difficulty;
+    let matching: Vec<_> = ctrl.comparable_attempts().into_iter().cloned().collect();
 
     if matching.is_empty() {
         ui.weak(format!(
-            "No saved attempts yet at {:+} st / {}.",
+            "No comparable saved attempts yet for this phrase, melody revision, {:+} st, and {}.",
             shift,
             diff.label()
         ));
         return;
     }
+
+    let mut reopen_id: Option<String> = None;
+    let mut delete_id: Option<String> = None;
 
     egui::ScrollArea::vertical()
         .id_salt("attempts_scroll")
@@ -592,17 +557,32 @@ fn show_attempt_history_panel(app: &mut RustyVoiceApp, ui: &mut Ui) {
                     .coverage
                     .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
                 let rev_short = &att.melody_revision_id[..att.melody_revision_id.len().min(6)];
-                ui.label(format!(
-                    "#{}: Overall {} · Acc {} · Cov {} · {} · rev {}",
-                    matching.len() - idx,
-                    overall,
-                    acc,
-                    cov,
-                    att.completion_status,
-                    rev_short
-                ));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "#{}: Overall {} · Acc {} · Cov {} · {} · rev {}",
+                        matching.len() - idx,
+                        overall,
+                        acc,
+                        cov,
+                        att.completion_status,
+                        rev_short
+                    ));
+                    if ui.small_button("Reopen").clicked() {
+                        reopen_id = Some(att.id.clone());
+                    }
+                    if ui.small_button("Delete").clicked() {
+                        delete_id = Some(att.id.clone());
+                    }
+                });
             }
         });
+
+    if let Some(id) = reopen_id {
+        ctrl.reopen_attempt(&id);
+    }
+    if let Some(id) = delete_id {
+        ctrl.delete_attempt(&id);
+    }
 }
 
 fn fmt_mmss(sec: f64) -> String {

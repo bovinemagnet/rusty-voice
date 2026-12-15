@@ -291,6 +291,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
         calibrated: true,
         completion_status: "completed".into(),
         summary: sum1,
+        settings_snapshot: Default::default(),
         created_at_utc: "2026-12-15T00:01:00Z".into(),
     })
     .unwrap();
@@ -413,4 +414,76 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
     assert!(faulted.incomplete);
 
     let _unused: PathBuf = wav_path;
+}
+
+#[test]
+fn cross_crate_replay_with_drift_non_vocal_spans_and_separate_loop_generations() {
+    let play_sr = 44_100_u32;
+    let cap_sr = 48_000_u32;
+    let sig = DeviceRouteSignature {
+        input_device_id: "in:usb-mic".into(),
+        input_channel: 0,
+        output_device_id: "out:wired-hp".into(),
+        input_sample_rate_hz: cap_sr,
+        output_sample_rate_hz: play_sr,
+        input_buffer_frames: 256,
+        output_buffer_frames: 256,
+        route_description: "wired".into(),
+    };
+    let mut timing = DeviceTimingModel::new(
+        sig.clone(),
+        LatencyComponents {
+            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
+                .window_center_delay_sec(),
+            ..Default::default()
+        },
+    );
+    assert!(timing.apply_saved_calibration(&sig, 0.045, 0.0));
+    timing.set_anchor(0, 0.0);
+
+    // Feed clock pairs with +80 ppm drift + ±3 ms callback jitter across 3 minutes.
+    for sec in (2..=180).step_by(2) {
+        let jitter_sec = if sec % 4 == 0 { 0.003 } else { -0.003 };
+        let cap_frame = ((sec as f64 + jitter_sec) * f64::from(cap_sr) * 1.00008).round() as i64;
+        timing.observe_clock_pair(cap_frame, sec as f64);
+    }
+
+    // Two notes separated by a non-vocal rest (0.5..1.8s A3, 1.8..2.6s rest, 2.6..3.8s C4).
+    let notes = vec![
+        NoteEvent::new(1, 0.5, 1.8, play_sr, 57.0, ConfidenceClass::Reliable, 0.95),
+        NoteEvent::new(2, 2.6, 3.8, play_sr, 60.0, ConfidenceClass::Reliable, 0.95),
+    ];
+
+    // Loop generation 1: singer hits A3 cleanly, stays silent during rest, misses C4 flat.
+    let mut pass1 = vec![0.0_f32; (4.0 * f64::from(play_sr)) as usize];
+    let n1 = synth_vocal_tone(220.0, 1.3, play_sr, 0.45, 0.0);
+    let n2_flat = synth_vocal_tone(midi_to_hz(58.5), 1.2, play_sr, 0.45, 0.0);
+    let o1 = (0.5 * f64::from(play_sr)) as usize;
+    let o2 = (2.6 * f64::from(play_sr)) as usize;
+    pass1[o1..o1 + n1.len()].copy_from_slice(&n1);
+    pass1[o2..o2 + n2_flat.len()].copy_from_slice(&n2_flat);
+
+    // Loop generation 2: singer hits both A3 and C4 accurately.
+    let mut pass2 = vec![0.0_f32; (4.0 * f64::from(play_sr)) as usize];
+    let n2_good = synth_vocal_tone(261.6256, 1.2, play_sr, 0.45, 0.0);
+    pass2[o1..o1 + n1.len()].copy_from_slice(&n1);
+    pass2[o2..o2 + n2_good.len()].copy_from_slice(&n2_good);
+
+    let mut t_gen = timing.clone();
+    t_gen.set_anchor(0, 0.0);
+    let s1 = replay_simulated_capture(&pass1, play_sr, cap_sr, 0.045, &t_gen);
+    let sum1 = score_phrase(&notes, &s1, ScoringConfig::default(), &[]);
+
+    let s2 = replay_simulated_capture(&pass2, play_sr, cap_sr, 0.045, &t_gen);
+    let sum2 = score_phrase(&notes, &s2, ScoringConfig::default(), &[]);
+
+    assert!(
+        sum1.pitch_accuracy.unwrap() < 0.70,
+        "pass 1 should reflect flat second note"
+    );
+    assert!(
+        sum2.pitch_accuracy.unwrap() > 0.92,
+        "pass 2 must be scored independently of pass 1 (got {:?})",
+        sum2.pitch_accuracy
+    );
 }

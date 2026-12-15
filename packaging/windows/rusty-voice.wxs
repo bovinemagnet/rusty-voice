@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Rusty Voice"
+    Manufacturer="Rusty Voice Contributors"
+    Version="0.1.0"
+    UpgradeCode="8E3E7E2F-9F1A-4D53-9C7A-1089143A6401"
+    Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rusty Voice is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppFolder">
+      <Directory Id="INSTALLFOLDER" Name="Rusty Voice">
+        <Component Id="MainExecutable" Guid="B8C4234E-7F8B-49A1-A95E-52C3E6E24402">
+          <File Id="RustyVoiceExe" Source="target\release\rusty-voice.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="ProductFeature" Title="Rusty Voice" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+  </Package>
+</Wix>

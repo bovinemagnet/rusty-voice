@@ -576,4 +576,31 @@ mod tests {
         assert!(summary.typical_low_midi.unwrap() >= 50.0);
         assert!(summary.typical_high_midi.unwrap() <= 57.0);
     }
+
+    #[test]
+    fn provisional_flag_triggers_at_20_percent_uncertain_share_and_exact_5s_threshold() {
+        let range = VocalRange::new(45.0, 60.0).unwrap();
+        // Exactly 5.0s reliable + 0s uncertain -> accepted, not provisional.
+        let exact = vec![NoteEvent::new(
+            1,
+            0.0,
+            5.0,
+            48_000,
+            55.0,
+            ConfidenceClass::Reliable,
+            0.95,
+        )];
+        let f_exact = compute_fit_summary(&exact, range);
+        assert!(f_exact.withheld_reason.is_none());
+        assert!(!f_exact.provisional);
+
+        // 8.0s reliable + 2.0s ambiguous -> 20% uncertain share -> accepted but provisional.
+        let prov = vec![
+            NoteEvent::new(1, 0.0, 8.0, 48_000, 55.0, ConfidenceClass::Reliable, 0.95),
+            NoteEvent::new(2, 8.0, 10.0, 48_000, 58.0, ConfidenceClass::Ambiguous, 0.45),
+        ];
+        let f_prov = compute_fit_summary(&prov, range);
+        assert!(f_prov.withheld_reason.is_none());
+        assert!(f_prov.provisional);
+    }
 }

@@ -10,10 +10,16 @@ pub mod scanner;
 
 pub use cache::StemCache;
 pub use db::{
-    AttemptRecord, CalibrationRecord, LibraryDb, PracticePreset, TrackAnalysisStatus, TrackRecord,
+    AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, CalibrationRecord, LibraryDb,
+    PendingReanalysis, PracticePreset, ReanalysisPublishMode, TrackAnalysisStatus, TrackRecord,
+    UiPreferences,
 };
 pub use decoder::{
-    DecodedAudio, TrackMetadata, decode_audio_file, is_supported_extension, probe_audio_file,
+    DecodeError, DecodedAudio, TrackMetadata, decode_audio_file, decode_audio_file_cancellable,
+    is_supported_extension, probe_audio_file,
 };
 pub use query::{LibraryFilter, LibrarySort, TrackListItem, filter_and_sort_tracks};
-pub use scanner::{ImportFailure, ImportReport, compute_file_sha256, import_paths, rescan_library};
+pub use scanner::{
+    ImportFailure, ImportReport, ProbedImportFile, ScannedImportBatch, commit_scanned_batch,
+    compute_file_sha256, import_paths, rescan_library, scan_and_probe_paths,
+};

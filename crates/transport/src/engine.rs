@@ -66,6 +66,8 @@ pub struct AudioSource {
     pub vocal_stem_mono: Option<Vec<f32>>,
     /// Optional aligned stereo accompaniment stem (same frame count & sample rate as original).
     pub accompaniment_stereo: Option<Vec<f32>>,
+    /// Codec decoder delay/padding frames reported by Symphonia for Section 7.3 alignment.
+    pub decoder_padding_frames: u32,
 }
 
 impl AudioSource {
@@ -77,6 +79,7 @@ impl AudioSource {
             original_stereo,
             vocal_stem_mono: None,
             accompaniment_stereo: None,
+            decoder_padding_frames: 0,
         }
     }
 
@@ -89,6 +92,15 @@ impl AudioSource {
             stereo.push(s);
         }
         Self::from_stereo(sample_rate_hz, stereo)
+    }
+
+    /// Decoder padding/delay expressed in seconds at the source sample rate.
+    #[must_use]
+    pub fn decoder_padding_sec(&self) -> f64 {
+        if self.sample_rate_hz == 0 {
+            return 0.0;
+        }
+        f64::from(self.decoder_padding_frames) / f64::from(self.sample_rate_hz)
     }
 
     /// Total number of frames in the source.
@@ -173,9 +185,15 @@ impl ReferenceTone {
 /// locked to the exact transport generation and playback timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransportBlockMeta {
+    pub start_generation_id: u64,
     pub generation_id: u64,
     pub start_song_sec: f64,
     pub end_song_sec: f64,
+    pub rendered_frames: usize,
+    /// If a loop wrapped mid-block, the output frame index where the new generation starts.
+    pub loop_split_frame: Option<usize>,
+    /// Song timeline position (seconds) of the loop boundary when `looped_in_block` is true.
+    pub loop_end_song_sec: Option<f64>,
     pub count_in_active: bool,
     pub reference_tone_active: bool,
     pub looped_in_block: bool,
@@ -334,6 +352,28 @@ impl TransportEngine {
         self.shifter_left.latency_samples() as f64 / f64::from(output_sample_rate_hz)
     }
 
+    /// Algorithmic delay of the playback resampler when source and output sample
+    /// rates differ (0.0 when rates match or no source is loaded).
+    #[must_use]
+    pub fn resampler_delay_sec(&self, output_sample_rate_hz: u32) -> f64 {
+        let Some(src) = &self.source else {
+            return 0.0;
+        };
+        if output_sample_rate_hz == 0 || src.sample_rate_hz == output_sample_rate_hz {
+            return 0.0;
+        }
+        // Linear/Catmull-Rom 4-tap symmetric kernel has ~1.5 source-sample group delay.
+        1.5 / f64::from(src.sample_rate_hz.max(1))
+    }
+
+    /// Decoder padding/delay of the currently loaded source in seconds (Section 7.3).
+    #[must_use]
+    pub fn decoder_padding_sec(&self) -> f64 {
+        self.source
+            .as_ref()
+            .map_or(0.0, AudioSource::decoder_padding_sec)
+    }
+
     pub fn set_mode(&mut self, mode: PracticeMode) {
         self.mode = mode;
         if mode == PracticeMode::ReducedVocal && self.guide_vocal_level > 0.5 {
@@ -452,10 +492,13 @@ impl TransportEngine {
         let out_frames = out_stereo.len() / 2;
         out_stereo.fill(0.0);
 
+        let start_generation_id = self.generation_id;
         let start_song_sec = self.position_sec();
         let mut count_in_active = false;
         let mut reference_tone_active = false;
         let mut looped_in_block = false;
+        let mut loop_split_frame = None;
+        let mut loop_end_song_sec = None;
         let mut reached_end = false;
 
         // Render reference tone overlay if active.
@@ -472,9 +515,13 @@ impl TransportEngine {
 
         if !self.playing || self.source.is_none() || output_sample_rate_hz == 0 {
             return TransportBlockMeta {
+                start_generation_id,
                 generation_id: self.generation_id,
                 start_song_sec,
                 end_song_sec: start_song_sec,
+                rendered_frames: out_frames,
+                loop_split_frame,
+                loop_end_song_sec,
                 count_in_active,
                 reference_tone_active,
                 looped_in_block,
@@ -509,9 +556,13 @@ impl TransportEngine {
                 self.count_in_remaining_out_samples -= 1;
             }
             return TransportBlockMeta {
+                start_generation_id,
                 generation_id: self.generation_id,
                 start_song_sec,
                 end_song_sec: start_song_sec,
+                rendered_frames: out_frames,
+                loop_split_frame,
+                loop_end_song_sec,
                 count_in_active,
                 reference_tone_active,
                 looped_in_block,
@@ -540,8 +591,12 @@ impl TransportEngine {
                 && loop_reg.enabled
                 && self.position_frame_f64 >= loop_reg.end_frame as f64
             {
+                loop_end_song_sec = Some(loop_reg.end_sec());
                 self.position_frame_f64 = loop_reg.start_frame as f64;
                 looped_in_block = true;
+                if loop_split_frame.is_none() {
+                    loop_split_frame = Some(f);
+                }
                 self.generation_id = self.generation_id.wrapping_add(1).max(1);
                 self.shifter_left.reset();
                 self.shifter_right.reset();
@@ -585,9 +640,13 @@ impl TransportEngine {
         }
 
         TransportBlockMeta {
+            start_generation_id,
             generation_id: self.generation_id,
             start_song_sec,
             end_song_sec: self.position_sec(),
+            rendered_frames: out_frames,
+            loop_split_frame,
+            loop_end_song_sec,
             count_in_active,
             reference_tone_active,
             looped_in_block,
@@ -678,5 +737,34 @@ mod tests {
         let meta_tone = eng.render_block(&mut buf, sr);
         assert!(meta_tone.reference_tone_active);
         assert!(buf.iter().any(|&x| x.abs() > 0.01));
+    }
+
+    #[test]
+    fn mid_block_loop_and_mixed_rate_report_exact_split_and_latency_components() {
+        let src_sr = 44_100;
+        let out_sr = 48_000;
+        let mut src = AudioSource::from_mono(src_sr, &vec![0.15_f32; src_sr as usize * 3]);
+        src.decoder_padding_frames = 576;
+
+        let mut eng = TransportEngine::new();
+        eng.load_source(src);
+        assert!((eng.decoder_padding_sec() - 576.0 / 44_100.0).abs() < 1e-9);
+        assert!(eng.resampler_delay_sec(out_sr) > 0.0);
+        assert_eq!(eng.resampler_delay_sec(src_sr), 0.0);
+
+        let region = LoopRegion::from_seconds(1.0, 1.5, src_sr, true);
+        eng.set_loop_region(Some(region));
+        eng.seek_seconds(1.49);
+        eng.play(out_sr);
+        let gen_before = eng.generation_id();
+
+        let mut buf = vec![0.0_f32; 1024 * 2]; // ~21.3ms at 48k -> crosses 1.5s boundary mid-block
+        let meta = eng.render_block(&mut buf, out_sr);
+        assert_eq!(meta.rendered_frames, 1024);
+        assert!(meta.looped_in_block);
+        assert_eq!(meta.start_generation_id, gen_before);
+        assert_eq!(meta.generation_id, gen_before + 1);
+        let split = meta.loop_split_frame.expect("mid-block split frame");
+        assert!(split > 0 && split < 1024);
     }
 }

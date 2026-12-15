@@ -297,6 +297,12 @@ impl StreamingPitchTracker {
         self.total_frames_pushed = start_frame;
     }
 
+    /// Total frames pushed into this tracker since the last reset.
+    #[must_use]
+    pub const fn total_frames_pushed(&self) -> i64 {
+        self.total_frames_pushed
+    }
+
     /// Pushes mono samples and invokes `on_frame` for each completed hop.
     pub fn push_samples<F>(&mut self, samples: &[f32], mut on_frame: F)
     where
@@ -420,5 +426,40 @@ mod tests {
         assert!(frames.iter().all(|f| f.estimate.clipped));
         let last = frames.last().unwrap().estimate.freq_hz.unwrap();
         assert!(cents_error(last, 220.0).unwrap().abs() < 5.0);
+    }
+
+    #[test]
+    fn streaming_window_timestamps_and_gap_reset_prevent_bleed() {
+        let sr = 48_000;
+        let cfg = YinConfig::for_sample_rate(sr);
+        let win = cfg.window_size;
+        let hop = 480; // 10ms
+        let mut tracker = StreamingPitchTracker::with_config(cfg, hop);
+
+        // Push 440 Hz tone for win + hop samples.
+        let a4 = sine_wave(440.0, sr, win + hop, 0.4);
+        let mut first_frames = Vec::new();
+        tracker.push_samples(&a4, |f| first_frames.push(f));
+        assert!(!first_frames.is_empty());
+        // First emitted frame center must equal `win - win/2 = win/2`.
+        assert_eq!(first_frames[0].center_frame, (win / 2) as i64);
+        assert!(
+            cents_error(first_frames[0].estimate.freq_hz.unwrap(), 440.0)
+                .unwrap()
+                .abs()
+                < 5.0
+        );
+
+        // Reset across a seek/gap starting at frame 100_000 and push silence -> must not bleed 440 Hz.
+        tracker.reset(100_000);
+        let silence = vec![0.0_f32; win + hop];
+        let mut after_gap = Vec::new();
+        tracker.push_samples(&silence, |f| after_gap.push(f));
+        assert!(!after_gap.is_empty());
+        assert_eq!(after_gap[0].center_frame, 100_000 + (win / 2) as i64);
+        assert!(
+            after_gap.iter().all(|f| f.estimate.freq_hz.is_none()),
+            "old pitch must never bleed across a reset gap"
+        );
     }
 }

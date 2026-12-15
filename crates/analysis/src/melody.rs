@@ -2,6 +2,7 @@
 //! on a common 10 ms timeline (ANA-01, ANA-02, ANA-03, Section 5).
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustfft::{FftPlanner, num_complex::Complex};
 use rusty_voice_pitch::{YinConfig, YinDetector};
@@ -12,7 +13,25 @@ use rusty_voice_scoring::{
 use serde::{Deserialize, Serialize};
 
 use crate::segmentation::{SegmentationConfig, segment_contour_to_notes};
-use crate::separator::{SeparatedStems, SpectralCenterVocalSeparator, VocalSeparator};
+use crate::{SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator};
+
+/// Error returned by cancellable song analysis (Plan 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalysisError {
+    Cancelled,
+    Separation(SeparationError),
+}
+
+impl std::fmt::Display for AnalysisError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => write!(f, "song analysis cancelled"),
+            Self::Separation(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for AnalysisError {}
 
 /// Proposed 10 ms analysis hop (PRD Section 5).
 pub const ANALYSIS_HOP_SEC: f64 = 0.010;
@@ -91,18 +110,74 @@ impl SongAnalyzer {
         }
     }
 
+    /// `algorithm_version` of the separation backend used in `FullMix` mode.
+    #[must_use]
+    pub fn separator_version(&self) -> &str {
+        self.separator.algorithm_version()
+    }
+
     /// Analyses interleaved stereo PCM (`[L0, R0, ...]`) in either `FullMix` or `IsolatedVocal` mode.
     /// Returns both the `AnalysisResult` and optional aligned `SeparatedStems` (for `FullMix`).
+    ///
+    /// # Panics
+    ///
+    /// Panics on any separator error in `FullMix` mode (for example a model
+    /// backend's inference, shape or non-finite output error, or an
+    /// unsupported sample rate), and on an odd-length `stereo_interleaved` in
+    /// either mode. Use [`Self::analyze_stereo_cancellable`] to receive these
+    /// as errors.
     pub fn analyze_stereo<F>(
         &self,
         stereo_interleaved: &[f32],
         sample_rate_hz: u32,
         mode: AnalysisInputMode,
-        mut on_progress: F,
+        on_progress: F,
     ) -> (AnalysisResult, Option<SeparatedStems>)
     where
         F: FnMut(f32),
     {
+        let never = AtomicBool::new(false);
+        self.analyze_stereo_cancellable(
+            stereo_interleaved,
+            sample_rate_hz,
+            mode,
+            &never,
+            on_progress,
+        )
+        .expect("analysis failed on a separator error (any separator error, including an odd-length (invalid) interleaved stereo buffer)")
+    }
+
+    /// Cancellable variant of [`Self::analyze_stereo`] checking `cancel_flag`
+    /// cooperatively at chunk boundaries inside separation and pitch tracking (Plan 3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AnalysisError::Cancelled`] when `cancel_flag` is set, and
+    /// [`AnalysisError::Separation`] with [`SeparationError::InvalidInput`]
+    /// for an odd-length `stereo_interleaved`. In `FullMix` mode any other
+    /// separator error is returned as [`AnalysisError::Separation`].
+    pub fn analyze_stereo_cancellable<F>(
+        &self,
+        stereo_interleaved: &[f32],
+        sample_rate_hz: u32,
+        mode: AnalysisInputMode,
+        cancel_flag: &AtomicBool,
+        mut on_progress: F,
+    ) -> Result<(AnalysisResult, Option<SeparatedStems>), AnalysisError>
+    where
+        F: FnMut(f32),
+    {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err(AnalysisError::Cancelled);
+        }
+        if !stereo_interleaved.len().is_multiple_of(2) {
+            return Err(AnalysisError::Separation(SeparationError::InvalidInput(
+                format!(
+                    "interleaved stereo must have an even sample count, got {}",
+                    stereo_interleaved.len()
+                ),
+            )));
+        }
         let total_frames = stereo_interleaved.len() / 2;
         let duration_sec = if sample_rate_hz > 0 {
             total_frames as f64 / f64::from(sample_rate_hz)
@@ -123,31 +198,49 @@ impl SongAnalyzer {
             AnalysisInputMode::FullMix => {
                 let stems = self
                     .separator
-                    .separate_stereo(stereo_interleaved, sample_rate_hz);
+                    .separate_stereo(stereo_interleaved, sample_rate_hz, cancel_flag, &mut |p| {
+                        on_progress(0.05 + 0.30 * p);
+                    })
+                    .map_err(|e| match e {
+                        SeparationError::Cancelled => AnalysisError::Cancelled,
+                        other => AnalysisError::Separation(other),
+                    })?;
                 let version = stems.algorithm_version.clone();
                 let vocal = stems.vocal_mono.clone();
                 (vocal, Some(stems), version)
             }
         };
 
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err(AnalysisError::Cancelled);
+        }
         on_progress(0.35);
 
         let (contour, frame_ambiguous) = match mode {
             AnalysisInputMode::IsolatedVocal => {
-                self.track_isolated_contour(&mono_target, sample_rate_hz, |p| {
+                self.track_isolated_contour(&mono_target, sample_rate_hz, cancel_flag, |p| {
                     on_progress(0.35 + 0.50 * p);
-                })
+                })?
             }
             AnalysisInputMode::FullMix => {
                 let center_dom = stems_opt
                     .as_ref()
                     .map(|s| (s.center_dominance_hop_frames.as_slice(), s.hop_size));
-                self.track_mixed_contour(&mono_target, sample_rate_hz, center_dom, |p| {
-                    on_progress(0.35 + 0.50 * p);
-                })
+                self.track_mixed_contour(
+                    &mono_target,
+                    sample_rate_hz,
+                    center_dom,
+                    cancel_flag,
+                    |p| {
+                        on_progress(0.35 + 0.50 * p);
+                    },
+                )?
             }
         };
 
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err(AnalysisError::Cancelled);
+        }
         on_progress(0.90);
         let notes = segment_contour_to_notes(&contour, &frame_ambiguous, self.segmentation);
         let range_summary = compute_range_summary(&notes);
@@ -168,7 +261,7 @@ impl SongAnalyzer {
             quality_state,
             has_aligned_stems,
         };
-        (result, stems_opt)
+        Ok((result, stems_opt))
     }
 
     /// Re-segments an existing `AnalysisResult` using updated segmentation parameters
@@ -182,8 +275,9 @@ impl SongAnalyzer {
         &self,
         mono: &[f32],
         sample_rate_hz: u32,
+        cancel_flag: &AtomicBool,
         mut on_progress: F,
-    ) -> (Vec<PitchFrame>, Vec<bool>)
+    ) -> Result<(Vec<PitchFrame>, Vec<bool>), AnalysisError>
     where
         F: FnMut(f32),
     {
@@ -193,7 +287,7 @@ impl SongAnalyzer {
         let mut detector = YinDetector::new(yin_cfg);
 
         if mono.len() < win {
-            return (Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let num_frames = (mono.len() - win) / hop + 1;
@@ -209,6 +303,9 @@ impl SongAnalyzer {
         let mut fft_buf = vec![Complex::new(0.0_f32, 0.0); win];
 
         for idx in 0..num_frames {
+            if idx.is_multiple_of(32) && cancel_flag.load(Ordering::Acquire) {
+                return Err(AnalysisError::Cancelled);
+            }
             let start = idx * hop;
             let slice = &mono[start..start + win];
             let est = detector.detect(slice);
@@ -255,7 +352,7 @@ impl SongAnalyzer {
             }
         }
         on_progress(1.0);
-        (contour, ambiguous)
+        Ok((contour, ambiguous))
     }
 
     fn track_mixed_contour<F>(
@@ -263,15 +360,16 @@ impl SongAnalyzer {
         vocal_mono: &[f32],
         sample_rate_hz: u32,
         center_dom: Option<(&[f32], usize)>,
+        cancel_flag: &AtomicBool,
         mut on_progress: F,
-    ) -> (Vec<PitchFrame>, Vec<bool>)
+    ) -> Result<(Vec<PitchFrame>, Vec<bool>), AnalysisError>
     where
         F: FnMut(f32),
     {
         let hop = ((f64::from(sample_rate_hz) * ANALYSIS_HOP_SEC).round() as usize).max(64);
         let win = 4096usize;
         if vocal_mono.len() < win {
-            return (Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
 
         let mut planner = FftPlanner::<f32>::new();
@@ -289,6 +387,9 @@ impl SongAnalyzer {
         let mut frame_meta: Vec<(f64, i64, f32, bool, bool)> = Vec::with_capacity(num_frames);
 
         for idx in 0..num_frames {
+            if idx.is_multiple_of(32) && cancel_flag.load(Ordering::Acquire) {
+                return Err(AnalysisError::Cancelled);
+            }
             let start = idx * hop;
             let slice = &vocal_mono[start..start + win];
             let center_frame = (start + win / 2) as i64;
@@ -343,6 +444,22 @@ impl SongAnalyzer {
                 cands.sort_by(|a, b| b.score.total_cmp(&a.score));
             }
 
+            // Filter centered non-vocal instrumental profiles (e.g. pure-sine synth/organ
+            // lacking vocal overtones, or ultra-bright sawtooth/distorted guitar leads
+            // whose upper harmonics H5..H10 violate vocal formant rolloff) (Plan 3).
+            if let Some(top) = cands.first()
+                && !passes_vocal_harmonic_profile(
+                    &fft_buf,
+                    sample_rate_hz,
+                    win,
+                    midi_to_hz(top.midi),
+                )
+            {
+                frame_candidates.push(Vec::new());
+                frame_meta.push((time_sec, center_frame, 0.0, false, clipped));
+                continue;
+            }
+
             // Detect close harmony / overlapping vocals: two strong non-octave candidates.
             let is_ambig = cands.len() >= 2
                 && cands[1].score >= cands[0].score * 0.65
@@ -395,8 +512,48 @@ impl SongAnalyzer {
             }
         }
         on_progress(1.0);
-        (contour, ambiguous)
+        Ok((contour, ambiguous))
     }
+}
+
+/// Checks whether a candidate fundamental frequency's harmonic energy distribution
+/// matches a plausible vocal tract envelope rather than a pure sine tone (no overtones)
+/// or an excessively bright centered instrumental/synth buzz (heavy H5..H10 energy).
+fn passes_vocal_harmonic_profile(
+    spectrum: &[Complex<f32>],
+    sample_rate_hz: u32,
+    fft_size: usize,
+    f0_hz: f64,
+) -> bool {
+    let half = fft_size / 2;
+    let bin_hz = f64::from(sample_rate_hz) / fft_size as f64;
+    let peak_energy = |freq: f64| -> f64 {
+        let bin = (freq / bin_hz).round() as usize;
+        if bin == 0 || bin >= half {
+            return 0.0;
+        }
+        let e0 = f64::from(spectrum[bin - 1].norm_sqr());
+        let e1 = f64::from(spectrum[bin].norm_sqr());
+        let e2 = f64::from(spectrum[(bin + 1).min(half)].norm_sqr());
+        e0.max(e1).max(e2)
+    };
+
+    let h1 = peak_energy(f0_hz);
+    let h2_h4: f64 = (2..=4).map(|h| peak_energy(f0_hz * h as f64)).sum();
+    let h5_h10: f64 = (5..=10).map(|h| peak_energy(f0_hz * h as f64)).sum();
+    let low_body = h1 + h2_h4;
+    if low_body <= 1e-12 {
+        return false;
+    }
+    // Reject pure-sine / flute-like non-vocal tones with negligible overtones.
+    if h2_h4 < 0.015 * h1 {
+        return false;
+    }
+    // Reject harsh centered synth/sawtooth/distorted guitar leads dominated by upper buzz.
+    if h5_h10 > 0.45 * low_body {
+        return false;
+    }
+    true
 }
 
 /// Evaluates harmonic summation salience across MIDI 38 (D2 ~73 Hz) to MIDI 86 (D6 ~1175 Hz)
@@ -706,6 +863,140 @@ mod tests {
                 .any(|n| n.confidence == ConfidenceClass::Ambiguous),
             "expected ambiguous harmony note, got {:?}",
             result.notes
+        );
+    }
+
+    #[test]
+    fn centered_instrumental_solo_produces_no_accepted_singing_targets() {
+        // Plan 3 Slice 1 challenge case: centered pure-sine lead (0..2s) and
+        // centered bright sawtooth/distorted guitar lead (2..4s) must NOT produce
+        // accepted reliable singing targets!
+        let sr = 48_000_u32;
+        let frames = sr as usize * 4;
+        let mut stereo = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            let sample = if t < 2.0 {
+                // Centered pure sine solo at 330 Hz
+                (2.0 * PI * 330.0 * t).sin() as f32 * 0.45
+            } else {
+                // Centered bright sawtooth-like instrumental solo (strong upper harmonics H5..H10)
+                let mut acc = 0.0_f64;
+                for h in 1..=10 {
+                    let amp = if h >= 5 { 0.45 } else { 0.35 };
+                    acc += amp * (2.0 * PI * 261.63 * h as f64 * t).sin();
+                }
+                (acc * 0.10) as f32
+            };
+            stereo[i * 2] = sample;
+            stereo[i * 2 + 1] = sample;
+        }
+        let analyzer = SongAnalyzer::default();
+        let (result, _) = analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::FullMix, |_| {});
+        let accepted_count = result.notes.iter().filter(|n| n.is_eligible()).count();
+        assert_eq!(
+            accepted_count, 0,
+            "centered instrumental solo must produce no accepted singing targets, got {:?}",
+            result.notes
+        );
+    }
+
+    #[test]
+    fn cooperative_cancellation_aborts_analysis_cleanly() {
+        let sr = 48_000_u32;
+        let stereo = vec![0.2_f32; sr as usize * 2 * 2];
+        let cancel = AtomicBool::new(true);
+        let analyzer = SongAnalyzer::default();
+        let err = analyzer
+            .analyze_stereo_cancellable(&stereo, sr, AnalysisInputMode::FullMix, &cancel, |_| {})
+            .unwrap_err();
+        assert_eq!(err, AnalysisError::Cancelled);
+    }
+
+    struct MixAsVocalSeparator;
+
+    impl VocalSeparator for MixAsVocalSeparator {
+        fn algorithm_version(&self) -> &str {
+            "stub-mix-as-vocal"
+        }
+
+        fn separate_stereo(
+            &self,
+            stereo_interleaved: &[f32],
+            sample_rate_hz: u32,
+            _cancel_flag: &AtomicBool,
+            on_progress: &mut dyn FnMut(f32),
+        ) -> Result<SeparatedStems, SeparationError> {
+            on_progress(1.0);
+            Ok(SeparatedStems {
+                sample_rate_hz,
+                vocal_mono: stereo_interleaved
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[l, r]| 0.5 * (l + r))
+                    .collect(),
+                accompaniment_stereo: vec![0.0; stereo_interleaved.len()],
+                center_dominance_hop_frames: Vec::new(),
+                hop_size: 512,
+                algorithm_version: "stub-mix-as-vocal".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn full_mix_with_empty_center_dominance_still_tracks() {
+        let sr = 48_000_u32;
+        let frames = sr as usize * 2;
+        let mut stereo = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            let v = synth_voice_sample(220.0, t) * 0.45;
+            stereo[i * 2] = v;
+            stereo[i * 2 + 1] = v;
+        }
+        let analyzer =
+            SongAnalyzer::new(Box::new(MixAsVocalSeparator), SegmentationConfig::default());
+        let (result, stems) =
+            analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::FullMix, |_| {});
+        assert!(stems.is_some());
+        assert!(
+            result.contour.iter().any(|f| f.freq_hz.is_some()),
+            "sung 220 Hz tone must still produce voiced frames"
+        );
+    }
+
+    #[test]
+    fn odd_length_input_is_invalid_in_both_modes() {
+        let never = AtomicBool::new(false);
+        let odd = vec![0.1_f32; 3];
+        for mode in [AnalysisInputMode::FullMix, AnalysisInputMode::IsolatedVocal] {
+            let result = SongAnalyzer::default().analyze_stereo_cancellable(
+                &odd,
+                48_000,
+                mode,
+                &never,
+                |_| {},
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(AnalysisError::Separation(SeparationError::InvalidInput(_)))
+                ),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "odd-length (invalid) interleaved stereo buffer")]
+    fn analyze_stereo_panics_on_odd_length_input() {
+        let odd = vec![0.1_f32; 3];
+        let _ = SongAnalyzer::default().analyze_stereo(
+            &odd,
+            48_000,
+            AnalysisInputMode::FullMix,
+            |_| {},
         );
     }
 }

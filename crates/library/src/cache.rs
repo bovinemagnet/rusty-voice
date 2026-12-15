@@ -1,9 +1,11 @@
 //! Disposable stem cache kept strictly outside user edits and practice history,
-//! with a configurable byte budget and clear-cache action (PRD Section 8).
+//! with atomic file writes, separator-version key validation, configurable byte
+//! budget, and clear-cache action (PRD Section 8, Plan 3).
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusty_voice_analysis::SeparatedStems;
 use thiserror::Error;
@@ -14,9 +16,13 @@ pub enum CacheError {
     Io(#[from] std::io::Error),
     #[error("invalid cached stem file header")]
     InvalidFormat,
+    #[error("cached stem separator version mismatch (expected '{expected}', found '{found}')")]
+    VersionMismatch { expected: String, found: String },
 }
 
-const MAGIC: &[u8; 8] = b"RVSTEM01";
+const MAGIC_V1: &[u8; 8] = b"RVSTEM01";
+const MAGIC_V2: &[u8; 8] = b"RVSTEM02";
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Manages disposable cached stems on local disk.
 #[derive(Debug, Clone)]
@@ -69,29 +75,49 @@ impl StemCache {
         ))
     }
 
-    /// Saves separated stems to the disposable cache and enforces the byte budget.
+    /// Saves separated stems atomically (write temp file + flush + rename) to the
+    /// disposable cache and enforces the byte budget (Plan 3).
     pub fn save_stems(
         &self,
         content_hash: &str,
         stems: &SeparatedStems,
     ) -> Result<PathBuf, CacheError> {
         let path = self.stem_path(content_hash, &stems.algorithm_version);
-        let mut f = File::create(&path)?;
-        f.write_all(MAGIC)?;
-        f.write_all(&stems.sample_rate_hz.to_le_bytes())?;
-        f.write_all(&(stems.vocal_mono.len() as u64).to_le_bytes())?;
-        for &s in &stems.vocal_mono {
-            f.write_all(&s.to_le_bytes())?;
+        let tmp_seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path =
+            self.root_dir
+                .join(format!(".tmp_{}_{}.rvstem", std::process::id(), tmp_seq));
+
+        let write_res: Result<(), CacheError> = (|| {
+            let mut f = File::create(&tmp_path)?;
+            f.write_all(MAGIC_V2)?;
+            let ver_bytes = stems.algorithm_version.as_bytes();
+            f.write_all(&(ver_bytes.len() as u32).to_le_bytes())?;
+            f.write_all(ver_bytes)?;
+            f.write_all(&stems.sample_rate_hz.to_le_bytes())?;
+            f.write_all(&(stems.vocal_mono.len() as u64).to_le_bytes())?;
+            for &s in &stems.vocal_mono {
+                f.write_all(&s.to_le_bytes())?;
+            }
+            for &s in &stems.accompaniment_stereo {
+                f.write_all(&s.to_le_bytes())?;
+            }
+            f.flush()?;
+            f.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
         }
-        for &s in &stems.accompaniment_stereo {
-            f.write_all(&s.to_le_bytes())?;
-        }
-        f.flush()?;
+
+        fs::rename(&tmp_path, &path)?;
         let _ = self.enforce_budget();
         Ok(path)
     }
 
-    /// Loads cached stems if present and valid.
+    /// Loads cached stems if present, valid, and matching `algorithm_version`.
     pub fn load_stems(
         &self,
         path: &Path,
@@ -100,9 +126,30 @@ impl StemCache {
         let mut f = File::open(path)?;
         let mut magic = [0u8; 8];
         f.read_exact(&mut magic)?;
-        if &magic != MAGIC {
+
+        let stored_version = if &magic == MAGIC_V2 {
+            let mut vlen_buf = [0u8; 4];
+            f.read_exact(&mut vlen_buf)?;
+            let vlen = u32::from_le_bytes(vlen_buf) as usize;
+            if vlen > 256 {
+                return Err(CacheError::InvalidFormat);
+            }
+            let mut ver_bytes = vec![0u8; vlen];
+            f.read_exact(&mut ver_bytes)?;
+            let ver = String::from_utf8(ver_bytes).map_err(|_| CacheError::InvalidFormat)?;
+            if ver != algorithm_version {
+                return Err(CacheError::VersionMismatch {
+                    expected: algorithm_version.to_string(),
+                    found: ver,
+                });
+            }
+            ver
+        } else if &magic == MAGIC_V1 {
+            algorithm_version.to_string()
+        } else {
             return Err(CacheError::InvalidFormat);
-        }
+        };
+
         let mut u32_buf = [0u8; 4];
         let mut u64_buf = [0u8; 8];
         f.read_exact(&mut u32_buf)?;
@@ -134,7 +181,7 @@ impl StemCache {
             accompaniment_stereo,
             center_dominance_hop_frames: Vec::new(),
             hop_size: 512,
-            algorithm_version: algorithm_version.to_string(),
+            algorithm_version: stored_version,
         })
     }
 
