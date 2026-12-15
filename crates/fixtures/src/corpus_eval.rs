@@ -84,17 +84,28 @@ pub struct EvalCliError {
     pub message: String,
 }
 
-/// Builds the analyzer for `--separator-model <manifest.json>`. Without the
-/// `separator-onnx` feature this is blocked and never falls back to the
-/// spectral backend.
-#[cfg(feature = "separator-onnx")]
+/// Builds the analyzer for `--separator-model <manifest.json>`. The manifest is
+/// read and validated first in every build, so an unknown or invalid manifest
+/// fails fast (exit 1). Without the `separator-onnx` feature a valid manifest
+/// is then blocked (exit 2); there is no fallback to the spectral backend.
 pub fn analyzer_for_separator_manifest(manifest_path: &Path) -> Result<SongAnalyzer, EvalCliError> {
-    let failed = |e: rusty_voice_separator::SeparationError| EvalCliError {
-        exit_code: 1,
-        message: e.to_string(),
-    };
-    let manifest = rusty_voice_separator::load_manifest(manifest_path).map_err(failed)?;
-    let separator = rusty_voice_separator::load_onnx_separator(&manifest).map_err(failed)?;
+    let manifest =
+        rusty_voice_separator::load_manifest(manifest_path).map_err(|e| EvalCliError {
+            exit_code: 1,
+            message: e.to_string(),
+        })?;
+    analyzer_for_manifest(&manifest)
+}
+
+#[cfg(feature = "separator-onnx")]
+fn analyzer_for_manifest(
+    manifest: &rusty_voice_separator::ModelManifest,
+) -> Result<SongAnalyzer, EvalCliError> {
+    let separator =
+        rusty_voice_separator::load_onnx_separator(manifest).map_err(|e| EvalCliError {
+            exit_code: 1,
+            message: e.to_string(),
+        })?;
     Ok(SongAnalyzer::new(
         Box::new(separator),
         rusty_voice_analysis::SegmentationConfig::default(),
@@ -102,8 +113,8 @@ pub fn analyzer_for_separator_manifest(manifest_path: &Path) -> Result<SongAnaly
 }
 
 #[cfg(not(feature = "separator-onnx"))]
-pub fn analyzer_for_separator_manifest(
-    _manifest_path: &Path,
+fn analyzer_for_manifest(
+    _manifest: &rusty_voice_separator::ModelManifest,
 ) -> Result<SongAnalyzer, EvalCliError> {
     Err(EvalCliError {
         exit_code: 2,

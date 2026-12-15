@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::sha256_file;
+use crate::manifest::{FileCheck, check_file_sha256};
 use crate::metrics::chunked_median_sdr_db;
 use crate::{SeparationError, SpectralCenterVocalSeparator, VocalSeparator, decode_file};
 
@@ -284,20 +284,16 @@ fn result_for(
 /// Resolves `rel` under `root`, checks the file exists and matches `expected`.
 fn verified_asset(root: &Path, rel: &Path, expected: &str, role: &str) -> Result<PathBuf, String> {
     let path = root.join(rel);
-    let actual = sha256_file(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("missing {role} asset {}", path.display())
-        } else {
-            format!("cannot read {role} asset {}: {e}", path.display())
+    match check_file_sha256(&path, expected) {
+        FileCheck::Matches => Ok(path),
+        FileCheck::Missing(_) => Err(format!("missing {role} asset {}", path.display())),
+        FileCheck::Unreadable(e) => {
+            Err(format!("cannot read {role} asset {}: {e}", path.display()))
         }
-    })?;
-    if actual.eq_ignore_ascii_case(expected) {
-        Ok(path)
-    } else {
-        Err(format!(
+        FileCheck::Mismatch { actual } => Err(format!(
             "{role} asset {} sha256 mismatch: manifest expects {expected}, file has {actual}",
             path.display()
-        ))
+        )),
     }
 }
 
@@ -502,7 +498,7 @@ mod tests {
     }
 
     fn sha(path: &Path) -> String {
-        sha256_file(path).unwrap()
+        crate::manifest::sha256_file(path).unwrap()
     }
 
     /// Writes mixture and vocals WAVs and returns the manifest entry.
@@ -601,6 +597,85 @@ mod tests {
         assert_eq!(report.algorithm_version, "mono-mix-test");
         assert_eq!(report.failed_tracks(), 0);
         assert!(report.tracks[0].realtime_factor.is_some());
+    }
+
+    /// Knows the true vocal and reports `scale * vocal` as the vocal estimate and
+    /// the rest of the mixture as the accompaniment estimate.
+    struct KnownVocalSeparator {
+        vocal: Vec<f32>,
+        scale: f32,
+    }
+
+    impl VocalSeparator for KnownVocalSeparator {
+        fn algorithm_version(&self) -> &str {
+            "known-vocal-test"
+        }
+
+        fn separate_stereo(
+            &self,
+            stereo: &[f32],
+            sample_rate_hz: u32,
+            _cancel: &AtomicBool,
+            _on_progress: &mut dyn FnMut(f32),
+        ) -> Result<crate::SeparatedStems, SeparationError> {
+            let vocal_mono: Vec<f32> = self.vocal.iter().map(|v| self.scale * v).collect();
+            let accompaniment_stereo = stereo
+                .chunks(2)
+                .zip(&vocal_mono)
+                .flat_map(|(f, v)| [f[0] - v, f[1] - v])
+                .collect();
+            Ok(crate::SeparatedStems {
+                sample_rate_hz,
+                vocal_mono,
+                accompaniment_stereo,
+                center_dominance_hop_frames: Vec::new(),
+                hop_size: 0,
+                algorithm_version: "known-vocal-test".into(),
+            })
+        }
+    }
+
+    /// Mixture = 0.5 vocal tone + 0.25 accompaniment tone (whole cycles per
+    /// 1 s chunk, so the tones are orthogonal). An exact vocal estimate gives an
+    /// exact accompaniment estimate; half the vocal leaves 0.25 of the vocal in
+    /// the accompaniment error, which is hand-computable:
+    /// vocal SDR = 10 log10(0.125 / 0.03125) = 6.02 dB and
+    /// accompaniment SDR = 10 log10(0.03125 / 0.03125) = 0 dB.
+    #[test]
+    fn accompaniment_sdr_scores_known_split() {
+        let dir = TempDir::new().unwrap();
+        let vocal = tone(440.0, 0.5);
+        let accompaniment = tone(1_000.0, 0.25);
+        let mixture: Vec<f32> = vocal
+            .iter()
+            .zip(&accompaniment)
+            .map(|(v, a)| v + a)
+            .collect();
+        let track = add_track(&dir, "split", "a", Split::Evaluation, &mixture, &vocal);
+        let path = write_corpus(&dir, vec![track]);
+
+        let exact = KnownVocalSeparator {
+            vocal: vocal.clone(),
+            scale: 1.0,
+        };
+        let report = evaluate_corpus(&path, &exact).unwrap();
+        let (v, a) = (
+            report.tracks[0].vocal_sdr_db.unwrap(),
+            report.tracks[0].accompaniment_sdr_db.unwrap(),
+        );
+        assert!(
+            v > 60.0 && a > 60.0,
+            "exact split: vocal {v}, accompaniment {a}"
+        );
+
+        let half = KnownVocalSeparator { vocal, scale: 0.5 };
+        let report = evaluate_corpus(&path, &half).unwrap();
+        let (v, a) = (
+            report.tracks[0].vocal_sdr_db.unwrap(),
+            report.tracks[0].accompaniment_sdr_db.unwrap(),
+        );
+        assert!((v - 6.02).abs() < 0.05, "half vocal: vocal SDR {v}");
+        assert!(a.abs() < 0.05, "half vocal: accompaniment SDR {a}");
     }
 
     #[test]

@@ -181,27 +181,66 @@ fn corpus_evaluator_decodes_runs_analyzer_computes_metrics_and_flags_small_corpu
     assert!(report.gates.metrics_gate_passed);
 }
 
+fn separator_manifest_json(licence: &str) -> String {
+    serde_json::json!({
+        "schema_version": 1,
+        "id": "htdemucs-4s",
+        "family": "HtDemucsHybrid",
+        "file": "htdemucs.onnx",
+        "sha256": "0".repeat(64),
+        "licence": licence,
+        "licence_url": "https://example.invalid/licence",
+        "provenance": "test",
+        "sample_rate_hz": 44_100,
+        "segment_frames": 343_980,
+        "overlap": 0.25,
+        "vocals_source_index": 3,
+        "input_names": ["mix", "spec"],
+        "output_names": ["time", "spec_out"]
+    })
+    .to_string()
+}
+
 #[test]
 fn unknown_separator_manifest_fails_fast() {
-    // Neither path exists: the error must name the separator model, which proves
-    // the backend is set up before the corpus is opened or any track processed.
+    // The corpus path never exists, so an error that is not about the corpus
+    // proves the separator is validated before any track is processed. A
+    // manifest problem is exit code 1 in every build; only a valid manifest
+    // reaches the feature gate (exit 2 without `separator-onnx`).
     let dir = TempDir::new().unwrap();
     let corpus = dir.path().join("no-such-corpus.json");
-    let model = dir.path().join("no-such-model.json");
-    let error = evaluate_with_optional_separator(&corpus, Some(&model)).unwrap_err();
+
+    let missing = dir.path().join("no-such-model.json");
+    let error = evaluate_with_optional_separator(&corpus, Some(&missing)).unwrap_err();
+    assert_eq!(error.exit_code, 1, "{}", error.message);
     assert!(
         !error.message.contains("corpus manifest"),
-        "separator must fail before the corpus is read: {}",
+        "{}",
+        error.message
+    );
+
+    let invalid = dir.path().join("invalid-model.json");
+    fs::write(&invalid, separator_manifest_json("")).unwrap();
+    let error = evaluate_with_optional_separator(&corpus, Some(&invalid)).unwrap_err();
+    assert_eq!(error.exit_code, 1, "{}", error.message);
+    assert!(
+        !error.message.contains("corpus manifest"),
+        "{}",
+        error.message
+    );
+
+    let valid = dir.path().join("valid-model.json");
+    fs::write(&valid, separator_manifest_json("MIT")).unwrap();
+    let error = evaluate_with_optional_separator(&corpus, Some(&valid)).unwrap_err();
+    assert!(
+        !error.message.contains("corpus manifest"),
+        "{}",
         error.message
     );
     if cfg!(feature = "separator-onnx") {
-        assert_eq!(error.exit_code, 1);
+        // Weights are absent, so the model cannot load.
+        assert_eq!(error.exit_code, 1, "{}", error.message);
     } else {
-        assert_eq!(error.exit_code, 2);
-        assert!(
-            error
-                .message
-                .contains("blocked: built without the separator-onnx feature")
-        );
+        assert_eq!(error.exit_code, 2, "{}", error.message);
     }
 }

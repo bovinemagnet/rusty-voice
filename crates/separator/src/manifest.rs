@@ -150,6 +150,7 @@ impl ModelManifest {
 
 /// Hex-encoded SHA-256 of the file at `path`, streamed so large weights and
 /// corpus assets are never held in memory. Shared with the corpus loader.
+#[cfg_attr(not(any(feature = "onnx", feature = "files")), allow(dead_code))]
 pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut reader = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -168,26 +169,45 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
+/// Outcome of [`check_file_sha256`]; each caller maps it into its own error type.
+#[cfg_attr(not(any(feature = "onnx", feature = "files")), allow(dead_code))]
+pub(crate) enum FileCheck {
+    Matches,
+    Missing(std::io::Error),
+    Unreadable(std::io::Error),
+    Mismatch { actual: String },
+}
+
+/// Hashes the file at `path` and compares it, ignoring case, with `expected`.
+/// Shared by weights verification and the corpus loader.
+#[cfg_attr(not(any(feature = "onnx", feature = "files")), allow(dead_code))]
+pub(crate) fn check_file_sha256(path: &Path, expected: &str) -> FileCheck {
+    match sha256_file(path) {
+        Ok(actual) if actual.eq_ignore_ascii_case(expected) => FileCheck::Matches,
+        Ok(actual) => FileCheck::Mismatch { actual },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => FileCheck::Missing(e),
+        Err(e) => FileCheck::Unreadable(e),
+    }
+}
+
 /// Checks that the weights file exists and matches the manifest's SHA-256.
 /// Runs before any runtime library or session is touched.
 #[cfg_attr(not(feature = "onnx"), allow(dead_code))]
 pub(crate) fn verify_weights(manifest: &ModelManifest) -> Result<(), SeparationError> {
     let file = &manifest.file;
-    let actual = sha256_file(file).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            unavailable(format!("model file {}: {e}", file.display()))
-        } else {
-            unavailable(format!("cannot read model file {}: {e}", file.display()))
-        }
-    })?;
-    if !actual.eq_ignore_ascii_case(&manifest.sha256) {
-        return Err(unavailable(format!(
+    match check_file_sha256(file, &manifest.sha256) {
+        FileCheck::Matches => Ok(()),
+        FileCheck::Missing(e) => Err(unavailable(format!("model file {}: {e}", file.display()))),
+        FileCheck::Unreadable(e) => Err(unavailable(format!(
+            "cannot read model file {}: {e}",
+            file.display()
+        ))),
+        FileCheck::Mismatch { actual } => Err(unavailable(format!(
             "model file {} has sha256 {actual}, manifest expects {}",
             file.display(),
             manifest.sha256
-        )));
+        ))),
     }
-    Ok(())
 }
 
 /// Algorithm version of a model backend:
