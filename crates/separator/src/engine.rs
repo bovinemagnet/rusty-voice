@@ -391,6 +391,32 @@ mod tests {
         }
     }
 
+    /// Fake model whose vocal estimate for every segment is a constant equal
+    /// to the zero-based index of the call, ignoring its input.
+    #[derive(Default)]
+    struct IndexRunner {
+        calls: AtomicUsize,
+    }
+
+    impl ModelRunner for IndexRunner {
+        fn model_sample_rate_hz(&self) -> u32 {
+            44_100
+        }
+
+        fn segment_frames(&self) -> usize {
+            1_000
+        }
+
+        fn run_segment(
+            &self,
+            left: &[f32],
+            _right: &[f32],
+        ) -> Result<(Vec<f32>, Vec<f32>), SeparationError> {
+            let index = self.calls.fetch_add(1, Ordering::SeqCst) as f32;
+            Ok((vec![index; left.len()], vec![index; left.len()]))
+        }
+    }
+
     fn identity_engine(
         sample_rate_hz: u32,
         segment_frames: usize,
@@ -508,6 +534,40 @@ mod tests {
             );
         }
         assert!(middle[overlap_frames..stride].iter().all(|&w| w == 1.0));
+    }
+
+    #[test]
+    fn segment_crossfade_wiring_blends_adjacent_segments() {
+        // Silent input normalises with mean 0 and std 1, so the runner's
+        // constants reach the output unscaled. 1_000-frame segments with 0.25
+        // overlap start at 0, 750 and 1_500 and cover 2_500 frames exactly.
+        let engine = SegmentEngine::new(IndexRunner::default(), 0.25, "index-test".to_string());
+        let overlap_frames = 250;
+        let input = vec![0.0_f32; 2_500 * 2];
+
+        let stems = separate(&engine, &input, 44_100).expect("separation succeeds");
+        let vocal = &stems.vocal_mono;
+
+        assert_eq!(vocal.len(), 2_500);
+        assert_eq!(vocal[0], 0.0, "track start is segment 0 alone");
+        assert_eq!(vocal[2_499], 2.0, "track end is segment 2 alone");
+        for (frame, expected) in [(749, 0.0), (1_000, 1.0), (1_499, 1.0), (1_750, 2.0)] {
+            assert_eq!(vocal[frame], expected, "frame {frame} outside any overlap");
+        }
+        // Each overlap fades the earlier segment out and the later one in:
+        // segment i contributes 1 - r and segment i + 1 contributes r, where
+        // r = (k + 0.5) / overlap at offset k.
+        for (overlap_start, earlier) in [(750, 0.0_f32), (1_500, 1.0)] {
+            for k in 0..overlap_frames {
+                let r = (k as f32 + 0.5) / overlap_frames as f32;
+                let expected = earlier + r;
+                let actual = vocal[overlap_start + k];
+                assert!(
+                    (actual - expected).abs() <= 1e-5,
+                    "overlap at {overlap_start}, offset {k}: {actual} vs {expected}"
+                );
+            }
+        }
     }
 
     #[test]
