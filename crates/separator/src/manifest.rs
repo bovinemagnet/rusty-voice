@@ -31,7 +31,7 @@ pub enum ModelFamily {
 /// JSON manifest of a local separation model.
 ///
 /// Relative `file` and `ort_dylib` paths are resolved against the manifest's
-/// directory by [`load_manifest`].
+/// directory, made absolute, by [`load_manifest`].
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelManifest {
@@ -65,6 +65,7 @@ pub struct ModelManifest {
     /// `[time branch, frequency branch]`.
     pub output_names: Vec<String>,
     /// ONNX Runtime shared library; when absent, `ORT_DYLIB_PATH` is used.
+    /// Either must resolve to an absolute path; the library is never searched for.
     #[serde(default)]
     pub ort_dylib: Option<PathBuf>,
 }
@@ -77,7 +78,11 @@ fn unavailable(msg: impl Into<String>) -> SeparationError {
 pub fn load_manifest(path: &Path) -> Result<ModelManifest, SeparationError> {
     let json = std::fs::read_to_string(path)
         .map_err(|e| unavailable(format!("cannot read manifest {}: {e}", path.display())))?;
-    let base_dir = path.parent().unwrap_or(Path::new(""));
+    // Resolve against an absolute directory so a relative `ort_dylib` never
+    // reaches the dynamic loader as a bare name it would search for.
+    let absolute = std::path::absolute(path)
+        .map_err(|e| unavailable(format!("cannot resolve manifest {}: {e}", path.display())))?;
+    let base_dir = absolute.parent().unwrap_or(Path::new("/"));
     parse_manifest(&json, base_dir)
 }
 
@@ -241,6 +246,32 @@ pub(crate) mod tests {
         assert_eq!(
             manifest.ort_dylib.as_deref(),
             Some(Path::new("/models/lib/libonnxruntime.dylib"))
+        );
+    }
+
+    #[test]
+    fn relative_manifest_path_resolves_to_absolute_paths() {
+        // A temporary directory under the working directory, named relatively.
+        let dir = tempfile::Builder::new()
+            .prefix(".manifest-test")
+            .tempdir_in(".")
+            .unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let relative_dir = dir.path().strip_prefix(&cwd).unwrap();
+        let manifest_path = relative_dir.join("htdemucs.json");
+        assert!(manifest_path.is_relative(), "{}", manifest_path.display());
+        let mut json = valid_manifest_json();
+        json["ort_dylib"] = "libonnxruntime.dylib".into();
+        std::fs::write(&manifest_path, json.to_string()).unwrap();
+
+        let manifest = load_manifest(&manifest_path).expect("valid manifest");
+
+        let base = cwd.join(relative_dir);
+        assert!(manifest.file.is_absolute(), "{}", manifest.file.display());
+        assert_eq!(manifest.file, base.join("htdemucs.onnx"));
+        assert_eq!(
+            manifest.ort_dylib.as_deref(),
+            Some(base.join("libonnxruntime.dylib").as_path())
         );
     }
 

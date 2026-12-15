@@ -1,8 +1,8 @@
 //! Opt-in ONNX Runtime backend (`onnx` feature) with the HTDemucs adapter.
 //!
 //! [`load_onnx_separator`] checks the weights against the manifest's SHA-256,
-//! loads ONNX Runtime from the manifest's `ort_dylib` or `ORT_DYLIB_PATH`
-//! (never downloaded, never searched for), opens the session, and compares
+//! loads ONNX Runtime from the manifest's `ort_dylib` or an absolute
+//! `ORT_DYLIB_PATH` (never downloaded, never searched for), opens the session, and compares
 //! the graph's inputs and outputs with the manifest before any audio runs.
 //!
 //! [`OnnxRunner`] is a [`ModelRunner`]: the [`SegmentEngine`] owns
@@ -244,19 +244,28 @@ fn environment(dylib: &Path) -> Result<Environment, SeparationError> {
 }
 
 /// The runtime library: the manifest's `ort_dylib`, else `ORT_DYLIB_PATH`.
+/// The path must be absolute: a relative one, above all a bare file name,
+/// would let the dynamic loader search the system for a library.
 fn resolve_ort_dylib(
     manifest: &ModelManifest,
     env_path: Option<OsString>,
 ) -> Result<PathBuf, SeparationError> {
-    if let Some(path) = &manifest.ort_dylib {
-        return Ok(path.clone());
+    let path = match (&manifest.ort_dylib, env_path) {
+        (Some(path), _) => path.clone(),
+        (None, Some(path)) if !path.is_empty() => PathBuf::from(path),
+        _ => {
+            return Err(unavailable(
+                "no ONNX Runtime library: set ort_dylib in the manifest or ORT_DYLIB_PATH",
+            ));
+        }
+    };
+    if !path.is_absolute() {
+        return Err(unavailable(format!(
+            "ONNX Runtime library path {} must be absolute",
+            path.display()
+        )));
     }
-    match env_path {
-        Some(path) if !path.is_empty() => Ok(PathBuf::from(path)),
-        _ => Err(unavailable(
-            "no ONNX Runtime library: set ort_dylib in the manifest or ORT_DYLIB_PATH",
-        )),
-    }
+    Ok(path)
 }
 
 /// `major.minor` of the loaded runtime from its build information
@@ -513,16 +522,40 @@ mod tests {
             resolve_ort_dylib(&manifest, Some(OsString::new())),
             "ORT_DYLIB_PATH",
         );
+        // Platform-absolute paths (a leading `/` is not absolute on Windows).
+        let env_lib = std::env::temp_dir()
+            .join("env")
+            .join("libonnxruntime.dylib");
+        let manifest_lib = std::env::temp_dir()
+            .join("manifest")
+            .join("libonnxruntime.dylib");
         assert_eq!(
-            resolve_ort_dylib(&manifest, Some("/env/libonnxruntime.dylib".into())).unwrap(),
-            PathBuf::from("/env/libonnxruntime.dylib")
+            resolve_ort_dylib(&manifest, Some(env_lib.clone().into())).unwrap(),
+            env_lib
         );
-        manifest.ort_dylib = Some(PathBuf::from("/manifest/libonnxruntime.dylib"));
+        manifest.ort_dylib = Some(manifest_lib.clone());
         assert_eq!(
-            resolve_ort_dylib(&manifest, Some("/env/libonnxruntime.dylib".into())).unwrap(),
-            PathBuf::from("/manifest/libonnxruntime.dylib"),
+            resolve_ort_dylib(&manifest, Some(env_lib.into())).unwrap(),
+            manifest_lib,
             "the manifest wins over the environment"
         );
+    }
+
+    #[test]
+    fn relative_runtime_library_is_never_searched_for() {
+        let mut manifest = manifest_for(std::path::Path::new("/models/m.onnx"), &"0".repeat(64));
+
+        // A bare leaf name would make the dynamic loader search the system paths.
+        assert_unavailable_mentions(
+            resolve_ort_dylib(&manifest, Some("libonnxruntime.dylib".into())),
+            "absolute",
+        );
+        assert_unavailable_mentions(
+            resolve_ort_dylib(&manifest, Some("lib/libonnxruntime.dylib".into())),
+            "absolute",
+        );
+        manifest.ort_dylib = Some(PathBuf::from("libonnxruntime.dylib"));
+        assert_unavailable_mentions(resolve_ort_dylib(&manifest, None), "absolute");
     }
 
     #[test]
