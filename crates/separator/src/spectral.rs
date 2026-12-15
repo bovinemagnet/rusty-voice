@@ -1,5 +1,5 @@
 //! Pluggable vocal separation abstraction and deterministic pure-Rust spectral
-//! center-channel separator (PRD Sections 5, 8, 10).
+//! centre-channel separator (PRD Sections 5, 8, 10).
 //!
 //! Keeping separation behind the `VocalSeparator` trait allows swapping in a
 //! validated local ONNX model (e.g., Demucs) without changing analysis, caching,
@@ -15,6 +15,8 @@ use rustfft::{FftPlanner, num_complex::Complex};
 pub enum SeparationError {
     Cancelled,
     Backend(String),
+    /// The supplied audio cannot be separated (for example, odd-length interleaved stereo).
+    InvalidInput(String),
 }
 
 impl std::fmt::Display for SeparationError {
@@ -22,6 +24,7 @@ impl std::fmt::Display for SeparationError {
         match self {
             Self::Cancelled => write!(f, "vocal separation cancelled"),
             Self::Backend(msg) => write!(f, "vocal separation failed: {msg}"),
+            Self::InvalidInput(msg) => write!(f, "vocal separation input invalid: {msg}"),
         }
     }
 }
@@ -48,20 +51,15 @@ pub struct SeparatedStems {
 pub trait VocalSeparator: Send + Sync {
     fn algorithm_version(&self) -> &str;
 
-    fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems;
-
-    /// Separates stereo audio while checking `cancel_flag` at chunk boundaries.
-    fn separate_stereo_cancellable(
+    /// Separates interleaved stereo audio, checking `cancel_flag` at chunk boundaries and
+    /// reporting progress in `0.0..=1.0` (non-decreasing, ending at `1.0` on success).
+    fn separate_stereo(
         &self,
         stereo_interleaved: &[f32],
         sample_rate_hz: u32,
         cancel_flag: &AtomicBool,
-    ) -> Result<SeparatedStems, SeparationError> {
-        if cancel_flag.load(Ordering::Acquire) {
-            return Err(SeparationError::Cancelled);
-        }
-        Ok(self.separate_stereo(stereo_interleaved, sample_rate_hz))
-    }
+        on_progress: &mut dyn FnMut(f32),
+    ) -> Result<SeparatedStems, SeparationError>;
 }
 
 /// Pure-Rust STFT center-channel + vocal-band harmonic mask separator.
@@ -81,20 +79,22 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
         Self::ALGORITHM_VERSION
     }
 
-    fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems {
-        let never = AtomicBool::new(false);
-        self.separate_stereo_cancellable(stereo_interleaved, sample_rate_hz, &never)
-            .expect("uncancellable separation cannot return Cancelled")
-    }
-
-    fn separate_stereo_cancellable(
+    fn separate_stereo(
         &self,
         stereo_interleaved: &[f32],
         sample_rate_hz: u32,
         cancel_flag: &AtomicBool,
+        on_progress: &mut dyn FnMut(f32),
     ) -> Result<SeparatedStems, SeparationError> {
+        if !stereo_interleaved.len().is_multiple_of(2) {
+            return Err(SeparationError::InvalidInput(format!(
+                "interleaved stereo must have an even sample count, got {}",
+                stereo_interleaved.len()
+            )));
+        }
         let frames = stereo_interleaved.len() / 2;
         if frames == 0 || sample_rate_hz == 0 {
+            on_progress(1.0);
             return Ok(SeparatedStems {
                 sample_rate_hz,
                 vocal_mono: Vec::new(),
@@ -135,11 +135,15 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
         let freq_per_bin = f64::from(sample_rate_hz) / fft_size as f64;
         let half = fft_size / 2;
 
+        let total_hops = (padded_len - fft_size) / hop_size + 1;
         let mut pos = 0usize;
         let mut hop_counter = 0usize;
         while pos + fft_size <= padded_len {
-            if hop_counter.is_multiple_of(16) && cancel_flag.load(Ordering::Acquire) {
-                return Err(SeparationError::Cancelled);
+            if hop_counter.is_multiple_of(16) {
+                if cancel_flag.load(Ordering::Acquire) {
+                    return Err(SeparationError::Cancelled);
+                }
+                on_progress(hop_counter as f32 / total_hops as f32);
             }
             hop_counter += 1;
             for k in 0..fft_size {
@@ -223,6 +227,7 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
             accompaniment_stereo[i * 2 + 1] = stereo_interleaved[i * 2 + 1] - v;
         }
 
+        on_progress(1.0);
         Ok(SeparatedStems {
             sample_rate_hz,
             vocal_mono,
@@ -237,6 +242,12 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn separate(sep: &SpectralCenterVocalSeparator, stereo: &[f32], sr: u32) -> SeparatedStems {
+        let never = AtomicBool::new(false);
+        sep.separate_stereo(stereo, sr, &never, &mut |_| {})
+            .expect("separation succeeds")
+    }
 
     #[test]
     fn preserves_centered_vocal_and_attenuates_panned_instrument() {
@@ -255,7 +266,7 @@ mod tests {
         }
 
         let sep = SpectralCenterVocalSeparator;
-        let stems = sep.separate_stereo(&stereo, sr);
+        let stems = separate(&sep, &stereo, sr);
         assert_eq!(stems.vocal_mono.len(), frames);
         assert_eq!(stems.accompaniment_stereo.len(), frames * 2);
 
@@ -289,7 +300,7 @@ mod tests {
         for sr in [44_100_u32, 48_000_u32] {
             let frames = (sr * 3) as usize;
             let stereo = lcg_stereo_noise(frames);
-            let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+            let stems = separate(&SpectralCenterVocalSeparator, &stereo, sr);
             assert_eq!(stems.vocal_mono.len(), frames, "vocal length at {sr} Hz");
             assert_eq!(
                 stems.accompaniment_stereo.len(),
@@ -305,7 +316,7 @@ mod tests {
         let sr = 44_100_u32;
         let frames = (sr * 3) as usize;
         let stereo = lcg_stereo_noise(frames);
-        let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+        let stems = separate(&SpectralCenterVocalSeparator, &stereo, sr);
         for i in 0..frames {
             let v = stems.vocal_mono[i];
             assert!((stems.accompaniment_stereo[i * 2] - (stereo[i * 2] - v)).abs() < 1e-5);
@@ -315,7 +326,7 @@ mod tests {
 
     #[test]
     fn empty_input_returns_empty_stems() {
-        let stems = SpectralCenterVocalSeparator.separate_stereo(&[], 48_000);
+        let stems = separate(&SpectralCenterVocalSeparator, &[], 48_000);
         assert!(stems.vocal_mono.is_empty());
         assert!(stems.accompaniment_stereo.is_empty());
         assert_eq!(stems.algorithm_version, "spectral-center-v1");
@@ -326,7 +337,8 @@ mod tests {
         let sr = 48_000_u32;
         let stereo = lcg_stereo_noise(sr as usize);
         let cancel = AtomicBool::new(true);
-        let result = SpectralCenterVocalSeparator.separate_stereo_cancellable(&stereo, sr, &cancel);
+        let result =
+            SpectralCenterVocalSeparator.separate_stereo(&stereo, sr, &cancel, &mut |_| {});
         assert!(matches!(result, Err(SeparationError::Cancelled)));
     }
 
@@ -346,7 +358,7 @@ mod tests {
             stereo[i * 2 + 1] = x;
             mono[i] = x;
         }
-        let stems = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr);
+        let stems = separate(&SpectralCenterVocalSeparator, &stereo, sr);
         let skip = 2048..frames - 2048;
         let vocal_rms = rms(&stems.vocal_mono[skip.clone()]);
         let mono_rms = rms(&mono[skip]);
@@ -354,5 +366,32 @@ mod tests {
             vocal_rms >= 0.5 * mono_rms,
             "vocal rms {vocal_rms} should be at least half of in-band mono rms {mono_rms}"
         );
+    }
+
+    #[test]
+    fn odd_length_interleaved_is_invalid_input() {
+        let never = AtomicBool::new(false);
+        let result = SpectralCenterVocalSeparator.separate_stereo(
+            &[0.0, 0.1, 0.2],
+            48_000,
+            &never,
+            &mut |_| {},
+        );
+        assert!(matches!(result, Err(SeparationError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn progress_is_monotonic_and_ends_at_one() {
+        let sr = 48_000_u32;
+        let stereo = lcg_stereo_noise(sr as usize * 2);
+        let never = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        SpectralCenterVocalSeparator
+            .separate_stereo(&stereo, sr, &never, &mut |p| seen.push(p))
+            .expect("separation succeeds");
+        assert!(seen.len() > 1, "expected several progress reports");
+        assert!(seen.iter().all(|p| (0.0..=1.0).contains(p)));
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "non-decreasing");
+        assert_eq!(*seen.last().unwrap(), 1.0);
     }
 }

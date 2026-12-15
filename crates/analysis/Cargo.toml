@@ -8,5 +8,6 @@ license.workspace = true
 rustfft = { workspace = true }
 rusty-voice-pitch = { workspace = true }
 rusty-voice-scoring = { workspace = true }
+rusty-voice-separator = { workspace = true }
 serde = { workspace = true }
 uuid = { workspace = true }

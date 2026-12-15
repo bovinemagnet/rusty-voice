@@ -7,7 +7,7 @@ Rusty Voice is a local-first desktop singing practice application in development
 - `README..md`: minimal project introduction; note the double dot in the filename.
 - `docs/prd/RustyVoice-PRD.md`: product requirements, proposed architecture, acceptance checks, and delivery milestones.
 - `README.md`: workspace overview and launch instructions.
-- `crates/`: the `desktop`, `library`, `audio`, `analysis`, `pitch`, `transport`, `scoring`, and `fixtures` workspace members.
+- `crates/`: the `desktop`, `library`, `audio`, `analysis`, `separator`, `pitch`, `transport`, `scoring`, and `fixtures` workspace members.
 - `docs/plans/README.md`: implementation gap review, sequenced TDD plans, and GPUI assessment.
 
 Preserve these responsibility boundaries when introducing code; keep scoring independent of UI and audio devices. The desktop currently uses egui/eframe. Existing implementations and synthetic tests do not establish that PRD release gates have been met.

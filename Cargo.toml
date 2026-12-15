@@ -4,6 +4,7 @@ members = [
     "crates/scoring",
     "crates/pitch",
     "crates/transport",
+    "crates/separator",
     "crates/analysis",
     "crates/library",
     "crates/audio",
@@ -40,6 +41,7 @@ walkdir = "2.5"
 rusty-voice-scoring = { path = "crates/scoring" }
 rusty-voice-pitch = { path = "crates/pitch" }
 rusty-voice-transport = { path = "crates/transport" }
+rusty-voice-separator = { path = "crates/separator" }
 rusty-voice-analysis = { path = "crates/analysis" }
 rusty-voice-library = { path = "crates/library" }
 rusty-voice-audio = { path = "crates/audio" }

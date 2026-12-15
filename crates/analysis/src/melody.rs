@@ -13,9 +13,7 @@ use rusty_voice_scoring::{
 use serde::{Deserialize, Serialize};
 
 use crate::segmentation::{SegmentationConfig, segment_contour_to_notes};
-use crate::separator::{
-    SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator,
-};
+use crate::{SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator};
 
 /// Error returned by cancellable song analysis (Plan 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,7 +169,9 @@ impl SongAnalyzer {
             AnalysisInputMode::FullMix => {
                 let stems = self
                     .separator
-                    .separate_stereo_cancellable(stereo_interleaved, sample_rate_hz, cancel_flag)
+                    .separate_stereo(stereo_interleaved, sample_rate_hz, cancel_flag, &mut |p| {
+                        on_progress(0.05 + 0.30 * p);
+                    })
                     .map_err(|e| match e {
                         SeparationError::Cancelled => AnalysisError::Cancelled,
                         other => AnalysisError::Separation(other),
@@ -882,5 +882,58 @@ mod tests {
             .analyze_stereo_cancellable(&stereo, sr, AnalysisInputMode::FullMix, &cancel, |_| {})
             .unwrap_err();
         assert_eq!(err, AnalysisError::Cancelled);
+    }
+
+    struct MixAsVocalSeparator;
+
+    impl VocalSeparator for MixAsVocalSeparator {
+        fn algorithm_version(&self) -> &str {
+            "stub-mix-as-vocal"
+        }
+
+        fn separate_stereo(
+            &self,
+            stereo_interleaved: &[f32],
+            sample_rate_hz: u32,
+            _cancel_flag: &AtomicBool,
+            on_progress: &mut dyn FnMut(f32),
+        ) -> Result<SeparatedStems, SeparationError> {
+            on_progress(1.0);
+            Ok(SeparatedStems {
+                sample_rate_hz,
+                vocal_mono: stereo_interleaved
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[l, r]| 0.5 * (l + r))
+                    .collect(),
+                accompaniment_stereo: vec![0.0; stereo_interleaved.len()],
+                center_dominance_hop_frames: Vec::new(),
+                hop_size: 512,
+                algorithm_version: "stub-mix-as-vocal".to_string(),
+            })
+        }
+    }
+
+    #[test]
+    fn full_mix_with_empty_center_dominance_still_tracks() {
+        let sr = 48_000_u32;
+        let frames = sr as usize * 2;
+        let mut stereo = vec![0.0_f32; frames * 2];
+        for i in 0..frames {
+            let t = i as f64 / f64::from(sr);
+            let v = synth_voice_sample(220.0, t) * 0.45;
+            stereo[i * 2] = v;
+            stereo[i * 2 + 1] = v;
+        }
+        let analyzer =
+            SongAnalyzer::new(Box::new(MixAsVocalSeparator), SegmentationConfig::default());
+        let (result, stems) =
+            analyzer.analyze_stereo(&stereo, sr, AnalysisInputMode::FullMix, |_| {});
+        assert!(stems.is_some());
+        assert!(
+            result.contour.iter().any(|f| f.freq_hz.is_some()),
+            "sung 220 Hz tone must still produce voiced frames"
+        );
     }
 }

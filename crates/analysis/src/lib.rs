@@ -7,7 +7,6 @@ pub mod melody;
 pub mod queue;
 pub mod revision;
 pub mod segmentation;
-pub mod separator;
 
 pub use eval::{
     AnnotatedFrame, CorpusCategory, CorpusManifest, CorpusSplit, CorpusTrackEntry,
@@ -18,7 +17,7 @@ pub use melody::{
 };
 pub use queue::{AnalysisJob, AnalysisJobState, AnalysisQueue};
 pub use revision::{MelodyEditor, MelodyRevision, ReanalysisReview};
-pub use segmentation::{SegmentationConfig, segment_contour_to_notes};
-pub use separator::{
+pub use rusty_voice_separator::{
     SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator,
 };
+pub use segmentation::{SegmentationConfig, segment_contour_to_notes};

@@ -3089,6 +3089,7 @@ dependencies = [
  "rustfft",
  "rusty-voice-pitch",
  "rusty-voice-scoring",
+ "rusty-voice-separator",
  "serde",
  "uuid",
 ]
@@ -3176,6 +3177,13 @@ name = "rusty-voice-scoring"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "rusty-voice-separator"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]
