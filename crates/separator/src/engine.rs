@@ -182,12 +182,22 @@ impl<R: ModelRunner> VocalSeparator for SegmentEngine<R> {
             ));
         }
 
-        let (input_frames, _) = stereo_interleaved.as_chunks::<2>();
-        let (left, right): (Vec<f32>, Vec<f32>) = input_frames.iter().map(|&[l, r]| (l, r)).unzip();
         let model_frames =
             (frames as u64 * u64::from(model_rate_hz)).div_ceil(u64::from(sample_rate_hz)) as usize;
-        let mut left = resample_planar(&left, sample_rate_hz, model_rate_hz, model_frames);
-        let mut right = resample_planar(&right, sample_rate_hz, model_rate_hz, model_frames);
+        // One channel at a time, so at most one input-rate planar copy is alive;
+        // `resample_planar` frees it (or reuses it when the rates match).
+        let mut left = resample_planar(
+            deinterleave(stereo_interleaved, 0),
+            sample_rate_hz,
+            model_rate_hz,
+            model_frames,
+        );
+        let mut right = resample_planar(
+            deinterleave(stereo_interleaved, 1),
+            sample_rate_hz,
+            model_rate_hz,
+            model_frames,
+        );
 
         let mix_mono: Vec<f32> = left
             .iter()
@@ -205,14 +215,16 @@ impl<R: ModelRunner> VocalSeparator for SegmentEngine<R> {
 
         denormalise(&mut vocal_left, mean, std);
         denormalise(&mut vocal_right, mean, std);
-        let vocal_left = resample_planar(&vocal_left, model_rate_hz, sample_rate_hz, frames);
-        let vocal_right = resample_planar(&vocal_right, model_rate_hz, sample_rate_hz, frames);
+        // Resampling back consumes the model-rate vocals; the left channel
+        // becomes the mono vocal in place.
+        let mut vocal_mono = resample_planar(vocal_left, model_rate_hz, sample_rate_hz, frames);
+        let vocal_right = resample_planar(vocal_right, model_rate_hz, sample_rate_hz, frames);
+        for (l, &r) in vocal_mono.iter_mut().zip(&vocal_right) {
+            *l = 0.5 * (*l + r);
+        }
+        drop(vocal_right);
 
-        let vocal_mono: Vec<f32> = vocal_left
-            .iter()
-            .zip(&vocal_right)
-            .map(|(l, r)| 0.5 * (l + r))
-            .collect();
+        let (input_frames, _) = stereo_interleaved.as_chunks::<2>();
         let accompaniment_stereo = input_frames
             .iter()
             .zip(&vocal_mono)
@@ -244,6 +256,16 @@ pub(crate) fn normalise(mix_mono: &[f32]) -> (f32, f32) {
     let std = variance.sqrt();
     let std = if std < MIN_STD { 1.0 } else { std };
     (mean as f32, std as f32)
+}
+
+/// One channel of interleaved stereo as a planar vector.
+fn deinterleave(stereo_interleaved: &[f32], channel: usize) -> Vec<f32> {
+    stereo_interleaved
+        .iter()
+        .skip(channel)
+        .step_by(2)
+        .copied()
+        .collect()
 }
 
 fn apply_normalisation(samples: &mut [f32], mean: f32, std: f32) {

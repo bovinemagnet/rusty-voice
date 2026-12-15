@@ -13,16 +13,17 @@ const TARGET_CHUNK_FRAMES: usize = 1_024;
 /// Resamples one channel from `from_hz` to `to_hz`, compensating the resampler
 /// delay, and pads with silence or truncates to exactly `out_frames`.
 ///
-/// Equal rates skip resampling and copy the samples unchanged. Both rates must
-/// be non-zero.
+/// Takes the channel by value so the caller's copy is freed once it has been
+/// resampled. Equal rates skip resampling and reuse the samples unchanged,
+/// without copying. Both rates must be non-zero.
 pub(crate) fn resample_planar(
-    input: &[f32],
+    input: Vec<f32>,
     from_hz: u32,
     to_hz: u32,
     out_frames: usize,
 ) -> Vec<f32> {
     let mut output = if from_hz == to_hz || input.is_empty() {
-        input.to_vec()
+        input
     } else {
         let from = from_hz as usize;
         let to = to_hz as usize;
@@ -36,7 +37,7 @@ pub(crate) fn resample_planar(
             FixedSync::Input,
         )
         .expect("non-zero sample rates and chunk size are valid");
-        let adapter = InterleavedSlice::new(input, 1, input.len())
+        let adapter = InterleavedSlice::new(&input, 1, input.len())
             .expect("a mono slice holds exactly its own length");
         // `process_all` resets the resampler and drops the first `output_delay()` frames.
         resampler
@@ -84,12 +85,18 @@ mod tests {
     fn equal_rates_copy_and_fit_length() {
         let input = [0.1, -0.2, 0.3];
 
-        assert_eq!(resample_planar(&input, 44_100, 44_100, 3), input.to_vec());
         assert_eq!(
-            resample_planar(&input, 44_100, 44_100, 5),
+            resample_planar(input.to_vec(), 44_100, 44_100, 3),
+            input.to_vec()
+        );
+        assert_eq!(
+            resample_planar(input.to_vec(), 44_100, 44_100, 5),
             vec![0.1, -0.2, 0.3, 0.0, 0.0]
         );
-        assert_eq!(resample_planar(&input, 44_100, 44_100, 2), vec![0.1, -0.2]);
+        assert_eq!(
+            resample_planar(input.to_vec(), 44_100, 44_100, 2),
+            vec![0.1, -0.2]
+        );
     }
 
     #[test]
@@ -104,7 +111,7 @@ mod tests {
             input[from_frame] = 1.0;
             let out_frames = to_frame * 4;
 
-            let output = resample_planar(&input, from_hz, to_hz, out_frames);
+            let output = resample_planar(input, from_hz, to_hz, out_frames);
 
             assert_eq!(output.len(), out_frames);
             assert_eq!(peak_frame(&output), to_frame, "{from_hz} Hz -> {to_hz} Hz");
