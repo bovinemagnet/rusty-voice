@@ -255,6 +255,24 @@ fn corrupt_file_is_decode_error() {
 }
 
 #[test]
+fn wav_with_absurd_sample_rate_is_decode_error() {
+    // Mono 16-bit keeps the header's byte rate (2 * rate) within `u32`.
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("absurd_rate.wav");
+    write_wav_pcm(&path, 1_000_000_007, 1, 16, &[1_000_i16; 20]);
+
+    match decode_file(&path, &no_cancel()) {
+        Err(SeparationError::Decode(msg)) => {
+            assert!(
+                msg.contains("1000000007"),
+                "message {msg:?} should name the rate"
+            );
+        }
+        other => panic!("expected Decode naming the rate, got {other:?}"),
+    }
+}
+
+#[test]
 fn ogg_extension_is_rejected() {
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("t.ogg");

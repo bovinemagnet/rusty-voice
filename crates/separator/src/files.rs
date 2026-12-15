@@ -13,7 +13,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-use crate::{SeparatedStems, SeparationError, VocalSeparator};
+use crate::{SUPPORTED_SAMPLE_RATES_HZ, SeparatedStems, SeparationError, VocalSeparator};
 
 /// A fully decoded source file, upmixed to interleaved stereo.
 #[derive(Debug, Clone)]
@@ -48,7 +48,9 @@ fn decode_err(context: &str, e: impl std::fmt::Display) -> SeparationError {
 /// Decodes a WAV, FLAC or MP3 file to interleaved stereo `f32`.
 ///
 /// Mono is upmixed to identical left and right channels; more than two
-/// channels is rejected. MP3 encoder delay and padding are trimmed (gapless).
+/// channels is rejected, and so is a sample rate outside
+/// [`SUPPORTED_SAMPLE_RATES_HZ`] ([`SeparationError::Decode`]).
+/// MP3 encoder delay and padding are trimmed (gapless).
 /// `cancel_flag` is checked between packets.
 pub fn decode_file(
     path: &Path,
@@ -84,6 +86,13 @@ pub fn decode_file(
     let sample_rate_hz = params
         .sample_rate
         .ok_or_else(|| SeparationError::Decode("unknown sample rate".into()))?;
+    if !SUPPORTED_SAMPLE_RATES_HZ.contains(&sample_rate_hz) {
+        return Err(SeparationError::Decode(format!(
+            "sample rate {sample_rate_hz} Hz is outside the supported {}..={} Hz",
+            SUPPORTED_SAMPLE_RATES_HZ.start(),
+            SUPPORTED_SAMPLE_RATES_HZ.end()
+        )));
+    }
     let mut decoder = symphonia::default::get_codecs()
         .make(&params, &DecoderOptions::default())
         .map_err(|e| decode_err("unsupported codec", e))?;

@@ -10,13 +10,18 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::SeparationError;
+use crate::engine::MAX_OVERLAP;
+use crate::{SUPPORTED_SAMPLE_RATES_HZ, SeparationError};
 
 /// Manifest schema this crate understands.
 const SCHEMA_VERSION: u32 = 1;
 
 /// Longest accepted manifest id.
 const MAX_ID_LEN: usize = 48;
+
+/// Largest accepted `segment_frames`. Far above any real model, and small
+/// enough that the frame count never wraps when given to the runtime as `i64`.
+const MAX_SEGMENT_FRAMES: usize = 1 << 24;
 
 /// Model architecture, which fixes the pre- and post-processing around the graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -50,11 +55,13 @@ pub struct ModelManifest {
     pub licence_url: String,
     /// Where the weights came from and how they were exported.
     pub provenance: String,
-    /// Sample rate the model expects, in hertz.
+    /// Sample rate the model expects, in hertz; within
+    /// [`SUPPORTED_SAMPLE_RATES_HZ`](crate::SUPPORTED_SAMPLE_RATES_HZ).
     pub sample_rate_hz: u32,
-    /// Frames per model segment, at `sample_rate_hz`.
+    /// Frames per model segment, at `sample_rate_hz`; `1..=16_777_216` (`1 << 24`).
     pub segment_frames: usize,
-    /// Fraction of each segment shared with its neighbour, in `0.0..1.0`.
+    /// Fraction of each segment shared with its neighbour, in `0.0..=0.99`
+    /// (the segment engine's maximum).
     pub overlap: f32,
     /// Index of the vocals source in the model outputs.
     pub vocals_source_index: usize,
@@ -132,15 +139,23 @@ impl ModelManifest {
         if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(unavailable("manifest sha256 must be 64 hexadecimal digits"));
         }
-        if self.sample_rate_hz == 0 {
-            return Err(unavailable("manifest sample_rate_hz must be positive"));
-        }
-        if self.segment_frames == 0 {
-            return Err(unavailable("manifest segment_frames must be positive"));
-        }
-        if !(0.0..1.0).contains(&self.overlap) {
+        if !SUPPORTED_SAMPLE_RATES_HZ.contains(&self.sample_rate_hz) {
             return Err(unavailable(format!(
-                "manifest overlap {} must be in 0.0..1.0",
+                "manifest sample_rate_hz {} must be in {}..={}",
+                self.sample_rate_hz,
+                SUPPORTED_SAMPLE_RATES_HZ.start(),
+                SUPPORTED_SAMPLE_RATES_HZ.end()
+            )));
+        }
+        if !(1..=MAX_SEGMENT_FRAMES).contains(&self.segment_frames) {
+            return Err(unavailable(format!(
+                "manifest segment_frames {} must be in 1..={MAX_SEGMENT_FRAMES}",
+                self.segment_frames
+            )));
+        }
+        if !(0.0..=MAX_OVERLAP).contains(&self.overlap) {
+            return Err(unavailable(format!(
+                "manifest overlap {} must be in 0.0..={MAX_OVERLAP}",
                 self.overlap
             )));
         }
@@ -358,6 +373,47 @@ pub(crate) mod tests {
             json[field] = value;
             assert_unavailable_mentions(parse(&json), field);
         }
+    }
+
+    #[test]
+    fn manifest_rejects_sample_rate_outside_supported_range() {
+        for rate in [7_999, 384_001, 1_000_000_007] {
+            let mut json = valid_manifest_json();
+            json["sample_rate_hz"] = rate.into();
+            assert_unavailable_mentions(parse(&json), "sample_rate_hz");
+        }
+        for rate in [8_000, 384_000] {
+            let mut json = valid_manifest_json();
+            json["sample_rate_hz"] = rate.into();
+            assert!(parse(&json).is_ok(), "{rate} Hz should be accepted");
+        }
+    }
+
+    #[test]
+    fn manifest_rejects_overlap_above_engine_maximum() {
+        // The engine clamps overlap to 0.99; a larger value would put an
+        // overlap into the algorithm version that the engine never uses.
+        for overlap in [0.995, 0.999_9] {
+            let mut json = valid_manifest_json();
+            json["overlap"] = overlap.into();
+            assert_unavailable_mentions(parse(&json), "overlap");
+        }
+        let mut json = valid_manifest_json();
+        json["overlap"] = 0.99.into();
+        assert!(parse(&json).is_ok(), "overlap 0.99 should be accepted");
+    }
+
+    #[test]
+    fn manifest_rejects_segment_frames_above_maximum() {
+        // `usize::MAX` would wrap to -1, the graph's dynamic-dimension wildcard.
+        for frames in [(1_u64 << 24) + 1, u64::MAX] {
+            let mut json = valid_manifest_json();
+            json["segment_frames"] = frames.into();
+            assert_unavailable_mentions(parse(&json), "segment_frames");
+        }
+        let mut json = valid_manifest_json();
+        json["segment_frames"] = (1_u64 << 24).into();
+        assert!(parse(&json).is_ok(), "1 << 24 frames should be accepted");
     }
 
     #[test]

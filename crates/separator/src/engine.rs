@@ -11,6 +11,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::SUPPORTED_SAMPLE_RATES_HZ;
 use crate::resample::resample_planar;
 use crate::spectral::{SeparatedStems, SeparationError, VocalSeparator};
 
@@ -22,7 +23,7 @@ const HOP_SIZE: usize = 512;
 const MIN_STD: f64 = 1e-8;
 
 /// Largest accepted overlap fraction, keeping the segment stride positive.
-const MAX_OVERLAP: f32 = 0.99;
+pub(crate) const MAX_OVERLAP: f32 = 0.99;
 
 /// Fixed-length stereo source-separation model.
 pub trait ModelRunner: Send + Sync {
@@ -42,6 +43,9 @@ pub trait ModelRunner: Send + Sync {
 }
 
 /// [`VocalSeparator`] that runs a [`ModelRunner`] over overlapping segments.
+///
+/// Non-empty input must be at a rate in [`SUPPORTED_SAMPLE_RATES_HZ`];
+/// any other rate, zero included, is [`SeparationError::InvalidInput`].
 pub struct SegmentEngine<R: ModelRunner> {
     runner: R,
     overlap: f32,
@@ -160,9 +164,16 @@ impl<R: ModelRunner> VocalSeparator for SegmentEngine<R> {
             )));
         }
         let frames = stereo_interleaved.len() / 2;
-        if frames == 0 || sample_rate_hz == 0 {
+        if frames == 0 {
             on_progress(1.0);
             return Ok(self.empty_stems(sample_rate_hz));
+        }
+        if !SUPPORTED_SAMPLE_RATES_HZ.contains(&sample_rate_hz) {
+            return Err(SeparationError::InvalidInput(format!(
+                "sample rate {sample_rate_hz} Hz is outside the supported {}..={} Hz",
+                SUPPORTED_SAMPLE_RATES_HZ.start(),
+                SUPPORTED_SAMPLE_RATES_HZ.end()
+            )));
         }
         let model_rate_hz = self.runner.model_sample_rate_hz();
         if model_rate_hz == 0 {
@@ -598,6 +609,32 @@ mod tests {
         let result = separate(&engine, &input, 44_100);
 
         assert!(matches!(result, Err(SeparationError::Backend(_))));
+    }
+
+    #[test]
+    fn rate_outside_supported_range_is_invalid_input() {
+        let engine = identity_engine(44_100, 1_000);
+        let input = lcg_stereo_noise(100);
+
+        // Zero first: before the bound it returned empty stems at once, so a
+        // missing bound fails here before the costly rates are tried.
+        for rate in [0, 1, 7_999, 384_001, 1_000_000_007] {
+            let result = separate(&engine, &input, rate);
+            assert!(
+                matches!(result, Err(SeparationError::InvalidInput(ref msg)) if msg.contains(&rate.to_string())),
+                "{rate} Hz: {result:?}"
+            );
+        }
+        for rate in [
+            *crate::SUPPORTED_SAMPLE_RATES_HZ.start(),
+            *crate::SUPPORTED_SAMPLE_RATES_HZ.end(),
+        ] {
+            let stems = separate(&engine, &input, rate).expect("supported rate");
+            assert_eq!(stems.vocal_mono.len(), 100, "{rate} Hz");
+        }
+        // Empty input has nothing to resample, so any rate yields empty stems.
+        let stems = separate(&engine, &[], 0).expect("empty input");
+        assert!(stems.vocal_mono.is_empty() && stems.accompaniment_stereo.is_empty());
     }
 
     #[test]
