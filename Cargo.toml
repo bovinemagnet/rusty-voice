@@ -9,6 +9,7 @@ members = [
     "crates/audio",
     "crates/fixtures",
     "crates/desktop",
+    "crates/ui-test",
 ]
 
 [workspace.package]

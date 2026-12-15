@@ -8,16 +8,19 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisQualityState, AnalysisResult,
-    MelodyRevision,
+    MelodyRevision, ReanalysisReview,
 };
 use rusty_voice_scoring::{
     Difficulty, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
 };
-use rusty_voice_transport::DeviceRouteSignature;
+use rusty_voice_transport::{DeviceRouteSignature, PracticeMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
+
+/// Current SQLite schema version tracked via `PRAGMA user_version`.
+pub const CURRENT_SCHEMA_VERSION: i32 = 2;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -110,6 +113,32 @@ pub struct PracticePreset {
     pub updated_at_utc: String,
 }
 
+/// Immutable practice & calibration snapshot recorded with each saved attempt (HIS-01, Plan 2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptSettingsSnapshot {
+    pub practice_mode: PracticeMode,
+    pub guide_vocal_level: f32,
+    pub count_in_enabled: bool,
+    pub scoring_tolerance_cents: f64,
+    pub calibration_signature: Option<DeviceRouteSignature>,
+    pub measured_offset_ms: f64,
+    pub manual_offset_ms: f64,
+}
+
+impl Default for AttemptSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            practice_mode: PracticeMode::SingAlong,
+            guide_vocal_level: 1.0,
+            count_in_enabled: true,
+            scoring_tolerance_cents: Difficulty::Standard.tolerance_cents(),
+            calibration_signature: None,
+            measured_offset_ms: 0.0,
+            manual_offset_ms: 0.0,
+        }
+    }
+}
+
 /// Saved local practice attempt summary without retaining raw mic audio (HIS-01).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptRecord {
@@ -124,7 +153,97 @@ pub struct AttemptRecord {
     pub calibrated: bool,
     pub completion_status: String,
     pub summary: PhraseScoreSummary,
+    #[serde(default)]
+    pub settings_snapshot: AttemptSettingsSnapshot,
     pub created_at_utc: String,
+}
+
+impl AttemptRecord {
+    /// Returns `true` if two attempts were recorded under like-for-like conditions
+    /// (same profile, track, melody revision, phrase window, key shift, difficulty,
+    /// and scoring tolerance) per HIS-01 and Plan 2.
+    #[must_use]
+    pub fn is_comparable_to(&self, other: &Self) -> bool {
+        self.profile_id == other.profile_id
+            && self.track_id == other.track_id
+            && self.melody_revision_id == other.melody_revision_id
+            && self.semitone_shift == other.semitone_shift
+            && self.difficulty == other.difficulty
+            && (self.settings_snapshot.scoring_tolerance_cents
+                - other.settings_snapshot.scoring_tolerance_cents)
+                .abs()
+                < 1e-6
+            && phrase_windows_match(
+                self.phrase_start_sec.zip(self.phrase_end_sec),
+                other.phrase_start_sec.zip(other.phrase_end_sec),
+            )
+    }
+
+    /// Returns `true` if this attempt is comparable with the active practice context.
+    #[must_use]
+    pub fn matches_context(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+        melody_revision_id: &str,
+        semitone_shift: i8,
+        difficulty: Difficulty,
+        phrase_window_sec: Option<(f64, f64)>,
+    ) -> bool {
+        self.profile_id == profile_id
+            && self.track_id == track_id
+            && self.melody_revision_id == melody_revision_id
+            && self.semitone_shift == semitone_shift
+            && self.difficulty == difficulty
+            && (self.settings_snapshot.scoring_tolerance_cents - difficulty.tolerance_cents()).abs()
+                < 1e-6
+            && phrase_windows_match(
+                self.phrase_start_sec.zip(self.phrase_end_sec),
+                phrase_window_sec,
+            )
+    }
+}
+
+fn phrase_windows_match(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((a0, a1)), Some((b0, b1))) => (a0 - b0).abs() <= 0.05 && (a1 - b1).abs() <= 0.05,
+        _ => false,
+    }
+}
+
+/// Durable pending reanalysis awaiting user confirmation on an edited track (ANA-04, Plan 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingReanalysis {
+    pub track_id: String,
+    pub result: AnalysisResult,
+    pub stem_cache_path: Option<String>,
+    pub created_at_utc: String,
+}
+
+/// Strategy for publishing a pending reanalysis into the active track revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReanalysisPublishMode {
+    MergePreservingUserEdits,
+    ReplaceAllWithAutomatic,
+}
+
+/// Persisted accessibility & display preferences (Plan 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiPreferences {
+    pub reduced_motion: bool,
+    pub high_contrast: bool,
+    pub label_scale: f32,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            reduced_motion: false,
+            high_contrast: false,
+            label_scale: 1.0,
+        }
+    }
 }
 
 /// Persisted analysis envelope linked to a track.
@@ -160,6 +279,15 @@ impl LibraryDb {
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
+    }
+
+    /// Toggles SQLite `PRAGMA query_only` (useful for testing write-failure
+    /// recovery and read-only media/storage conditions across all platforms).
+    pub fn set_query_only(&self, query_only: bool) -> Result<(), DbError> {
+        let val = if query_only { "ON" } else { "OFF" };
+        self.conn
+            .execute_batch(&format!("PRAGMA query_only = {val};"))?;
+        Ok(())
     }
 
     fn init_schema(&self) -> Result<(), DbError> {
@@ -263,6 +391,68 @@ impl LibraryDb {
             );
             "#,
         )?;
+        self.run_migrations()?;
+        Ok(())
+    }
+
+    /// Returns the current SQLite `PRAGMA user_version`.
+    pub fn schema_version(&self) -> Result<i32, DbError> {
+        let ver: i32 = self
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))?;
+        Ok(ver)
+    }
+
+    fn run_migrations(&self) -> Result<(), DbError> {
+        let ver = self.schema_version()?;
+        if ver < 2 {
+            // Check whether `settings_snapshot_json` column already exists on `attempts`.
+            let mut has_snapshot_col = false;
+            {
+                let mut stmt = self.conn.prepare("PRAGMA table_info(attempts);")?;
+                let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                for col in cols {
+                    if col? == "settings_snapshot_json" {
+                        has_snapshot_col = true;
+                        break;
+                    }
+                }
+            }
+            self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+            let res: Result<(), DbError> = (|| {
+                if !has_snapshot_col {
+                    self.conn.execute(
+                        "ALTER TABLE attempts ADD COLUMN settings_snapshot_json TEXT;",
+                        [],
+                    )?;
+                }
+                self.conn.execute_batch(
+                    r#"
+                    CREATE TABLE IF NOT EXISTS pending_reanalyses (
+                        track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                        result_json TEXT NOT NULL,
+                        stem_cache_path TEXT,
+                        created_at_utc TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS app_preferences (
+                        key TEXT PRIMARY KEY,
+                        value_json TEXT NOT NULL
+                    );
+
+                    PRAGMA user_version = 2;
+                    "#,
+                )?;
+                Ok(())
+            })();
+            match res {
+                Ok(()) => self.conn.execute_batch("COMMIT;")?,
+                Err(e) => {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    return Err(e);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -404,12 +594,6 @@ impl LibraryDb {
         let now = Utc::now().to_rfc3339();
         let analysis_id = Uuid::new_v4().to_string();
         let result_json = serde_json::to_string(result)?;
-
-        self.conn.execute(
-            "INSERT INTO analyses (id, track_id, result_json, stem_cache_path, created_at_utc) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![analysis_id, track_id, result_json, stem_cache_path, now],
-        )?;
-
         let status = match result.quality_state {
             AnalysisQualityState::Usable => TrackAnalysisStatus::Ready,
             AnalysisQualityState::ProvisionalNeedsReview => TrackAnalysisStatus::NeedsReview,
@@ -417,10 +601,30 @@ impl LibraryDb {
                 TrackAnalysisStatus::NoReliableVocals
             }
         };
-        self.set_track_analysis_status(track_id, status)?;
-
         let rev = MelodyRevision::initial(&analysis_id, result.notes.clone(), now.clone());
-        self.save_melody_revision(track_id, &rev)?;
+
+        self.conn.execute_batch("SAVEPOINT sp_save_analysis;")?;
+        let tx_res: Result<(), DbError> = (|| {
+            self.conn.execute(
+                "INSERT INTO analyses (id, track_id, result_json, stem_cache_path, created_at_utc) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![analysis_id, track_id, result_json, stem_cache_path, now],
+            )?;
+            self.set_track_analysis_status(track_id, status)?;
+            self.save_melody_revision(track_id, &rev)?;
+            Ok(())
+        })();
+        match tx_res {
+            Ok(()) => {
+                self.conn
+                    .execute_batch("RELEASE SAVEPOINT sp_save_analysis;")?;
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT sp_save_analysis; RELEASE SAVEPOINT sp_save_analysis;",
+                );
+                return Err(e);
+            }
+        }
 
         Ok((
             StoredAnalysis {
@@ -434,11 +638,179 @@ impl LibraryDb {
         ))
     }
 
+    // --- Durable Pending Reanalyses (ANA-04, Plan 3) ---
+
+    pub fn save_pending_reanalysis(
+        &self,
+        track_id: &str,
+        result: &AnalysisResult,
+        stem_cache_path: Option<&str>,
+        created_at_utc: &str,
+    ) -> Result<(), DbError> {
+        let result_json = serde_json::to_string(result)?;
+        self.conn.execute(
+            r#"
+            INSERT INTO pending_reanalyses (track_id, result_json, stem_cache_path, created_at_utc)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(track_id) DO UPDATE SET
+                result_json = excluded.result_json,
+                stem_cache_path = excluded.stem_cache_path,
+                created_at_utc = excluded.created_at_utc
+            "#,
+            params![track_id, result_json, stem_cache_path, created_at_utc],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_pending_reanalysis(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<PendingReanalysis>, DbError> {
+        let row: Option<(String, String, Option<String>, String)> = self
+            .conn
+            .query_row(
+                "SELECT track_id, result_json, stem_cache_path, created_at_utc FROM pending_reanalyses WHERE track_id = ?1",
+                params![track_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((tid, json, stem_path, created)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(PendingReanalysis {
+            track_id: tid,
+            result: serde_json::from_str(&json)?,
+            stem_cache_path: stem_path,
+            created_at_utc: created,
+        }))
+    }
+
+    pub fn list_pending_reanalyses(&self) -> Result<Vec<PendingReanalysis>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT track_id, result_json, stem_cache_path, created_at_utc FROM pending_reanalyses ORDER BY created_at_utc DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (tid, json, stem_path, created) = row?;
+            out.push(PendingReanalysis {
+                track_id: tid,
+                result: serde_json::from_str(&json)?,
+                stem_cache_path: stem_path,
+                created_at_utc: created,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_pending_reanalysis(&self, track_id: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "DELETE FROM pending_reanalyses WHERE track_id = ?1",
+            params![track_id],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically publishes a durable pending reanalysis into `analyses`, updates
+    /// track status, creates the chosen `MelodyRevision` pointing to the NEW
+    /// `analysis_id`, and clears `pending_reanalyses` in one transaction (Plan 3).
+    pub fn publish_pending_reanalysis(
+        &self,
+        track_id: &str,
+        mode: ReanalysisPublishMode,
+        now_utc: &str,
+    ) -> Result<Option<(StoredAnalysis, MelodyRevision)>, DbError> {
+        let Some(pending) = self.get_pending_reanalysis(track_id)? else {
+            return Ok(None);
+        };
+        let existing_rev = self.get_latest_melody_revision(track_id)?;
+        let parent_revision_id = existing_rev.as_ref().map(|r| r.id.clone());
+
+        let (notes, user_modified) = match mode {
+            ReanalysisPublishMode::MergePreservingUserEdits => {
+                if let Some(ref existing) = existing_rev {
+                    let review = ReanalysisReview::prepare(existing, pending.result.notes.clone());
+                    (review.merged_preserving_user_edits, true)
+                } else {
+                    (pending.result.notes.clone(), false)
+                }
+            }
+            ReanalysisPublishMode::ReplaceAllWithAutomatic => (pending.result.notes.clone(), false),
+        };
+
+        let analysis_id = Uuid::new_v4().to_string();
+        let result_json = serde_json::to_string(&pending.result)?;
+        let status = match pending.result.quality_state {
+            AnalysisQualityState::Usable => TrackAnalysisStatus::Ready,
+            AnalysisQualityState::ProvisionalNeedsReview => TrackAnalysisStatus::NeedsReview,
+            AnalysisQualityState::InsufficientVocalEvidence => {
+                TrackAnalysisStatus::NoReliableVocals
+            }
+        };
+        let new_rev = MelodyRevision {
+            id: Uuid::new_v4().to_string(),
+            analysis_id: analysis_id.clone(),
+            parent_revision_id,
+            notes,
+            user_modified,
+            created_at_utc: now_utc.to_string(),
+        };
+
+        self.conn
+            .execute_batch("SAVEPOINT sp_publish_reanalysis;")?;
+        let tx_res: Result<(), DbError> = (|| {
+            self.conn.execute(
+                "INSERT INTO analyses (id, track_id, result_json, stem_cache_path, created_at_utc) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    analysis_id,
+                    track_id,
+                    result_json,
+                    pending.stem_cache_path,
+                    now_utc
+                ],
+            )?;
+            self.set_track_analysis_status(track_id, status)?;
+            self.save_melody_revision(track_id, &new_rev)?;
+            self.delete_pending_reanalysis(track_id)?;
+            Ok(())
+        })();
+        match tx_res {
+            Ok(()) => {
+                self.conn
+                    .execute_batch("RELEASE SAVEPOINT sp_publish_reanalysis;")?;
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT sp_publish_reanalysis; RELEASE SAVEPOINT sp_publish_reanalysis;",
+                );
+                return Err(e);
+            }
+        }
+
+        Ok(Some((
+            StoredAnalysis {
+                id: analysis_id,
+                track_id: track_id.to_string(),
+                result: pending.result,
+                stem_cache_path: pending.stem_cache_path,
+                created_at_utc: now_utc.to_string(),
+            },
+            new_rev,
+        )))
+    }
+
     pub fn get_latest_analysis(&self, track_id: &str) -> Result<Option<StoredAnalysis>, DbError> {
         let row: Option<(String, String, String, Option<String>, String)> = self
             .conn
             .query_row(
-                "SELECT id, track_id, result_json, stem_cache_path, created_at_utc FROM analyses WHERE track_id = ?1 ORDER BY created_at_utc DESC LIMIT 1",
+                "SELECT id, track_id, result_json, stem_cache_path, created_at_utc FROM analyses WHERE track_id = ?1 ORDER BY rowid DESC LIMIT 1",
                 params![track_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -729,13 +1101,14 @@ impl LibraryDb {
     pub fn save_attempt(&self, attempt: &AttemptRecord) -> Result<(), DbError> {
         let diff_str = serde_json::to_string(&attempt.difficulty)?;
         let summary_json = serde_json::to_string(&attempt.summary)?;
+        let snapshot_json = serde_json::to_string(&attempt.settings_snapshot)?;
         self.conn.execute(
             r#"
             INSERT INTO attempts (
                 id, profile_id, track_id, melody_revision_id, semitone_shift,
                 difficulty, phrase_start_sec, phrase_end_sec, calibrated,
-                completion_status, summary_json, created_at_utc
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                completion_status, summary_json, settings_snapshot_json, created_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             "#,
             params![
                 attempt.id,
@@ -749,10 +1122,30 @@ impl LibraryDb {
                 i32::from(attempt.calibrated),
                 attempt.completion_status,
                 summary_json,
+                snapshot_json,
                 attempt.created_at_utc,
             ],
         )?;
         Ok(())
+    }
+
+    pub fn get_attempt(&self, attempt_id: &str) -> Result<Option<AttemptRecord>, DbError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, settings_snapshot_json, created_at_utc FROM attempts WHERE id = ?1",
+                params![attempt_id],
+                row_to_attempt_raw,
+            )
+            .optional()?;
+        row.map(parse_attempt_raw).transpose()
+    }
+
+    pub fn delete_attempt(&self, attempt_id: &str) -> Result<bool, DbError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM attempts WHERE id = ?1", params![attempt_id])?;
+        Ok(deleted > 0)
     }
 
     pub fn list_attempts(
@@ -761,58 +1154,40 @@ impl LibraryDb {
         track_id: &str,
     ) -> Result<Vec<AttemptRecord>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, created_at_utc FROM attempts WHERE profile_id = ?1 AND track_id = ?2 ORDER BY created_at_utc DESC",
+            "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, settings_snapshot_json, created_at_utc FROM attempts WHERE profile_id = ?1 AND track_id = ?2 ORDER BY created_at_utc DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map(params![profile_id, track_id], |r| {
-            let diff_str: String = r.get(5)?;
-            let sum_str: String = r.get(10)?;
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i32>(4)? as i8,
-                diff_str,
-                r.get::<_, Option<f64>>(6)?,
-                r.get::<_, Option<f64>>(7)?,
-                r.get::<_, i32>(8)? != 0,
-                r.get::<_, String>(9)?,
-                sum_str,
-                r.get::<_, String>(11)?,
-            ))
-        })?;
+        let rows = stmt.query_map(params![profile_id, track_id], row_to_attempt_raw)?;
         let mut out = Vec::new();
         for row in rows {
-            let (
-                id,
-                pid,
-                tid,
-                rev_id,
-                shift,
-                diff_str,
-                p_start,
-                p_end,
-                cal,
-                status,
-                sum_str,
-                created,
-            ) = row?;
-            out.push(AttemptRecord {
-                id,
-                profile_id: pid,
-                track_id: tid,
-                melody_revision_id: rev_id,
-                semitone_shift: shift,
-                difficulty: serde_json::from_str(&diff_str).unwrap_or(Difficulty::Standard),
-                phrase_start_sec: p_start,
-                phrase_end_sec: p_end,
-                calibrated: cal,
-                completion_status: status,
-                summary: serde_json::from_str(&sum_str)?,
-                created_at_utc: created,
-            });
+            out.push(parse_attempt_raw(row?)?);
         }
         Ok(out)
+    }
+
+    // --- Persisted UI / Accessibility Preferences (Plan 4) ---
+
+    pub fn save_ui_preferences(&self, prefs: &UiPreferences) -> Result<(), DbError> {
+        let json = serde_json::to_string(prefs)?;
+        self.conn.execute(
+            "INSERT INTO app_preferences (key, value_json) VALUES ('ui', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_ui_preferences(&self) -> Result<UiPreferences, DbError> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM app_preferences WHERE key = 'ui'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(s) => Ok(serde_json::from_str(&s)?),
+            None => Ok(UiPreferences::default()),
+        }
     }
 
     // --- Analysis Queue Persistence (LIB-03) ---
@@ -905,7 +1280,7 @@ impl LibraryDb {
 
     pub fn delete_all_data(&self) -> Result<(), DbError> {
         self.conn.execute_batch(
-            "DELETE FROM attempts; DELETE FROM practice_presets; DELETE FROM analysis_queue; DELETE FROM melody_revisions; DELETE FROM analyses; DELETE FROM tracks; DELETE FROM profiles; DELETE FROM device_calibrations;",
+            "BEGIN IMMEDIATE; DELETE FROM attempts; DELETE FROM practice_presets; DELETE FROM analysis_queue; DELETE FROM pending_reanalyses; DELETE FROM melody_revisions; DELETE FROM analyses; DELETE FROM tracks; DELETE FROM profiles; DELETE FROM device_calibrations; COMMIT;",
         )?;
         Ok(())
     }
@@ -962,6 +1337,81 @@ impl LibraryDb {
         };
         Ok(Some(rusty_voice_scoring::compute_range_summary(&rev.notes)))
     }
+}
+
+type RawAttemptRow = (
+    String,
+    String,
+    String,
+    String,
+    i8,
+    String,
+    Option<f64>,
+    Option<f64>,
+    bool,
+    String,
+    String,
+    Option<String>,
+    String,
+);
+
+fn row_to_attempt_raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawAttemptRow> {
+    Ok((
+        r.get::<_, String>(0)?,
+        r.get::<_, String>(1)?,
+        r.get::<_, String>(2)?,
+        r.get::<_, String>(3)?,
+        r.get::<_, i32>(4)? as i8,
+        r.get::<_, String>(5)?,
+        r.get::<_, Option<f64>>(6)?,
+        r.get::<_, Option<f64>>(7)?,
+        r.get::<_, i32>(8)? != 0,
+        r.get::<_, String>(9)?,
+        r.get::<_, String>(10)?,
+        r.get::<_, Option<String>>(11)?,
+        r.get::<_, String>(12)?,
+    ))
+}
+
+fn parse_attempt_raw(row: RawAttemptRow) -> Result<AttemptRecord, DbError> {
+    let (
+        id,
+        pid,
+        tid,
+        rev_id,
+        shift,
+        diff_str,
+        p_start,
+        p_end,
+        cal,
+        status,
+        sum_str,
+        snap_opt,
+        created,
+    ) = row;
+    let difficulty: Difficulty = serde_json::from_str(&diff_str).unwrap_or(Difficulty::Standard);
+    let settings_snapshot = match snap_opt {
+        Some(s) => serde_json::from_str(&s)?,
+        None => AttemptSettingsSnapshot {
+            scoring_tolerance_cents: difficulty.tolerance_cents(),
+            ..Default::default()
+        },
+    };
+    Ok(AttemptRecord {
+        id,
+        profile_id: pid,
+        track_id: tid,
+        melody_revision_id: rev_id,
+        semitone_shift: shift,
+        difficulty,
+        phrase_start_sec: p_start,
+        phrase_end_sec: p_end,
+        calibrated: cal,
+        completion_status: status,
+        summary: serde_json::from_str(&sum_str)?,
+        settings_snapshot,
+        created_at_utc: created,
+    })
 }
 
 fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {

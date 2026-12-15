@@ -1,145 +1,371 @@
-//! Background song-analysis worker thread communicating with the desktop UI
-//! over bounded non-blocking channels so the library and practice UI stay at 60 fps
-//! during offline separation and melody tracking (LIB-03, Section 8).
+//! Bounded background workers communicating with the desktop controller over
+//! non-blocking channels so the library and practice UI stay responsive during
+//! offline separation, melody tracking, folder import scanning, and audio decoding
+//! (LIB-01..03, Section 8).
 
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
-use rusty_voice_analysis::{AnalysisInputMode, AnalysisResult, SeparatedStems, SongAnalyzer};
-use rusty_voice_library::{StemCache, decode_audio_file};
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use rusty_voice_analysis::{AnalysisError, AnalysisResult, SeparatedStems, SongAnalyzer};
+use rusty_voice_library::{
+    DecodeError, StemCache, decode_audio_file_cancellable, scan_and_probe_paths,
+};
 
-pub struct AnalysisRequest {
-    pub track_id: String,
-    pub source_path: PathBuf,
-    pub content_hash: String,
-    pub mode: AnalysisInputMode,
-    pub cancel_flag: Arc<AtomicBool>,
+use crate::ports::{
+    AnalysisRequest, DecodeRequest, ImportRequest, WorkerEvent, WorkerPort, WorkerSubmitError,
+};
+
+/// Bounded request queue capacity for offline song analysis.
+pub const ANALYSIS_QUEUE_BOUND: usize = 8;
+/// Bounded request queue capacity for import/decode I/O work.
+pub const IO_QUEUE_BOUND: usize = 16;
+/// Bounded event queue capacity back to the controller.
+pub const WORKER_EVENT_BOUND: usize = 256;
+
+enum IoRequest {
+    Import(ImportRequest),
+    Decode(DecodeRequest),
 }
 
-pub enum AnalysisWorkerEvent {
-    Progress {
-        track_id: String,
-        progress: f32,
-    },
-    Completed {
-        track_id: String,
-        result: Box<AnalysisResult>,
-        stem_cache_path: Option<String>,
-    },
-    Failed {
-        track_id: String,
-        error: String,
-    },
-    Cancelled {
-        track_id: String,
-    },
+/// Production background worker pool with one analysis thread and one I/O thread
+/// (import scanning + playback decoding), bounded channels, cooperative
+/// cancellation (including during decoding), shared stem-cache budget
+/// configuration, and deadlock-free bounded shutdown.
+pub struct BackgroundWorker {
+    analysis_tx: Option<Sender<AnalysisRequest>>,
+    io_tx: Option<Sender<IoRequest>>,
+    ev_rx: Option<Receiver<WorkerEvent>>,
+    shutdown_flag: Arc<AtomicBool>,
+    cache_budget_bytes: Arc<AtomicU64>,
+    analysis_handle: Option<JoinHandle<()>>,
+    io_handle: Option<JoinHandle<()>>,
 }
 
-pub struct AnalysisWorker {
-    req_tx: Sender<AnalysisRequest>,
-    ev_rx: Receiver<AnalysisWorkerEvent>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl AnalysisWorker {
+impl BackgroundWorker {
     pub fn spawn(stem_cache: StemCache) -> Self {
-        let (req_tx, req_rx) = unbounded::<AnalysisRequest>();
-        let (ev_tx, ev_rx) = unbounded::<AnalysisWorkerEvent>();
-        let handle = thread::Builder::new()
+        Self::spawn_with_bounds(stem_cache, WORKER_EVENT_BOUND)
+    }
+
+    /// Spawns workers with an explicit bounded event channel capacity (used by tests
+    /// to verify bounded deadlock-free shutdown when the event channel is saturated).
+    pub fn spawn_with_bounds(stem_cache: StemCache, event_bound: usize) -> Self {
+        let (analysis_tx, analysis_rx) = bounded::<AnalysisRequest>(ANALYSIS_QUEUE_BOUND);
+        let (io_tx, io_rx) = bounded::<IoRequest>(IO_QUEUE_BOUND);
+        let (ev_tx, ev_rx) = bounded::<WorkerEvent>(event_bound.max(1));
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let cache_budget_bytes = Arc::new(AtomicU64::new(stem_cache.budget_bytes()));
+
+        let a_ev_tx = ev_tx.clone();
+        let a_shutdown = Arc::clone(&shutdown_flag);
+        let a_budget = Arc::clone(&cache_budget_bytes);
+        let mut a_cache = stem_cache;
+        let analysis_handle = thread::Builder::new()
             .name("rusty-voice-analysis-worker".into())
             .spawn(move || {
                 let analyzer = SongAnalyzer::default();
-                while let Ok(req) = req_rx.recv() {
-                    if req.cancel_flag.load(Ordering::Acquire) {
-                        let _ = ev_tx.send(AnalysisWorkerEvent::Cancelled {
+                while let Ok(req) = analysis_rx.recv() {
+                    if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
+                    {
+                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            job_id: req.job_id,
                             track_id: req.track_id,
                         });
                         continue;
                     }
-                    let decoded = match decode_audio_file(&req.source_path) {
+
+                    let decoded = match decode_audio_file_cancellable(&req.source_path, || {
+                        a_shutdown.load(Ordering::Acquire)
+                            || req.cancel_flag.load(Ordering::Acquire)
+                    }) {
                         Ok(d) => d,
-                        Err(e) => {
-                            let _ = ev_tx.send(AnalysisWorkerEvent::Failed {
+                        Err(DecodeError::Cancelled) => {
+                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                                job_id: req.job_id,
                                 track_id: req.track_id,
-                                error: e.to_string(),
                             });
                             continue;
                         }
+                        Err(e) => {
+                            if a_ev_tx
+                                .send(WorkerEvent::AnalysisFailed {
+                                    job_id: req.job_id,
+                                    track_id: req.track_id,
+                                    error: e.to_string(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                     };
-                    if req.cancel_flag.load(Ordering::Acquire) {
-                        let _ = ev_tx.send(AnalysisWorkerEvent::Cancelled {
+
+                    if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
+                    {
+                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            job_id: req.job_id,
                             track_id: req.track_id,
                         });
                         continue;
                     }
 
                     let tid = req.track_id.clone();
-                    let tx_prog = ev_tx.clone();
-                    let (result, stems_opt): (AnalysisResult, Option<SeparatedStems>) = analyzer
-                        .analyze_stereo(
-                            &decoded.stereo_interleaved,
-                            decoded.sample_rate_hz,
-                            req.mode,
-                            |p| {
-                                let _ = tx_prog.send(AnalysisWorkerEvent::Progress {
+                    let job_id = req.job_id;
+                    let tx_prog = a_ev_tx.clone();
+                    let mut last_reported: f32 = -1.0;
+
+                    let combined_cancel = Arc::new(AtomicBool::new(
+                        a_shutdown.load(Ordering::Acquire)
+                            || req.cancel_flag.load(Ordering::Acquire),
+                    ));
+                    let req_cancel_ref = Arc::clone(&req.cancel_flag);
+                    let shutdown_ref = Arc::clone(&a_shutdown);
+                    let combined_for_cb = Arc::clone(&combined_cancel);
+
+                    let analysis_out: Result<
+                        (AnalysisResult, Option<SeparatedStems>),
+                        AnalysisError,
+                    > = analyzer.analyze_stereo_cancellable(
+                        &decoded.stereo_interleaved,
+                        decoded.sample_rate_hz,
+                        req.mode,
+                        &combined_cancel,
+                        |p| {
+                            if shutdown_ref.load(Ordering::Acquire)
+                                || req_cancel_ref.load(Ordering::Acquire)
+                            {
+                                combined_for_cb.store(true, Ordering::Release);
+                            }
+                            if (p - last_reported).abs() >= 0.02 || p >= 1.0 {
+                                last_reported = p;
+                                let _ = tx_prog.try_send(WorkerEvent::AnalysisProgress {
+                                    job_id,
                                     track_id: tid.clone(),
                                     progress: p,
                                 });
-                            },
-                        );
+                            }
+                        },
+                    );
 
-                    if req.cancel_flag.load(Ordering::Acquire) {
-                        let _ = ev_tx.send(AnalysisWorkerEvent::Cancelled {
+                    let (result, stems_opt) = match analysis_out {
+                        Ok(pair) => pair,
+                        Err(AnalysisError::Cancelled) => {
+                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                                job_id: req.job_id,
+                                track_id: req.track_id,
+                            });
+                            continue;
+                        }
+                        Err(e) => {
+                            if a_ev_tx
+                                .send(WorkerEvent::AnalysisFailed {
+                                    job_id: req.job_id,
+                                    track_id: req.track_id,
+                                    error: e.to_string(),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+
+                    if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
+                    {
+                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            job_id: req.job_id,
                             track_id: req.track_id,
                         });
                         continue;
                     }
 
+                    a_cache.set_budget_bytes(a_budget.load(Ordering::Acquire));
                     let stem_cache_path = stems_opt.and_then(|stems| {
-                        stem_cache
+                        a_cache
                             .save_stems(&req.content_hash, &stems)
                             .ok()
                             .map(|p| p.to_string_lossy().to_string())
                     });
 
-                    let _ = ev_tx.send(AnalysisWorkerEvent::Completed {
-                        track_id: req.track_id,
-                        result: Box::new(result),
-                        stem_cache_path,
-                    });
+                    if a_ev_tx
+                        .send(WorkerEvent::AnalysisCompleted {
+                            job_id: req.job_id,
+                            track_id: req.track_id,
+                            result: Box::new(result),
+                            stem_cache_path,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             })
             .expect("failed to spawn analysis worker");
 
+        let io_shutdown = Arc::clone(&shutdown_flag);
+        let io_handle = thread::Builder::new()
+            .name("rusty-voice-io-worker".into())
+            .spawn(move || {
+                while let Ok(req) = io_rx.recv() {
+                    if io_shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match req {
+                        IoRequest::Import(ireq) => {
+                            if ireq.cancel_flag.load(Ordering::Acquire) {
+                                let _ = ev_tx.try_send(WorkerEvent::ImportCancelled {
+                                    request_id: ireq.request_id,
+                                });
+                                continue;
+                            }
+                            let batch = scan_and_probe_paths(&ireq.paths, &ireq.cancel_flag);
+                            if ireq.cancel_flag.load(Ordering::Acquire)
+                                || io_shutdown.load(Ordering::Acquire)
+                            {
+                                let _ = ev_tx.try_send(WorkerEvent::ImportCancelled {
+                                    request_id: ireq.request_id,
+                                });
+                            } else if ev_tx
+                                .send(WorkerEvent::ImportCompleted {
+                                    request_id: ireq.request_id,
+                                    batch,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        IoRequest::Decode(dreq) => {
+                            if dreq.cancel_flag.load(Ordering::Acquire) {
+                                let _ = ev_tx.try_send(WorkerEvent::DecodeCancelled {
+                                    request_id: dreq.request_id,
+                                    track_id: dreq.track_id,
+                                });
+                                continue;
+                            }
+                            match decode_audio_file_cancellable(&dreq.source_path, || {
+                                io_shutdown.load(Ordering::Acquire)
+                                    || dreq.cancel_flag.load(Ordering::Acquire)
+                            }) {
+                                Ok(decoded) => {
+                                    if dreq.cancel_flag.load(Ordering::Acquire)
+                                        || io_shutdown.load(Ordering::Acquire)
+                                    {
+                                        let _ = ev_tx.try_send(WorkerEvent::DecodeCancelled {
+                                            request_id: dreq.request_id,
+                                            track_id: dreq.track_id,
+                                        });
+                                    } else if ev_tx
+                                        .send(WorkerEvent::DecodeCompleted {
+                                            request_id: dreq.request_id,
+                                            track_id: dreq.track_id,
+                                            decoded: Box::new(decoded),
+                                            seek_sec: dreq.seek_sec,
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Err(DecodeError::Cancelled) => {
+                                    let _ = ev_tx.try_send(WorkerEvent::DecodeCancelled {
+                                        request_id: dreq.request_id,
+                                        track_id: dreq.track_id,
+                                    });
+                                }
+                                Err(e) => {
+                                    if ev_tx
+                                        .send(WorkerEvent::DecodeFailed {
+                                            request_id: dreq.request_id,
+                                            track_id: dreq.track_id,
+                                            error: e.to_string(),
+                                        })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("failed to spawn io worker");
+
         Self {
-            req_tx,
-            ev_rx,
-            handle: Some(handle),
+            analysis_tx: Some(analysis_tx),
+            io_tx: Some(io_tx),
+            ev_rx: Some(ev_rx),
+            shutdown_flag,
+            cache_budget_bytes,
+            analysis_handle: Some(analysis_handle),
+            io_handle: Some(io_handle),
         }
-    }
-
-    pub fn submit(&self, req: AnalysisRequest) {
-        let _ = self.req_tx.send(req);
-    }
-
-    pub fn poll_events(&self) -> Vec<AnalysisWorkerEvent> {
-        let mut out = Vec::new();
-        while let Ok(ev) = self.ev_rx.try_recv() {
-            out.push(ev);
-        }
-        out
     }
 }
 
-impl Drop for AnalysisWorker {
+impl WorkerPort for BackgroundWorker {
+    fn submit_analysis(&self, req: AnalysisRequest) -> Result<(), WorkerSubmitError> {
+        let Some(tx) = &self.analysis_tx else {
+            return Err(WorkerSubmitError::Disconnected);
+        };
+        tx.try_send(req).map_err(|e| match e {
+            TrySendError::Full(_) => WorkerSubmitError::QueueFull,
+            TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
+        })
+    }
+
+    fn submit_import(&self, req: ImportRequest) -> Result<(), WorkerSubmitError> {
+        let Some(tx) = &self.io_tx else {
+            return Err(WorkerSubmitError::Disconnected);
+        };
+        tx.try_send(IoRequest::Import(req)).map_err(|e| match e {
+            TrySendError::Full(_) => WorkerSubmitError::QueueFull,
+            TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
+        })
+    }
+
+    fn submit_decode(&self, req: DecodeRequest) -> Result<(), WorkerSubmitError> {
+        let Some(tx) = &self.io_tx else {
+            return Err(WorkerSubmitError::Disconnected);
+        };
+        tx.try_send(IoRequest::Decode(req)).map_err(|e| match e {
+            TrySendError::Full(_) => WorkerSubmitError::QueueFull,
+            TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
+        })
+    }
+
+    fn poll_events(&self) -> Vec<WorkerEvent> {
+        let mut out = Vec::new();
+        if let Some(rx) = &self.ev_rx {
+            while let Ok(ev) = rx.try_recv() {
+                out.push(ev);
+            }
+        }
+        out
+    }
+
+    fn update_cache_budget(&self, budget_bytes: u64) {
+        self.cache_budget_bytes
+            .store(budget_bytes, Ordering::Release);
+    }
+}
+
+impl Drop for BackgroundWorker {
     fn drop(&mut self) {
-        // Closing channel ends worker loop cleanly.
-        let (dummy_tx, _) = unbounded();
-        self.req_tx = dummy_tx;
-        if let Some(h) = self.handle.take() {
+        self.shutdown_flag.store(true, Ordering::Release);
+        // Disconnect both request senders AND the event receiver BEFORE joining so
+        // any worker blocked in a bounded `ev_tx.send(...)` unblocks immediately.
+        self.analysis_tx.take();
+        self.io_tx.take();
+        self.ev_rx.take();
+        if let Some(h) = self.analysis_handle.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.io_handle.take() {
             let _ = h.join();
         }
     }

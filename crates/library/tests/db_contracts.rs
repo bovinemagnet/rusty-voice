@@ -1,0 +1,397 @@
+//! Crate-local persistence, cache, and scanner contract tests (Plan 1 & Plan 3).
+
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+use rusty_voice_analysis::{
+    AnalysisInputMode, AnalysisQualityState, AnalysisResult, MelodyEditor, SeparatedStems,
+};
+use rusty_voice_library::{
+    AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, LibraryDb,
+    ReanalysisPublishMode, StemCache, TrackAnalysisStatus, TrackRecord, UiPreferences,
+    scan_and_probe_paths,
+};
+use rusty_voice_scoring::{
+    ConfidenceClass, Difficulty, NoteEvent, PitchFrame, ScoringConfig, SingerProfile,
+    compute_range_summary, score_phrase,
+};
+use rusty_voice_transport::{DeviceRouteSignature, PracticeMode};
+use tempfile::TempDir;
+
+fn sample_track(id: &str, title: &str) -> TrackRecord {
+    TrackRecord {
+        id: id.into(),
+        source_path: format!("/virtual/{id}.wav"),
+        content_hash: format!("hash-{id}-0123456789abcdef"),
+        title: title.into(),
+        artist: "Tester".into(),
+        album: "Album".into(),
+        duration_sec: 10.0,
+        sample_rate_hz: 48_000,
+        format_label: "WAV".into(),
+        available: true,
+        analysis_status: TrackAnalysisStatus::Unanalysed,
+        subjective_comfort_rating: None,
+    }
+}
+
+fn sample_analysis(sr: u32) -> AnalysisResult {
+    let notes = vec![NoteEvent::new(
+        1,
+        0.5,
+        6.5,
+        sr,
+        57.0,
+        ConfidenceClass::Reliable,
+        0.95,
+    )];
+    let range_summary = compute_range_summary(&notes);
+    AnalysisResult {
+        sample_rate_hz: sr,
+        duration_sec: 10.0,
+        input_mode: AnalysisInputMode::FullMix,
+        algorithm_version: "melody-v1".into(),
+        separator_version: "spectral-center-v1".into(),
+        contour: Vec::new(),
+        frame_ambiguous: Vec::new(),
+        notes,
+        range_summary,
+        quality_state: AnalysisQualityState::Usable,
+        has_aligned_stems: true,
+    }
+}
+
+#[test]
+fn reopen_after_read_only_failure_preserves_prior_committed_state() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("lib.sqlite");
+
+    {
+        let db = LibraryDb::open(&db_path).unwrap();
+        let t1 = sample_track("t1", "First Song");
+        db.upsert_track(&t1).unwrap();
+        db.save_analysis("t1", &sample_analysis(48_000), None)
+            .unwrap();
+
+        // Simulate write failure via query_only mode; attempt to upsert t2 must fail cleanly.
+        db.set_query_only(true).unwrap();
+        let t2 = sample_track("t2", "Blocked Song");
+        assert!(db.upsert_track(&t2).is_err());
+        db.set_query_only(false).unwrap();
+    }
+
+    // Reopen from disk: t1 and its analysis must be intact, t2 must not exist.
+    let reopened = LibraryDb::open(&db_path).unwrap();
+    let tracks = reopened.list_tracks().unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "t1");
+    assert_eq!(tracks[0].analysis_status, TrackAnalysisStatus::Ready);
+    assert!(reopened.get_latest_melody_revision("t1").unwrap().is_some());
+}
+
+#[test]
+fn track_deletion_isolation_leaves_other_tracks_and_revisions_intact() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.upsert_track(&sample_track("t1", "Song One")).unwrap();
+    db.upsert_track(&sample_track("t2", "Song Two")).unwrap();
+    db.save_analysis("t1", &sample_analysis(48_000), None)
+        .unwrap();
+    db.save_analysis("t2", &sample_analysis(48_000), None)
+        .unwrap();
+
+    db.delete_track_data("t1").unwrap();
+
+    assert!(db.get_track("t1").unwrap().is_none());
+    assert!(db.get_latest_analysis("t1").unwrap().is_none());
+    assert!(db.get_latest_melody_revision("t1").unwrap().is_none());
+
+    assert!(db.get_track("t2").unwrap().is_some());
+    assert!(db.get_latest_analysis("t2").unwrap().is_some());
+    assert!(db.get_latest_melody_revision("t2").unwrap().is_some());
+}
+
+#[test]
+fn stem_cache_keys_by_separator_version_and_clears_without_touching_db() {
+    let tmp = TempDir::new().unwrap();
+    let db = LibraryDb::open(&tmp.path().join("rv.sqlite")).unwrap();
+    let cache = StemCache::open(tmp.path().join("stems"), 16 * 1024 * 1024).unwrap();
+
+    let stems_v1 = SeparatedStems {
+        sample_rate_hz: 48_000,
+        vocal_mono: vec![0.1_f32; 1024],
+        accompaniment_stereo: vec![0.05_f32; 2048],
+        center_dominance_hop_frames: Vec::new(),
+        hop_size: 512,
+        algorithm_version: "sep-v1".into(),
+    };
+    let stems_v2 = SeparatedStems {
+        algorithm_version: "sep-v2".into(),
+        ..stems_v1.clone()
+    };
+
+    let p1 = cache
+        .save_stems("abcdef0123456789abcdef01", &stems_v1)
+        .unwrap();
+    let p2 = cache
+        .save_stems("abcdef0123456789abcdef01", &stems_v2)
+        .unwrap();
+    assert_ne!(
+        p1, p2,
+        "different separator versions must produce distinct cache paths"
+    );
+
+    let loaded = cache.load_stems(&p1, "sep-v1").unwrap();
+    assert_eq!(loaded.vocal_mono.len(), 1024);
+    assert!(
+        cache.load_stems(&p1, "sep-v2").is_err(),
+        "loading stems with mismatched separator version must fail validation"
+    );
+
+    db.upsert_track(&sample_track("t1", "Cached Track"))
+        .unwrap();
+    db.save_analysis("t1", &sample_analysis(48_000), Some(&p1.to_string_lossy()))
+        .unwrap();
+
+    assert_eq!(cache.clear().unwrap(), 2);
+    assert_eq!(cache.total_bytes(), 0);
+    assert!(
+        db.get_latest_melody_revision("t1").unwrap().is_some(),
+        "clearing disposable cache must never remove SQLite melody revisions"
+    );
+}
+
+#[test]
+fn scanner_reports_nonexistent_paths_without_panicking_or_swallowing_errors() {
+    let missing = PathBuf::from("/definitely/does/not/exist/missing_track.wav");
+    let batch = scan_and_probe_paths(&[missing], &AtomicBool::new(false));
+    assert!(batch.probed.is_empty());
+    assert_eq!(batch.failures.len(), 1);
+    assert!(batch.failures[0].reason.contains("does not exist"));
+}
+
+#[test]
+fn attempt_snapshot_survives_reopen_enforces_like_for_like_comparison_and_deletes_individually() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("attempts.sqlite");
+
+    let sig = DeviceRouteSignature {
+        input_device_id: "in:usb".into(),
+        input_channel: 0,
+        output_device_id: "out:wired".into(),
+        input_sample_rate_hz: 48_000,
+        output_sample_rate_hz: 48_000,
+        input_buffer_frames: 256,
+        output_buffer_frames: 256,
+        route_description: "wired".into(),
+    };
+
+    let base_attempt = {
+        let db = LibraryDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        db.upsert_profile(&SingerProfile::new("p1", "Singer A"))
+            .unwrap();
+        db.upsert_profile(&SingerProfile::new("p2", "Singer B"))
+            .unwrap();
+        db.upsert_track(&sample_track("t1", "Song 1")).unwrap();
+        let (_, rev1) = db
+            .save_analysis("t1", &sample_analysis(48_000), None)
+            .unwrap();
+
+        let summary = score_phrase(&rev1.notes, &[], ScoringConfig::default(), &[]);
+        let a1 = AttemptRecord {
+            id: "a1".into(),
+            profile_id: "p1".into(),
+            track_id: "t1".into(),
+            melody_revision_id: rev1.id.clone(),
+            semitone_shift: -2,
+            difficulty: Difficulty::Standard,
+            phrase_start_sec: Some(1.0),
+            phrase_end_sec: Some(4.0),
+            calibrated: true,
+            completion_status: "completed".into(),
+            summary: summary.clone(),
+            settings_snapshot: AttemptSettingsSnapshot {
+                practice_mode: PracticeMode::ReducedVocal,
+                guide_vocal_level: 0.35,
+                count_in_enabled: true,
+                scoring_tolerance_cents: Difficulty::Standard.tolerance_cents(),
+                calibration_signature: Some(sig.clone()),
+                measured_offset_ms: 41.5,
+                manual_offset_ms: -2.0,
+            },
+            created_at_utc: "2026-12-15T01:00:00Z".into(),
+        };
+        let a2 = AttemptRecord {
+            id: "a2".into(),
+            created_at_utc: "2026-12-15T01:05:00Z".into(),
+            ..a1.clone()
+        };
+        let diff_phrase = AttemptRecord {
+            id: "a3".into(),
+            phrase_start_sec: Some(2.0),
+            phrase_end_sec: Some(5.0),
+            ..a1.clone()
+        };
+        let diff_rev = AttemptRecord {
+            id: "a4".into(),
+            melody_revision_id: "other-rev".into(),
+            ..a1.clone()
+        };
+        let diff_shift = AttemptRecord {
+            id: "a5".into(),
+            semitone_shift: 0,
+            ..a1.clone()
+        };
+        let diff_diff = AttemptRecord {
+            id: "a6".into(),
+            difficulty: Difficulty::Advanced,
+            settings_snapshot: AttemptSettingsSnapshot {
+                scoring_tolerance_cents: Difficulty::Advanced.tolerance_cents(),
+                ..a1.settings_snapshot.clone()
+            },
+            ..a1.clone()
+        };
+        let diff_prof = AttemptRecord {
+            id: "a7".into(),
+            profile_id: "p2".into(),
+            ..a1.clone()
+        };
+
+        for a in [
+            &a1,
+            &a2,
+            &diff_phrase,
+            &diff_rev,
+            &diff_shift,
+            &diff_diff,
+            &diff_prof,
+        ] {
+            db.save_attempt(a).unwrap();
+        }
+        assert!(a1.is_comparable_to(&a2));
+        assert!(!a1.is_comparable_to(&diff_phrase));
+        assert!(!a1.is_comparable_to(&diff_rev));
+        assert!(!a1.is_comparable_to(&diff_shift));
+        assert!(!a1.is_comparable_to(&diff_diff));
+        assert!(!a1.is_comparable_to(&diff_prof));
+        a1
+    };
+
+    // Reopen database from disk and verify full immutable snapshot & single deletion.
+    let reopened = LibraryDb::open(&db_path).unwrap();
+    let loaded = reopened.get_attempt("a1").unwrap().expect("a1 exists");
+    assert_eq!(loaded.settings_snapshot, base_attempt.settings_snapshot);
+    assert_eq!(loaded.settings_snapshot.calibration_signature, Some(sig));
+
+    assert!(reopened.delete_attempt("a1").unwrap());
+    assert!(reopened.get_attempt("a1").unwrap().is_none());
+    assert!(reopened.get_attempt("a2").unwrap().is_some());
+}
+
+#[test]
+fn durable_pending_reanalysis_survives_restart_and_publishes_new_contour_and_stems_atomically() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("reanalysis.sqlite");
+
+    let (old_analysis_id, rev2_id) = {
+        let db = LibraryDb::open(&db_path).unwrap();
+        db.upsert_track(&sample_track("t1", "Edited Track"))
+            .unwrap();
+        let (stored1, rev1) = db
+            .save_analysis("t1", &sample_analysis(48_000), Some("/cache/old.rvstem"))
+            .unwrap();
+
+        // User edits note 1 pitch from 57.0 -> 59.0 and commits rev2.
+        let mut editor = MelodyEditor::new(rev1.notes.clone(), rev1.notes.clone());
+        assert!(editor.move_note_pitch(1, 59.0));
+        let rev2 =
+            editor.commit_revision(&stored1.id, Some(rev1.id), "2026-12-15T01:00:00Z".into());
+        db.save_melody_revision("t1", &rev2).unwrap();
+
+        // Fresh reanalysis completes with a new contour, new stem cache path, and an extra note.
+        let mut new_res = sample_analysis(48_000);
+        new_res.separator_version = "sep-v2".into();
+        new_res.contour.push(PitchFrame {
+            time_sec: 1.0,
+            frame_index: 48_000,
+            sample_rate_hz: 48_000,
+            freq_hz: Some(261.63),
+            midi: Some(60.0),
+            voicing: 0.95,
+            confidence: 0.95,
+            clipped: false,
+        });
+        new_res.notes.push(NoteEvent::new(
+            2,
+            7.0,
+            9.0,
+            48_000,
+            62.0,
+            ConfidenceClass::Reliable,
+            0.95,
+        ));
+        db.save_pending_reanalysis(
+            "t1",
+            &new_res,
+            Some("/cache/new_v2.rvstem"),
+            "2026-12-15T01:10:00Z",
+        )
+        .unwrap();
+        (stored1.id, rev2.id)
+    };
+
+    // Simulate restart: reopen DB from disk. Pending reanalysis MUST still be durable,
+    // and active revision MUST still be the user's edited rev2 until accepted!
+    let reopened = LibraryDb::open(&db_path).unwrap();
+    assert_eq!(
+        reopened
+            .get_latest_melody_revision("t1")
+            .unwrap()
+            .unwrap()
+            .id,
+        rev2_id
+    );
+    assert!(reopened.get_pending_reanalysis("t1").unwrap().is_some());
+
+    // Publish atomically preserving user edits.
+    let (published_analysis, published_rev) = reopened
+        .publish_pending_reanalysis(
+            "t1",
+            ReanalysisPublishMode::MergePreservingUserEdits,
+            "2026-12-15T01:15:00Z",
+        )
+        .unwrap()
+        .expect("pending reanalysis published");
+
+    assert_ne!(published_analysis.id, old_analysis_id);
+    assert_eq!(published_rev.analysis_id, published_analysis.id);
+    assert_eq!(published_analysis.result.separator_version, "sep-v2");
+    assert_eq!(published_analysis.result.contour.len(), 1);
+    assert_eq!(
+        published_analysis.stem_cache_path.as_deref(),
+        Some("/cache/new_v2.rvstem")
+    );
+    // Merged revision retains user's 59.0 edit AND gains the new note at 62.0.
+    assert!(
+        published_rev
+            .notes
+            .iter()
+            .any(|n| (n.midi_center - 59.0).abs() < 1e-6)
+    );
+    assert!(
+        published_rev
+            .notes
+            .iter()
+            .any(|n| (n.midi_center - 62.0).abs() < 1e-6)
+    );
+    assert!(reopened.get_pending_reanalysis("t1").unwrap().is_none());
+
+    // UI preferences roundtrip across reopen.
+    let prefs = UiPreferences {
+        reduced_motion: true,
+        high_contrast: true,
+        label_scale: 1.25,
+    };
+    reopened.save_ui_preferences(&prefs).unwrap();
+    assert_eq!(reopened.load_ui_preferences().unwrap(), prefs);
+}

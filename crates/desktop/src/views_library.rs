@@ -1,16 +1,14 @@
 //! Library browser, folder/file importer, analysis queue controls, search/filter,
 //! range fit comparison, and extreme-note jump-to-audio (LIB-01..04, FIT-01).
 
-use std::sync::atomic::Ordering;
-
 use egui::Ui;
 use rusty_voice_analysis::{AnalysisInputMode, AnalysisJobState};
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::midi_to_note_name;
 
-use crate::app::RustyVoiceApp;
+use crate::controller::AppController;
 
-pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
+pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
     // Action toolbar
     ui.horizontal_wrapped(|ui| {
         if ui.button("Add Files…").clicked()
@@ -18,39 +16,39 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                 .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
                 .pick_files()
         {
-            app.handle_import_paths(&files);
+            ctrl.handle_import_paths(&files);
         }
         if ui.button("Scan Folder…").clicked()
             && let Some(folder) = rfd::FileDialog::new().pick_folder()
         {
-            app.handle_import_paths(&[folder]);
+            ctrl.handle_import_paths(&[folder]);
         }
         if ui.button("Rescan Missing").clicked() {
-            app.run_rescan();
+            ctrl.run_rescan();
         }
         if ui.button("Create Demo Warmup Track").clicked() {
-            app.create_and_import_demo_track();
+            ctrl.create_and_import_demo_track(None);
         }
 
         ui.separator();
         ui.label("Import Analysis Mode:");
         ui.selectable_value(
-            &mut app.import_analysis_mode,
+            &mut ctrl.import_analysis_mode,
             AnalysisInputMode::FullMix,
             "Full Mix",
         );
         ui.selectable_value(
-            &mut app.import_analysis_mode,
+            &mut ctrl.import_analysis_mode,
             AnalysisInputMode::IsolatedVocal,
             "Isolated Vocal",
         );
     });
 
-    if !app.import_failures.is_empty() {
+    if !ctrl.import_failures.is_empty() {
         ui.collapsing(
-            format!("Import Failures ({})", app.import_failures.len()),
+            format!("Import Failures ({})", ctrl.import_failures.len()),
             |ui| {
-                for msg in &app.import_failures {
+                for msg in &ctrl.import_failures {
                     ui.colored_label(egui::Color32::from_rgb(245, 120, 120), msg);
                 }
             },
@@ -61,12 +59,13 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
 
     // Search & filter bar (LIB-04)
     ui.horizontal_wrapped(|ui| {
-        ui.label("Search:");
-        ui.text_edit_singleline(&mut app.library_filter.search_query);
+        let search_label = ui.label("Search");
+        ui.text_edit_singleline(&mut ctrl.library_filter.search_query)
+            .labelled_by(search_label.id);
 
         ui.label("Sort:");
         egui::ComboBox::from_id_salt("lib_sort")
-            .selected_text(match app.library_sort {
+            .selected_text(match ctrl.library_sort {
                 LibrarySort::BestFitDesc => "Best Fit %",
                 LibrarySort::OriginalFitDesc => "Original Fit %",
                 LibrarySort::TitleAsc => "Title A–Z",
@@ -75,19 +74,19 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
-                    &mut app.library_sort,
+                    &mut ctrl.library_sort,
                     LibrarySort::BestFitDesc,
                     "Best Fit %",
                 );
                 ui.selectable_value(
-                    &mut app.library_sort,
+                    &mut ctrl.library_sort,
                     LibrarySort::OriginalFitDesc,
                     "Original Fit %",
                 );
-                ui.selectable_value(&mut app.library_sort, LibrarySort::TitleAsc, "Title A–Z");
-                ui.selectable_value(&mut app.library_sort, LibrarySort::ArtistAsc, "Artist A–Z");
+                ui.selectable_value(&mut ctrl.library_sort, LibrarySort::TitleAsc, "Title A–Z");
+                ui.selectable_value(&mut ctrl.library_sort, LibrarySort::ArtistAsc, "Artist A–Z");
                 ui.selectable_value(
-                    &mut app.library_sort,
+                    &mut ctrl.library_sort,
                     LibrarySort::HighestNoteAsc,
                     "Highest Note",
                 );
@@ -95,7 +94,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
 
         ui.label("Status:");
         egui::ComboBox::from_id_salt("lib_status")
-            .selected_text(match app.library_filter.status_filter {
+            .selected_text(match ctrl.library_filter.status_filter {
                 None => "All",
                 Some(TrackAnalysisStatus::Ready) => "Ready",
                 Some(TrackAnalysisStatus::NeedsReview) => "Needs Review",
@@ -106,41 +105,41 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                 Some(TrackAnalysisStatus::Failed) => "Failed",
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.library_filter.status_filter, None, "All");
+                ui.selectable_value(&mut ctrl.library_filter.status_filter, None, "All");
                 ui.selectable_value(
-                    &mut app.library_filter.status_filter,
+                    &mut ctrl.library_filter.status_filter,
                     Some(TrackAnalysisStatus::Ready),
                     "Ready",
                 );
                 ui.selectable_value(
-                    &mut app.library_filter.status_filter,
+                    &mut ctrl.library_filter.status_filter,
                     Some(TrackAnalysisStatus::NeedsReview),
                     "Needs Review",
                 );
                 ui.selectable_value(
-                    &mut app.library_filter.status_filter,
+                    &mut ctrl.library_filter.status_filter,
                     Some(TrackAnalysisStatus::NoReliableVocals),
                     "No Reliable Vocals",
                 );
                 ui.selectable_value(
-                    &mut app.library_filter.status_filter,
+                    &mut ctrl.library_filter.status_filter,
                     Some(TrackAnalysisStatus::Unanalysed),
                     "Unanalysed",
                 );
             });
 
-        ui.checkbox(&mut app.library_filter.only_available, "Available Only");
+        ui.checkbox(&mut ctrl.library_filter.only_available, "Available Only");
     });
 
     ui.separator();
 
     // Background Analysis Queue strip (LIB-03)
-    if !app.analysis_queue.jobs().is_empty() {
+    if !ctrl.analysis_queue.jobs().is_empty() {
         ui.collapsing(
             format!(
                 "Analysis Queue ({} active/pending, {})",
-                app.analysis_queue.pending_count(),
-                if app.analysis_queue.is_paused() {
+                ctrl.analysis_queue.pending_count(),
+                if ctrl.analysis_queue.is_paused() {
                     "Paused"
                 } else {
                     "Running"
@@ -148,7 +147,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
             ),
             |ui| {
                 ui.horizontal(|ui| {
-                    let paused = app.analysis_queue.is_paused();
+                    let paused = ctrl.analysis_queue.is_paused();
                     if ui
                         .button(if paused {
                             "Resume Queue"
@@ -157,11 +156,11 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                         })
                         .clicked()
                     {
-                        app.analysis_queue.set_paused(!paused);
+                        ctrl.set_queue_paused(!paused);
                     }
                 });
 
-                let jobs_snapshot: Vec<_> = app.analysis_queue.jobs().iter().cloned().collect();
+                let jobs_snapshot: Vec<_> = ctrl.analysis_queue.jobs().iter().cloned().collect();
                 for job in jobs_snapshot {
                     ui.horizontal(|ui| {
                         ui.label(&job.track_title);
@@ -169,10 +168,10 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                             AnalysisJobState::Pending => {
                                 ui.weak("Pending");
                                 if ui.small_button("Prioritize").clicked() {
-                                    app.analysis_queue.prioritize(&job.track_id);
+                                    ctrl.prioritize_job(&job.track_id);
                                 }
                                 if ui.small_button("Cancel").clicked() {
-                                    app.analysis_queue.cancel(&job.track_id);
+                                    ctrl.cancel_job(&job.track_id);
                                 }
                             }
                             AnalysisJobState::Running { progress } => {
@@ -181,10 +180,8 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                                         .desired_width(140.0)
                                         .show_percentage(),
                                 );
-                                if ui.small_button("Cancel").clicked()
-                                    && let Some(flag) = app.cancel_flags.get(&job.track_id)
-                                {
-                                    flag.store(true, Ordering::Release);
+                                if ui.small_button("Cancel").clicked() {
+                                    ctrl.cancel_job(&job.track_id);
                                 }
                             }
                             AnalysisJobState::Failed { error } => {
@@ -193,7 +190,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                                     format!("Failed: {error}"),
                                 );
                                 if ui.small_button("Retry").clicked() {
-                                    app.analysis_queue.retry(&job.track_id);
+                                    ctrl.retry_job(&job.track_id);
                                 }
                             }
                             AnalysisJobState::Completed => {
@@ -202,7 +199,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                             AnalysisJobState::Cancelled => {
                                 ui.weak("Cancelled");
                                 if ui.small_button("Retry").clicked() {
-                                    app.analysis_queue.retry(&job.track_id);
+                                    ctrl.retry_job(&job.track_id);
                                 }
                             }
                         }
@@ -213,7 +210,8 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
         ui.separator();
     }
 
-    let visible = filter_and_sort_tracks(&app.track_items, &app.library_filter, app.library_sort);
+    let visible =
+        filter_and_sort_tracks(&ctrl.track_items, &ctrl.library_filter, ctrl.library_sort);
 
     // Split left catalogue list + right fit & range inspector
     ui.columns(2, |cols| {
@@ -228,14 +226,17 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                 .show(&mut cols[0], |ui| {
                     for item in &visible {
                         let is_selected =
-                            app.selected_track_id.as_deref() == Some(item.track.id.as_str());
+                            ctrl.selected_track_id.as_deref() == Some(item.track.id.as_str());
                         let fit_badge = match &item.fit_summary {
                             Some(f) if f.withheld_reason.is_none() => {
                                 let orig = (f.original.fit_ratio * 100.0).round() as i32;
                                 if let Some(sug) = &f.suggested {
                                     let best = (sug.fit_ratio * 100.0).round() as i32;
                                     if sug.semitone_shift != 0 {
-                                        format!("Fit {orig}% -> {best}% ({:+} st)", sug.semitone_shift)
+                                        format!(
+                                            "Fit {orig}% -> {best}% ({:+} st)",
+                                            sug.semitone_shift
+                                        )
                                     } else {
                                         format!("Fit {orig}%")
                                     }
@@ -257,9 +258,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                         );
 
                         if ui.selectable_label(is_selected, label).clicked() {
-                            app.selected_track_id = Some(item.track.id.clone());
-                            // Selecting a pending track moves it ahead of the queue (Core Journey 1 / LIB-03).
-                            app.analysis_queue.prioritize(&item.track.id);
+                            ctrl.select_track(item.track.id.clone());
                         }
                     }
                 });
@@ -267,14 +266,16 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
 
         // Right Column: Selected Track Inspector (FIT-01, LIB-02, LIB-04)
         cols[1].heading("Track Range & Fit Inspector");
-        let selected_item = app
+        let selected_item = ctrl
             .selected_track_id
             .as_deref()
             .and_then(|id| visible.iter().find(|i| i.track.id == id))
             .cloned();
 
         let Some(item) = selected_item else {
-            cols[1].weak("Select a track to inspect its detected range, sustained extremes, and key fit.");
+            cols[1].weak(
+                "Select a track to inspect its detected range, sustained extremes, and key fit.",
+            );
             return;
         };
 
@@ -298,13 +299,13 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                 .add_enabled(item.track.available, egui::Button::new("▶ Start Practice"))
                 .clicked()
             {
-                app.open_track_for_practice(&item.track.id, None);
+                ctrl.open_track_for_practice(&item.track.id, None);
             }
             if ui.button("Re-analyse (Full Mix)").clicked() {
-                app.enqueue_analysis(&item.track, AnalysisInputMode::FullMix, 50);
+                ctrl.enqueue_analysis(&item.track, AnalysisInputMode::FullMix, 50);
             }
             if ui.button("Re-analyse (Isolated)").clicked() {
-                app.enqueue_analysis(&item.track, AnalysisInputMode::IsolatedVocal, 50);
+                ctrl.enqueue_analysis(&item.track, AnalysisInputMode::IsolatedVocal, 50);
             }
             if !item.track.available
                 && ui.button("Relink File…").clicked()
@@ -312,28 +313,22 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                     .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
                     .pick_file()
             {
-                let _ = app
-                    .db
-                    .relink_track(&item.track.id, &new_path.to_string_lossy());
-                app.refresh_library();
+                ctrl.relink_track(&item.track.id, &new_path);
             }
             if ui.button("Delete Track Data").clicked() {
-                let _ = app.db.delete_track_data(&item.track.id);
-                app.selected_track_id = None;
-                app.refresh_library();
+                ctrl.delete_track_data(&item.track.id);
             }
         });
 
         ui.separator();
 
-        // Subjective comfort rating (Section 5: range fit alone doesn't capture breath/register comfort)
+        // Subjective comfort rating (Section 5)
         ui.horizontal(|ui| {
             ui.label("Subjective Comfort Rating:");
             for stars in 1..=5_u8 {
                 let active = item.track.subjective_comfort_rating == Some(stars);
                 if ui.selectable_label(active, format!("{stars}★")).clicked() {
-                    let _ = app.db.set_track_comfort_rating(&item.track.id, Some(stars));
-                    app.refresh_library();
+                    ctrl.set_track_comfort_rating(&item.track.id, Some(stars));
                 }
             }
         });
@@ -354,7 +349,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                         ))
                         .clicked()
                     {
-                        app.open_track_for_practice(&item.track.id, Some(low.timestamp_sec));
+                        ctrl.open_track_for_practice(&item.track.id, Some(low.timestamp_sec));
                     }
                     if ui
                         .button(format!(
@@ -364,7 +359,7 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                         ))
                         .clicked()
                     {
-                        app.open_track_for_practice(&item.track.id, Some(high.timestamp_sec));
+                        ctrl.open_track_for_practice(&item.track.id, Some(high.timestamp_sec));
                     }
                 });
             } else {
@@ -431,15 +426,21 @@ pub fn show_library_view(app: &mut RustyVoiceApp, ui: &mut Ui) {
                                 ui.weak(format!("Equal alternatives: {}", alts.join(", ")));
                             }
                             if ui.button("Practice in Suggested Key").clicked() {
-                                let shift = sug.semitone_shift;
-                                app.open_track_for_practice(&item.track.id, None);
-                                app.audio.send(rusty_voice_audio::AudioCommand::SetSemitoneShift(shift));
+                                ctrl.open_track_for_practice_with_shift(
+                                    &item.track.id,
+                                    None,
+                                    Some(sug.semitone_shift),
+                                );
                             }
                         }
                     });
                 });
             }
-        } else if app.active_profile().and_then(|p| p.comfortable_range).is_none() {
+        } else if ctrl
+            .active_profile()
+            .and_then(|p| p.comfortable_range)
+            .is_none()
+        {
             ui.weak("Set your comfortable vocal range in Profile & Range to see personal fit and key suggestions.");
         }
     });

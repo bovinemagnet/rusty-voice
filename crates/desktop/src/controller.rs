@@ -1,0 +1,2088 @@
+//! Framework-independent application controller orchestrating SQLite persistence,
+//! audio commands/events, background workers, practice sessions, melody editing,
+//! and singer profiles without requiring an OS window or audio hardware (Plan 1).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rusty_voice_analysis::{
+    AnalysisInputMode, AnalysisQueue, MelodyEditor, MelodyRevision, ReanalysisReview,
+};
+use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventory, MicStatus};
+use rusty_voice_library::{
+    AttemptRecord, AttemptSettingsSnapshot, CalibrationRecord, DecodedAudio, LibraryDb,
+    LibraryFilter, LibrarySort, PracticePreset, ReanalysisPublishMode, ScannedImportBatch,
+    StemCache, TrackAnalysisStatus, TrackListItem, TrackRecord, UiPreferences,
+    commit_scanned_batch, rescan_library,
+};
+use rusty_voice_scoring::{
+    AttemptFault, Difficulty, NoteEvent, PhraseScoreSummary, PitchFrame, RangeExerciseState,
+    ScoringConfig, SingerProfile, SingerSample, VocalRange, compute_fit_summary,
+    compute_range_summary, detect_playback_leakage, midi_to_note_name, parse_note_name,
+    score_phrase,
+};
+use rusty_voice_transport::{AudioSource, LoopRegion, PracticeMode};
+
+use crate::piano_roll::{PianoRollViewState, TracePoint};
+use crate::ports::{
+    AnalysisRequest, AudioPort, ClockPort, DecodeRequest, ImportRequest, SystemClock, WorkerEvent,
+    WorkerPort,
+};
+use crate::worker::BackgroundWorker;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveTab {
+    Library,
+    Practice,
+    Profile,
+    Audio,
+}
+
+/// Explicit practice session lifecycle state (AUD-02/04, PRA-01..04, SCO-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    Idle,
+    LoadingTrack,
+    ListenOnly,
+    CountIn,
+    ActiveScoring,
+    Paused,
+    Interrupted,
+}
+
+pub struct AppController {
+    pub active_tab: ActiveTab,
+    pub session_state: SessionState,
+    pub db: LibraryDb,
+    pub stem_cache: StemCache,
+    pub audio: Box<dyn AudioPort>,
+    pub worker: Box<dyn WorkerPort>,
+    pub clock: Box<dyn ClockPort>,
+
+    pub analysis_queue: AnalysisQueue,
+    pub cancel_flags: HashMap<String, Arc<AtomicBool>>,
+    active_job_tokens: HashMap<String, u64>,
+    next_job_id: u64,
+
+    // Async I/O tracking (non-blocking imports & track decoding)
+    next_io_request_id: u64,
+    active_import_request: Option<(u64, Arc<AtomicBool>)>,
+    active_decode_request: Option<(u64, String, Arc<AtomicBool>)>,
+    pending_shift_after_decode: Option<i8>,
+    pub loading_track_id: Option<String>,
+    pub import_in_progress: bool,
+
+    // Cached library & profile state
+    pub profiles: Vec<SingerProfile>,
+    pub active_profile_id: String,
+    pub track_items: Vec<TrackListItem>,
+    pub selected_track_id: Option<String>,
+    pub library_filter: LibraryFilter,
+    pub library_sort: LibrarySort,
+    pub import_analysis_mode: AnalysisInputMode,
+    pub status_banner: Option<String>,
+    pub last_error: Option<String>,
+    pub import_failures: Vec<String>,
+
+    // Active practice session
+    pub loaded_track: Option<TrackRecord>,
+    pub loaded_analysis_id: Option<String>,
+    pub loaded_revision: Option<MelodyRevision>,
+    pub melody_editor: Option<MelodyEditor>,
+    pub loaded_raw_contour: Vec<PitchFrame>,
+    pub loaded_has_stems: bool,
+    pub reanalysis_review: Option<(String, ReanalysisReview)>,
+    pub show_melody_editor: bool,
+    pub audition_vocal_only: bool,
+
+    pub piano_roll: PianoRollViewState,
+    pub overview_drag_anchor: Option<f64>,
+    pub difficulty: Difficulty,
+    pub active_loop: Option<LoopRegion>,
+    pub count_in_enabled: bool,
+    pub loop_preset_name: String,
+    pub saved_presets: Vec<PracticePreset>,
+    pub track_attempts: Vec<AttemptRecord>,
+
+    // Live pass trace & scoring
+    pub current_generation_id: u64,
+    pub last_finalized_generation_id: Option<u64>,
+    pub live_trace: Vec<TracePoint>,
+    pub pass_samples: Vec<SingerSample>,
+    leakage_samples: Vec<SingerSample>,
+    pub pass_faults: Vec<AttemptFault>,
+    pub last_score_summary: Option<PhraseScoreSummary>,
+    pub playback_leakage_warning: bool,
+    pub device_loss_banner: Option<String>,
+
+    // Audio telemetry & device inventory
+    pub devices: DeviceInventory,
+    pub selected_output_id: Option<String>,
+    pub selected_input_id: Option<String>,
+    pub selected_input_channel: u16,
+    pub telemetry: AudioTelemetry,
+    pub calibration_status_msg: Option<String>,
+    pub manual_offset_ms_ui: f64,
+    pub monitoring_enabled_ui: bool,
+    pub monitoring_gain_ui: f32,
+
+    // Profile & guided range exercise UI state
+    pub new_profile_name: String,
+    pub manual_low_text: String,
+    pub manual_high_text: String,
+    pub range_exercise: Option<RangeExerciseState>,
+    pub range_exercise_start_text: String,
+
+    // Privacy / diagnostic controls
+    pub cache_budget_mb: u64,
+    pub confirm_delete_all: bool,
+    pub last_diagnostic_preview: Option<String>,
+}
+
+impl AppController {
+    /// Production constructor using local app-data SQLite, stem cache, CPAL audio,
+    /// and bounded background worker threads.
+    pub fn new_default() -> Self {
+        let data_dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("rusty-voice");
+        let db_path = data_dir.join("library.sqlite");
+        let cache_dir = data_dir.join("disposable_stem_cache");
+
+        let mut startup_err = None;
+        let db = match LibraryDb::open(&db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                startup_err = Some(format!(
+                    "Failed to open library database at {}: {e}. Running with temporary session storage.",
+                    db_path.display()
+                ));
+                LibraryDb::open_in_memory().expect("failed to open fallback SQLite")
+            }
+        };
+        let stem_cache =
+            StemCache::open(cache_dir, 512 * 1024 * 1024).expect("failed to initialize stem cache");
+        let audio = Box::new(rusty_voice_audio::AudioEngine::spawn());
+        let worker = Box::new(BackgroundWorker::spawn(stem_cache.clone()));
+        let clock = Box::new(SystemClock);
+
+        let mut ctrl = Self::new_with_ports(db, stem_cache, audio, worker, clock);
+        if startup_err.is_some() {
+            ctrl.last_error = startup_err;
+        }
+        ctrl
+    }
+
+    /// Headless constructor with injectable ports for deterministic tests without
+    /// hardware, OS windows, or user files (Plan 1).
+    pub fn new_with_ports(
+        db: LibraryDb,
+        stem_cache: StemCache,
+        audio: Box<dyn AudioPort>,
+        worker: Box<dyn WorkerPort>,
+        clock: Box<dyn ClockPort>,
+    ) -> Self {
+        let mut last_error = None;
+
+        // Ensure at least one default singer profile exists (range starts unset so skip works).
+        let mut profiles = match db.list_profiles() {
+            Ok(p) => p,
+            Err(e) => {
+                last_error = Some(format!("Failed to load singer profiles: {e}"));
+                Vec::new()
+            }
+        };
+        if profiles.is_empty() {
+            let default_profile = SingerProfile::new(clock.next_id(), "Default Singer");
+            if let Err(e) = db.upsert_profile(&default_profile) {
+                last_error = Some(format!("Failed to persist default singer profile: {e}"));
+            }
+            profiles.push(default_profile);
+        }
+        let active_profile_id = profiles[0].id.clone();
+
+        // Single-worker scheduler matches one analysis worker thread (Plan 3).
+        let mut analysis_queue = AnalysisQueue::new(1);
+        match db.load_pending_queue_jobs() {
+            Ok(saved_jobs) => {
+                for job in saved_jobs {
+                    analysis_queue.enqueue(job.track_id, job.track_title, job.mode, job.priority);
+                }
+            }
+            Err(e) => {
+                last_error = Some(format!("Failed to load pending analysis queue: {e}"));
+            }
+        }
+        analysis_queue.recover_after_restart();
+
+        let devices = audio.list_devices();
+
+        let initial_telemetry = AudioTelemetry {
+            playing: false,
+            position_sec: 0.0,
+            duration_sec: 0.0,
+            generation_id: 1,
+            count_in_active: false,
+            reference_tone_active: false,
+            semitone_shift: 0,
+            mode: PracticeMode::SingAlong,
+            guide_vocal_level: 1.0,
+            master_volume: 0.85,
+            mic_status: MicStatus::Inactive,
+            input_rms: 0.0,
+            input_peak: 0.0,
+            input_clipped: false,
+            latest_pitch: None,
+            monitoring_enabled: false,
+            monitoring_gain: 0.5,
+            output_device_name: "Default Output".into(),
+            output_sample_rate_hz: 48_000,
+            output_likely_bluetooth: false,
+            underrun_count: 0,
+            overrun_count: 0,
+            route_signature: None,
+            calibrated: false,
+            measured_offset_ms: 0.0,
+            manual_offset_ms: 0.0,
+        };
+
+        let cache_budget_mb = (stem_cache.budget_bytes() / (1024 * 1024)).max(16);
+
+        // Restore persisted UI accessibility preferences (reduced motion, high contrast, label scale).
+        let mut piano_roll = PianoRollViewState::default();
+        if let Ok(prefs) = db.load_ui_preferences() {
+            piano_roll.reduced_motion = prefs.reduced_motion;
+            piano_roll.high_contrast = prefs.high_contrast;
+            piano_roll.label_scale = prefs.label_scale.clamp(0.85, 1.5);
+        }
+
+        // Restore any pending reanalysis review that survived an app restart (Plan 3 Slice 4).
+        let mut restored_review = None;
+        if let Ok(pendings) = db.list_pending_reanalyses() {
+            for p in pendings {
+                if let Ok(Some(existing_rev)) = db.get_latest_melody_revision(&p.track_id)
+                    && existing_rev.user_modified
+                {
+                    let review = ReanalysisReview::prepare(&existing_rev, p.result.notes);
+                    if review.requires_user_confirmation {
+                        restored_review = Some((p.track_id, review));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut ctrl = Self {
+            active_tab: ActiveTab::Library,
+            session_state: SessionState::Idle,
+            db,
+            stem_cache,
+            audio,
+            worker,
+            clock,
+            analysis_queue,
+            cancel_flags: HashMap::new(),
+            active_job_tokens: HashMap::new(),
+            next_job_id: 1,
+            next_io_request_id: 1,
+            active_import_request: None,
+            active_decode_request: None,
+            pending_shift_after_decode: None,
+            loading_track_id: None,
+            import_in_progress: false,
+            profiles,
+            active_profile_id,
+            track_items: Vec::new(),
+            selected_track_id: None,
+            library_filter: LibraryFilter::default(),
+            library_sort: LibrarySort::BestFitDesc,
+            import_analysis_mode: AnalysisInputMode::FullMix,
+            status_banner: None,
+            last_error,
+            import_failures: Vec::new(),
+            loaded_track: None,
+            loaded_analysis_id: None,
+            loaded_revision: None,
+            melody_editor: None,
+            loaded_raw_contour: Vec::new(),
+            loaded_has_stems: false,
+            reanalysis_review: restored_review,
+            show_melody_editor: false,
+            audition_vocal_only: false,
+            piano_roll,
+            overview_drag_anchor: None,
+            difficulty: Difficulty::Standard,
+            active_loop: None,
+            count_in_enabled: true,
+            loop_preset_name: "Chorus Loop".into(),
+            saved_presets: Vec::new(),
+            track_attempts: Vec::new(),
+            current_generation_id: 1,
+            last_finalized_generation_id: None,
+            live_trace: Vec::new(),
+            pass_samples: Vec::new(),
+            leakage_samples: Vec::new(),
+            pass_faults: Vec::new(),
+            last_score_summary: None,
+            playback_leakage_warning: false,
+            device_loss_banner: None,
+            devices,
+            selected_output_id: None,
+            selected_input_id: None,
+            selected_input_channel: 0,
+            telemetry: initial_telemetry,
+            calibration_status_msg: None,
+            manual_offset_ms_ui: 0.0,
+            monitoring_enabled_ui: false,
+            monitoring_gain_ui: 0.5,
+            new_profile_name: String::new(),
+            manual_low_text: "A2".into(),
+            manual_high_text: "C4".into(),
+            range_exercise: None,
+            range_exercise_start_text: "G3".into(),
+            cache_budget_mb,
+            confirm_delete_all: false,
+            last_diagnostic_preview: None,
+        };
+        ctrl.audio.send(AudioCommand::SetCountIn(true));
+        ctrl.refresh_library();
+        ctrl.sync_manual_range_fields();
+        ctrl
+    }
+
+    fn record_error(&mut self, context: &str, err: impl std::fmt::Display) {
+        self.last_error = Some(format!("{context}: {err}"));
+    }
+
+    pub fn clear_error(&mut self) {
+        self.last_error = None;
+    }
+
+    pub fn set_active_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+            self.sync_mic_lifecycle();
+        }
+    }
+
+    pub fn active_profile(&self) -> Option<&SingerProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.id == self.active_profile_id)
+    }
+
+    pub fn active_profile_mut(&mut self) -> Option<&mut SingerProfile> {
+        self.profiles
+            .iter_mut()
+            .find(|p| p.id == self.active_profile_id)
+    }
+
+    pub fn sync_manual_range_fields(&mut self) {
+        if let Some(r) = self.active_profile().and_then(|p| p.comfortable_range) {
+            self.manual_low_text = midi_to_note_name(r.low_midi);
+            self.manual_high_text = midi_to_note_name(r.high_midi);
+        }
+    }
+
+    /// Refreshes library items from SQLite; on read error, keeps the last good
+    /// in-memory list and surfaces an actionable error instead of clearing it (Plan 1).
+    pub fn refresh_library(&mut self) {
+        let comfortable = self.active_profile().and_then(|p| p.comfortable_range);
+        let tracks = match self.db.list_tracks() {
+            Ok(t) => t,
+            Err(e) => {
+                self.record_error("Failed to load library tracks", e);
+                return;
+            }
+        };
+        let mut items = Vec::with_capacity(tracks.len());
+        for t in tracks {
+            let notes = match self.db.get_latest_melody_revision(&t.id) {
+                Ok(rev) => rev.map(|r| r.notes),
+                Err(e) => {
+                    self.record_error("Failed to read melody revision", e);
+                    None
+                }
+            };
+            let range_summary = notes.as_deref().map(compute_range_summary);
+            let fit_summary = notes
+                .as_deref()
+                .zip(comfortable)
+                .map(|(n, r)| compute_fit_summary(n, r));
+            items.push(TrackListItem {
+                track: t,
+                range_summary,
+                fit_summary,
+            });
+        }
+        self.track_items = items;
+    }
+
+    pub fn enqueue_analysis(
+        &mut self,
+        track: &TrackRecord,
+        mode: AnalysisInputMode,
+        priority: u32,
+    ) {
+        if let Err(e) = self
+            .db
+            .set_track_analysis_status(&track.id, TrackAnalysisStatus::Queued)
+        {
+            self.record_error("Failed to mark track as queued", e);
+            return;
+        }
+        self.analysis_queue
+            .enqueue(&track.id, &track.title, mode, priority);
+        if let Some(job) = self
+            .analysis_queue
+            .jobs()
+            .iter()
+            .find(|j| j.track_id == track.id)
+            && let Err(e) = self.db.persist_queue_job(job)
+        {
+            self.record_error("Failed to persist analysis queue job", e);
+        }
+    }
+
+    pub fn set_queue_paused(&mut self, paused: bool) {
+        self.analysis_queue.set_paused(paused);
+    }
+
+    pub fn prioritize_job(&mut self, track_id: &str) {
+        if self.analysis_queue.prioritize(track_id)
+            && let Some(job) = self
+                .analysis_queue
+                .jobs()
+                .iter()
+                .find(|j| j.track_id == track_id)
+                .cloned()
+            && let Err(e) = self.db.persist_queue_job(&job)
+        {
+            self.record_error("Failed to persist prioritized job", e);
+        }
+    }
+
+    pub fn cancel_job(&mut self, track_id: &str) {
+        if let Some(flag) = self.cancel_flags.get(track_id) {
+            flag.store(true, Ordering::Release);
+        }
+        self.active_job_tokens.remove(track_id);
+        self.analysis_queue.cancel(track_id);
+        if let Err(e) = self.db.remove_queue_job(track_id) {
+            self.record_error("Failed to remove cancelled queue job", e);
+        }
+        if let Err(e) = self
+            .db
+            .set_track_analysis_status(track_id, TrackAnalysisStatus::Unanalysed)
+        {
+            self.record_error("Failed to reset cancelled track status", e);
+        }
+    }
+
+    pub fn retry_job(&mut self, track_id: &str) {
+        if self.analysis_queue.retry(track_id) {
+            if let Err(e) = self
+                .db
+                .set_track_analysis_status(track_id, TrackAnalysisStatus::Queued)
+            {
+                self.record_error("Failed to update retried track status", e);
+            }
+            if let Some(job) = self
+                .analysis_queue
+                .jobs()
+                .iter()
+                .find(|j| j.track_id == track_id)
+                .cloned()
+                && let Err(e) = self.db.persist_queue_job(&job)
+            {
+                self.record_error("Failed to persist retried queue job", e);
+            }
+        }
+    }
+
+    pub fn pump_analysis_queue(&mut self) {
+        self.analysis_queue
+            .set_practicing(self.active_tab == ActiveTab::Practice && self.telemetry.playing);
+        while let Some(job) = self.analysis_queue.claim_next_pending() {
+            let track = match self.db.get_track(&job.track_id) {
+                Ok(Some(t)) => t,
+                Ok(None) => {
+                    self.analysis_queue
+                        .mark_failed(&job.track_id, "Track not found");
+                    continue;
+                }
+                Err(e) => {
+                    self.record_error("Failed to load track for analysis", e);
+                    self.analysis_queue.retry(&job.track_id);
+                    break;
+                }
+            };
+            let job_id = self.next_job_id;
+            self.next_job_id += 1;
+            let flag = Arc::new(AtomicBool::new(false));
+            let req = AnalysisRequest {
+                job_id,
+                track_id: track.id.clone(),
+                source_path: PathBuf::from(&track.source_path),
+                content_hash: track.content_hash.clone(),
+                mode: job.mode,
+                cancel_flag: Arc::clone(&flag),
+            };
+            match self.worker.submit_analysis(req) {
+                Ok(()) => {
+                    self.cancel_flags.insert(track.id.clone(), flag);
+                    self.active_job_tokens.insert(track.id.clone(), job_id);
+                    if let Err(e) = self
+                        .db
+                        .set_track_analysis_status(&track.id, TrackAnalysisStatus::Analysing)
+                    {
+                        self.record_error("Failed to update analysing status", e);
+                    }
+                    if let Err(e) = self.db.persist_queue_job(&job) {
+                        self.record_error("Failed to persist running queue job", e);
+                    }
+                }
+                Err(_) => {
+                    // Bounded queue full: leave job pending for next poll cycle.
+                    self.analysis_queue.retry(&track.id);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Submits files or folders to be scanned, hashed, and probed off the UI thread (Plan 3).
+    pub fn handle_import_paths(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let req_id = self.next_io_request_id;
+        self.next_io_request_id += 1;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let req = ImportRequest {
+            request_id: req_id,
+            paths: paths.to_vec(),
+            cancel_flag: Arc::clone(&cancel_flag),
+        };
+        match self.worker.submit_import(req) {
+            Ok(()) => {
+                self.active_import_request = Some((req_id, cancel_flag));
+                self.import_in_progress = true;
+                self.status_banner = Some("Scanning and probing audio files…".into());
+            }
+            Err(_) => {
+                self.record_error(
+                    "Import queue busy",
+                    "Please wait for the current scan to finish and retry.",
+                );
+            }
+        }
+    }
+
+    /// Commits a scanned import batch into SQLite (used when background scan completes
+    /// or directly in deterministic tests).
+    pub fn commit_import_batch(&mut self, batch: ScannedImportBatch) {
+        self.import_failures.clear();
+        match commit_scanned_batch(&self.db, batch) {
+            Ok(report) => {
+                for track in &report.imported {
+                    self.enqueue_analysis(track, self.import_analysis_mode, 1);
+                }
+                for fail in &report.failures {
+                    self.import_failures.push(format!(
+                        "{}: {}",
+                        fail.path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("file"),
+                        fail.reason
+                    ));
+                }
+                self.status_banner = Some(format!(
+                    "Imported {} tracks ({} unchanged, {} unsupported ignored, {} failed).",
+                    report.imported.len(),
+                    report.skipped_unchanged,
+                    report.ignored_unsupported,
+                    report.failures.len()
+                ));
+                self.refresh_library();
+            }
+            Err(e) => {
+                self.record_error("Import persistence error", e);
+            }
+        }
+    }
+
+    pub fn run_rescan(&mut self) {
+        match rescan_library(&self.db) {
+            Ok((avail, missing)) => {
+                self.status_banner = Some(format!(
+                    "Library rescan complete: {avail} available, {missing} missing (records preserved)."
+                ));
+                self.refresh_library();
+            }
+            Err(e) => {
+                self.record_error("Rescan failed", e);
+            }
+        }
+    }
+
+    pub fn select_track(&mut self, track_id: String) {
+        self.selected_track_id = Some(track_id.clone());
+        self.prioritize_job(&track_id);
+    }
+
+    pub fn relink_track(&mut self, track_id: &str, new_path: &Path) {
+        match self.db.relink_track(track_id, &new_path.to_string_lossy()) {
+            Ok(true) => {
+                self.status_banner = Some("Track file relinked cleanly.".into());
+                self.refresh_library();
+            }
+            Ok(false) => {
+                self.record_error("Relink failed", "Track record no longer exists.");
+            }
+            Err(e) => {
+                self.record_error("Failed to relink track", e);
+            }
+        }
+    }
+
+    pub fn delete_track_data(&mut self, track_id: &str) {
+        // Cancel any running/queued analysis before deleting so late completions cannot resurrect it.
+        if let Some(flag) = self.cancel_flags.remove(track_id) {
+            flag.store(true, Ordering::Release);
+        }
+        self.active_job_tokens.remove(track_id);
+        self.analysis_queue.cancel(track_id);
+        if let Some((_, active_tid, flag)) = &self.active_decode_request
+            && active_tid == track_id
+        {
+            flag.store(true, Ordering::Release);
+            self.active_decode_request = None;
+            self.loading_track_id = None;
+        }
+        match self.db.delete_track_data(track_id) {
+            Ok(()) => {
+                if self.selected_track_id.as_deref() == Some(track_id) {
+                    self.selected_track_id = None;
+                }
+                if self.loaded_track.as_ref().is_some_and(|t| t.id == track_id) {
+                    self.loaded_track = None;
+                    self.loaded_analysis_id = None;
+                    self.loaded_revision = None;
+                    self.melody_editor = None;
+                    self.loaded_raw_contour.clear();
+                    self.session_state = SessionState::Idle;
+                }
+                self.refresh_library();
+            }
+            Err(e) => {
+                self.record_error("Failed to delete track data", e);
+            }
+        }
+    }
+
+    pub fn set_track_comfort_rating(&mut self, track_id: &str, rating: Option<u8>) {
+        if let Err(e) = self.db.set_track_comfort_rating(track_id, rating) {
+            self.record_error("Failed to save comfort rating", e);
+            return;
+        }
+        self.refresh_library();
+    }
+
+    /// Generates a built-in rights-cleared demo WAV vocal track so first-time
+    /// users can immediately experience the full import -> analysis -> practice journey.
+    pub fn create_and_import_demo_track(&mut self, target_dir: Option<&Path>) {
+        let dir = target_dir.map_or_else(
+            || {
+                dirs::data_local_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("rusty-voice")
+                    .join("demo_tracks")
+            },
+            Path::to_path_buf,
+        );
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.record_error("Failed to create demo directory", e);
+            return;
+        }
+        let path = dir.join("Demo_Vocal_Warmup_A3_to_D4.wav");
+
+        let sr = 44_100_u32;
+        let melody_secs: &[(f64, f64, f64)] = &[
+            (0.8, 2.6, 220.0),   // A3
+            (2.8, 4.6, 246.94),  // B3
+            (4.8, 6.6, 261.63),  // C4
+            (6.8, 8.6, 293.66),  // D4
+            (8.8, 10.6, 261.63), // C4
+            (10.8, 12.8, 220.0), // A3
+        ];
+        let total_frames = (13.5 * f64::from(sr)) as usize;
+        let mut pcm_i16 = Vec::with_capacity(total_frames * 2);
+        for i in 0..total_frames {
+            let t = i as f64 / f64::from(sr);
+            let mut vocal = 0.0_f64;
+            for &(s, e, freq) in melody_secs {
+                if t >= s && t <= e {
+                    let env = ((t - s) / 0.04).min(1.0) * ((e - t) / 0.05).min(1.0);
+                    let vib = 1.0 + 0.004 * (2.0 * std::f64::consts::PI * 5.2 * t).sin();
+                    let w = 2.0 * std::f64::consts::PI * freq * vib * t;
+                    vocal = env
+                        * (0.55 * w.sin() + 0.25 * (2.0 * w).sin() + 0.12 * (3.0 * w).sin())
+                        * 0.45;
+                }
+            }
+            let pad_l = 0.08 * (2.0 * std::f64::consts::PI * 164.81 * t).sin();
+            let pad_r = 0.08 * (2.0 * std::f64::consts::PI * 130.81 * t).sin();
+            let l = ((vocal + pad_l).clamp(-0.98, 0.98) * f64::from(i16::MAX)) as i16;
+            let r = ((vocal + pad_r).clamp(-0.98, 0.98) * f64::from(i16::MAX)) as i16;
+            pcm_i16.push(l);
+            pcm_i16.push(r);
+        }
+
+        match write_stereo_wav_i16(&path, sr, &pcm_i16) {
+            Ok(()) => self.handle_import_paths(&[path]),
+            Err(e) => self.record_error("Failed to write demo track", e),
+        }
+    }
+
+    /// Requests asynchronous track decoding off the UI thread so practice opens
+    /// responsively, cancelling any stale earlier open request (LIB-03, LIB-04, Plan 3).
+    pub fn open_track_for_practice(&mut self, track_id: &str, seek_sec: Option<f64>) {
+        self.open_track_for_practice_with_shift(track_id, seek_sec, None);
+    }
+
+    pub fn open_track_for_practice_with_shift(
+        &mut self,
+        track_id: &str,
+        seek_sec: Option<f64>,
+        override_shift: Option<i8>,
+    ) {
+        let track = match self.db.get_track(track_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                self.record_error("Failed to load track metadata", e);
+                return;
+            }
+        };
+        if !track.available {
+            self.status_banner = Some("Track file is missing. Use Relink File first.".into());
+            return;
+        }
+        self.prioritize_job(&track.id);
+
+        // Cancel any previous in-flight decode request so a slower earlier selection
+        // cannot overwrite the newer selection.
+        if let Some((_, _, old_flag)) = self.active_decode_request.take() {
+            old_flag.store(true, Ordering::Release);
+        }
+
+        let req_id = self.next_io_request_id;
+        self.next_io_request_id += 1;
+        let flag = Arc::new(AtomicBool::new(false));
+        let req = DecodeRequest {
+            request_id: req_id,
+            track_id: track.id.clone(),
+            source_path: PathBuf::from(&track.source_path),
+            seek_sec,
+            cancel_flag: Arc::clone(&flag),
+        };
+        match self.worker.submit_decode(req) {
+            Ok(()) => {
+                self.active_decode_request = Some((req_id, track.id.clone(), flag));
+                self.pending_shift_after_decode = override_shift;
+                self.loading_track_id = Some(track.id);
+                self.session_state = SessionState::LoadingTrack;
+                self.status_banner = Some(format!("Loading '{}'…", track.title));
+            }
+            Err(_) => {
+                self.record_error(
+                    "Decode queue busy",
+                    "Please wait a moment and open the track again.",
+                );
+            }
+        }
+    }
+
+    /// Completes loading a decoded audio buffer into the practice session.
+    fn finish_open_decoded_track(
+        &mut self,
+        track_id: &str,
+        decoded: DecodedAudio,
+        seek_sec: Option<f64>,
+    ) {
+        let track = match self.db.get_track(track_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => return,
+            Err(e) => {
+                self.record_error("Failed to reload track after decode", e);
+                return;
+            }
+        };
+
+        let mut src = AudioSource::from_stereo(decoded.sample_rate_hz, decoded.stereo_interleaved);
+        src.decoder_padding_frames = decoded.decoder_padding_frames;
+        let mut has_stems = false;
+        let mut raw_contour = Vec::new();
+        let mut analysis_id = None;
+        let mut auto_notes = Vec::new();
+
+        match self.db.get_latest_analysis(&track.id) {
+            Ok(Some(stored)) => {
+                analysis_id = Some(stored.id.clone());
+                raw_contour = stored.result.contour.clone();
+                auto_notes = stored.result.notes.clone();
+                if let Some(stem_path) = stored.stem_cache_path.as_deref()
+                    && let Ok(stems) = self
+                        .stem_cache
+                        .load_stems(Path::new(stem_path), &stored.result.separator_version)
+                    && stems.vocal_mono.len() as i64 == src.total_frames()
+                {
+                    src.vocal_stem_mono = Some(stems.vocal_mono);
+                    src.accompaniment_stereo = Some(stems.accompaniment_stereo);
+                    has_stems = true;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.record_error("Failed to read stored analysis", e),
+        }
+
+        let revision = match self.db.get_latest_melody_revision(&track.id) {
+            Ok(r) => r,
+            Err(e) => {
+                self.record_error("Failed to read latest melody revision", e);
+                None
+            }
+        };
+        let editor = revision
+            .as_ref()
+            .map(|r| MelodyEditor::new(auto_notes, r.notes.clone()));
+
+        self.audio.send(AudioCommand::LoadSource(src));
+        if let Some(sec) = seek_sec {
+            self.audio
+                .send(AudioCommand::SeekSeconds((sec - 1.5).max(0.0)));
+        }
+
+        self.loaded_track = Some(track.clone());
+        self.loaded_analysis_id = analysis_id;
+        self.loaded_revision = revision;
+        self.melody_editor = editor;
+        self.loaded_raw_contour = raw_contour;
+        self.loaded_has_stems = has_stems;
+        self.audition_vocal_only = false;
+        self.active_loop = None;
+        self.live_trace.clear();
+        self.pass_samples.clear();
+        self.leakage_samples.clear();
+        self.pass_faults.clear();
+        self.last_score_summary = None;
+        self.last_finalized_generation_id = None;
+        self.playback_leakage_warning = false;
+        self.loading_track_id = None;
+
+        match self.db.list_presets(&self.active_profile_id, &track.id) {
+            Ok(presets) => self.saved_presets = presets,
+            Err(e) => self.record_error("Failed to load saved presets", e),
+        }
+        match self.db.list_attempts(&self.active_profile_id, &track.id) {
+            Ok(attempts) => self.track_attempts = attempts,
+            Err(e) => self.record_error("Failed to load attempt history", e),
+        }
+
+        if let Some(shift) = self.pending_shift_after_decode.take() {
+            self.telemetry.semitone_shift = shift;
+            self.audio.send(AudioCommand::SetSemitoneShift(shift));
+        } else if let Some(first) = self.saved_presets.first() {
+            self.telemetry.semitone_shift = first.semitone_shift;
+            self.audio
+                .send(AudioCommand::SetSemitoneShift(first.semitone_shift));
+            self.difficulty = first.difficulty;
+        }
+
+        self.active_tab = ActiveTab::Practice;
+        self.session_state = if self.telemetry.mode == PracticeMode::ListenOnly {
+            SessionState::ListenOnly
+        } else {
+            SessionState::Paused
+        };
+        self.status_banner = None;
+        self.sync_mic_lifecycle();
+    }
+
+    /// Starts or stops microphone capture strictly according to AUD-02:
+    /// active only in Audio Setup, Range Exercise, or Sing-Along/Reduced-Vocal practice.
+    pub fn sync_mic_lifecycle(&mut self) {
+        let should_capture = match self.active_tab {
+            ActiveTab::Audio => true,
+            ActiveTab::Profile => self.range_exercise.as_ref().is_some_and(|e| e.active),
+            ActiveTab::Practice => self.telemetry.mode != PracticeMode::ListenOnly,
+            ActiveTab::Library => false,
+        };
+        if should_capture {
+            if matches!(self.telemetry.mic_status, MicStatus::Inactive) {
+                self.audio.send(AudioCommand::StartMicCapture);
+            }
+        } else if matches!(self.telemetry.mic_status, MicStatus::Active { .. }) {
+            self.audio.send(AudioCommand::StopMicCapture);
+        }
+    }
+
+    pub fn active_notes(&self) -> &[NoteEvent] {
+        if let Some(ed) = &self.melody_editor {
+            ed.notes()
+        } else if let Some(rev) = &self.loaded_revision {
+            &rev.notes
+        } else {
+            &[]
+        }
+    }
+
+    // --- Transport & Practice Commands ---
+
+    pub fn play(&mut self) {
+        self.audio.send(AudioCommand::Play);
+    }
+
+    pub fn pause(&mut self) {
+        self.audio.send(AudioCommand::Pause);
+        self.finalize_pass_score(true);
+        if self.session_state != SessionState::Interrupted {
+            self.session_state = if self.telemetry.mode == PracticeMode::ListenOnly {
+                SessionState::ListenOnly
+            } else {
+                SessionState::Paused
+            };
+        }
+    }
+
+    pub fn toggle_play_pause(&mut self) {
+        if self.telemetry.playing {
+            self.pause();
+        } else {
+            self.play();
+        }
+    }
+
+    pub fn restart_phrase(&mut self) {
+        self.audio.send(AudioCommand::RestartPhrase);
+    }
+
+    pub fn seek_seconds(&mut self, sec: f64) {
+        self.audio.send(AudioCommand::SeekSeconds(sec.max(0.0)));
+    }
+
+    pub fn set_loop_region(&mut self, region: Option<LoopRegion>) {
+        self.active_loop = region;
+        self.audio.send(AudioCommand::SetLoopRegion(region));
+    }
+
+    pub fn toggle_loop(&mut self) {
+        if let Some(mut l) = self.active_loop {
+            l.enabled = !l.enabled;
+            self.set_loop_region(Some(l));
+        } else if let Some(track) = &self.loaded_track {
+            let start = self.telemetry.position_sec;
+            let end = (start + 8.0).min(self.telemetry.duration_sec.max(start + 1.0));
+            let l = LoopRegion::from_seconds(start, end, track.sample_rate_hz, true);
+            self.set_loop_region(Some(l));
+        }
+    }
+
+    pub fn set_count_in_enabled(&mut self, enabled: bool) {
+        self.count_in_enabled = enabled;
+        self.audio.send(AudioCommand::SetCountIn(enabled));
+    }
+
+    pub fn set_semitone_shift(&mut self, shift: i8) {
+        let clamped = shift.clamp(-6, 6);
+        self.telemetry.semitone_shift = clamped;
+        self.audio.send(AudioCommand::SetSemitoneShift(clamped));
+    }
+
+    pub fn set_practice_mode(&mut self, mode: PracticeMode) {
+        if mode == PracticeMode::ReducedVocal && !self.loaded_has_stems {
+            return;
+        }
+        self.telemetry.mode = mode;
+        self.audio.send(AudioCommand::SetMode(mode));
+        if mode == PracticeMode::ListenOnly {
+            self.session_state = SessionState::ListenOnly;
+        }
+        self.sync_mic_lifecycle();
+    }
+
+    pub fn set_guide_vocal_level(&mut self, level: f32) {
+        self.telemetry.guide_vocal_level = level;
+        self.audio.send(AudioCommand::SetGuideVocalLevel(level));
+    }
+
+    pub fn set_master_volume(&mut self, vol: f32) {
+        self.telemetry.master_volume = vol;
+        self.audio.send(AudioCommand::SetMasterVolume(vol));
+    }
+
+    pub fn set_audition_vocal_only(&mut self, enabled: bool) {
+        self.audition_vocal_only = enabled;
+        self.audio.send(AudioCommand::SetAuditionVocalOnly(enabled));
+    }
+
+    pub fn trigger_reference_tone(&mut self, midi: f64, duration_sec: f64) {
+        self.audio
+            .send(AudioCommand::TriggerReferenceTone { midi, duration_sec });
+    }
+
+    pub fn retry_passage(&mut self, start_sec: f64, end_sec: f64) {
+        let Some(track) = &self.loaded_track else {
+            return;
+        };
+        let clamped_start = start_sec.max(0.0);
+        let clamped_end = end_sec
+            .min(self.telemetry.duration_sec.max(clamped_start + 2.0))
+            .max(clamped_start + 0.5);
+        let region =
+            LoopRegion::from_seconds(clamped_start, clamped_end, track.sample_rate_hz, true);
+        self.set_loop_region(Some(region));
+        self.restart_phrase();
+    }
+
+    pub fn save_current_preset(&mut self) {
+        let Some(track) = self.loaded_track.clone() else {
+            return;
+        };
+        let preset = PracticePreset {
+            id: self.clock.next_id(),
+            profile_id: self.active_profile_id.clone(),
+            track_id: track.id.clone(),
+            name: if self.loop_preset_name.trim().is_empty() {
+                "Saved Loop".into()
+            } else {
+                self.loop_preset_name.trim().to_string()
+            },
+            loop_start_frame: self.active_loop.map(|l| l.start_frame),
+            loop_end_frame: self.active_loop.map(|l| l.end_frame),
+            loop_sample_rate_hz: track.sample_rate_hz,
+            loop_enabled: self.active_loop.is_some_and(|l| l.enabled),
+            semitone_shift: self.telemetry.semitone_shift,
+            guide_level: self.telemetry.guide_vocal_level,
+            difficulty: self.difficulty,
+            updated_at_utc: self.clock.now_utc_rfc3339(),
+        };
+        if let Err(e) = self.db.save_preset(&preset) {
+            self.record_error("Failed to save practice preset", e);
+            return;
+        }
+        match self.db.list_presets(&self.active_profile_id, &track.id) {
+            Ok(presets) => {
+                self.saved_presets = presets;
+                self.status_banner = Some(format!("Saved preset '{}'.", preset.name));
+            }
+            Err(e) => self.record_error("Saved preset but failed to refresh preset list", e),
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: &PracticePreset) {
+        self.difficulty = preset.difficulty;
+        self.set_semitone_shift(preset.semitone_shift);
+        self.set_guide_vocal_level(preset.guide_level);
+        if let (Some(a), Some(b)) = (preset.loop_start_frame, preset.loop_end_frame) {
+            let l = LoopRegion {
+                start_frame: a,
+                end_frame: b,
+                sample_rate_hz: preset.loop_sample_rate_hz,
+                enabled: preset.loop_enabled,
+            };
+            self.set_loop_region(Some(l));
+            self.seek_seconds(l.start_sec());
+        }
+    }
+
+    /// Computes and optionally persists the score summary for the completed pass (SCO-01, HIS-01).
+    ///
+    /// Guarantees:
+    /// - Listen-only mode never persists a scored attempt.
+    /// - Each transport generation is finalized at most once.
+    /// - Denied microphone produces an unscored summary and is never saved.
+    /// - Persistence errors are surfaced via `last_error` without wiping existing `track_attempts`.
+    pub fn finalize_pass_score(&mut self, persist: bool) {
+        // Never score or persist in ListenOnly mode (PRA-02, Plan 1 & 2).
+        if self.telemetry.mode == PracticeMode::ListenOnly {
+            return;
+        }
+        // Prevent duplicate finalization for the same transport generation.
+        if self.last_finalized_generation_id == Some(self.current_generation_id) {
+            return;
+        }
+        let notes = self.active_notes().to_vec();
+        if notes.is_empty() {
+            return;
+        }
+
+        let mut faults = self.pass_faults.clone();
+        if matches!(self.telemetry.mic_status, MicStatus::Denied { .. })
+            && !faults.contains(&AttemptFault::MicrophoneDenied)
+        {
+            faults.push(AttemptFault::MicrophoneDenied);
+        }
+
+        // If neither any valid samples nor any fault were captured in this generation,
+        // avoid persisting spurious empty attempts on idle Pause clicks.
+        if self.pass_samples.is_empty() && faults.is_empty() {
+            return;
+        }
+
+        let phrase_window_sec = self
+            .active_loop
+            .filter(|l| l.enabled)
+            .map(|l| (l.start_sec(), l.end_sec()));
+
+        let summary = score_phrase(
+            &notes,
+            &self.pass_samples,
+            ScoringConfig {
+                difficulty: self.difficulty,
+                semitone_shift: self.telemetry.semitone_shift,
+                phrase_window_sec,
+            },
+            &faults,
+        );
+
+        self.last_finalized_generation_id = Some(self.current_generation_id);
+
+        if persist
+            && !summary.unscored
+            && summary.eligible_sec > 0.25
+            && let (Some(track), Some(rev)) = (&self.loaded_track, &self.loaded_revision)
+        {
+            let attempt = AttemptRecord {
+                id: self.clock.next_id(),
+                profile_id: self.active_profile_id.clone(),
+                track_id: track.id.clone(),
+                melody_revision_id: rev.id.clone(),
+                semitone_shift: self.telemetry.semitone_shift,
+                difficulty: self.difficulty,
+                phrase_start_sec: phrase_window_sec.map(|(a, _)| a),
+                phrase_end_sec: phrase_window_sec.map(|(_, b)| b),
+                calibrated: self.telemetry.calibrated,
+                completion_status: if summary.incomplete {
+                    "incomplete".into()
+                } else {
+                    "completed".into()
+                },
+                summary: summary.clone(),
+                settings_snapshot: AttemptSettingsSnapshot {
+                    practice_mode: self.telemetry.mode,
+                    guide_vocal_level: self.telemetry.guide_vocal_level,
+                    count_in_enabled: self.count_in_enabled,
+                    scoring_tolerance_cents: self.difficulty.tolerance_cents(),
+                    calibration_signature: self.telemetry.route_signature.clone(),
+                    measured_offset_ms: self.telemetry.measured_offset_ms,
+                    manual_offset_ms: self.telemetry.manual_offset_ms,
+                },
+                created_at_utc: self.clock.now_utc_rfc3339(),
+            };
+            if let Err(e) = self.db.save_attempt(&attempt) {
+                self.record_error("Failed to save practice attempt", e);
+            } else {
+                match self.db.list_attempts(&self.active_profile_id, &track.id) {
+                    Ok(attempts) => self.track_attempts = attempts,
+                    Err(e) => self.record_error("Saved attempt but failed to reload history", e),
+                }
+            }
+        }
+
+        self.last_score_summary = Some(summary);
+    }
+
+    /// Returns only like-for-like comparable attempts matching the active profile,
+    /// track, melody revision, phrase window, key shift, and difficulty (HIS-01, Plan 2).
+    #[must_use]
+    pub fn comparable_attempts(&self) -> Vec<&AttemptRecord> {
+        let (Some(track), Some(rev)) = (&self.loaded_track, &self.loaded_revision) else {
+            return Vec::new();
+        };
+        let phrase_window = self
+            .active_loop
+            .filter(|l| l.enabled)
+            .map(|l| (l.start_sec(), l.end_sec()));
+        self.track_attempts
+            .iter()
+            .filter(|a| {
+                a.matches_context(
+                    &self.active_profile_id,
+                    &track.id,
+                    &rev.id,
+                    self.telemetry.semitone_shift,
+                    self.difficulty,
+                    phrase_window,
+                )
+            })
+            .collect()
+    }
+
+    /// Reopens a saved attempt's exact phrase window, key shift, difficulty, guide
+    /// level, and reference melody revision (HIS-01, Plan 2 & 4).
+    pub fn reopen_attempt(&mut self, attempt_id: &str) {
+        let att = match self.db.get_attempt(attempt_id) {
+            Ok(Some(a)) => a,
+            Ok(None) => return,
+            Err(e) => {
+                self.record_error("Failed to load saved attempt", e);
+                return;
+            }
+        };
+        let Some(track) = self.loaded_track.clone() else {
+            return;
+        };
+        if att.track_id != track.id {
+            return;
+        }
+        // Restore the exact melody revision used when this attempt was scored.
+        match self.db.get_melody_revision_by_id(&att.melody_revision_id) {
+            Ok(Some(rev)) => {
+                let auto_notes = self
+                    .db
+                    .get_latest_analysis(&track.id)
+                    .ok()
+                    .flatten()
+                    .map(|a| a.result.notes)
+                    .unwrap_or_else(|| rev.notes.clone());
+                self.melody_editor = Some(MelodyEditor::new(auto_notes, rev.notes.clone()));
+                self.loaded_revision = Some(rev);
+            }
+            Ok(None) => {}
+            Err(e) => self.record_error("Failed to load attempt melody revision", e),
+        }
+
+        self.difficulty = att.difficulty;
+        self.set_semitone_shift(att.semitone_shift);
+        self.set_guide_vocal_level(att.settings_snapshot.guide_vocal_level);
+        self.set_count_in_enabled(att.settings_snapshot.count_in_enabled);
+        if let (Some(start), Some(end)) = (att.phrase_start_sec, att.phrase_end_sec) {
+            let l = LoopRegion::from_seconds(start, end, track.sample_rate_hz, true);
+            self.set_loop_region(Some(l));
+            self.seek_seconds(start);
+        } else {
+            self.set_loop_region(None);
+            self.seek_seconds(0.0);
+        }
+        self.last_score_summary = Some(att.summary);
+        self.status_banner =
+            Some("Restored saved attempt phrase, settings, and melody revision.".into());
+    }
+
+    /// Deletes a single saved attempt summary without affecting other attempts (HIS-01, Plan 2 & 4).
+    pub fn delete_attempt(&mut self, attempt_id: &str) {
+        if let Err(e) = self.db.delete_attempt(attempt_id) {
+            self.record_error("Failed to delete saved attempt", e);
+            return;
+        }
+        if let Some(track) = &self.loaded_track {
+            match self.db.list_attempts(&self.active_profile_id, &track.id) {
+                Ok(attempts) => self.track_attempts = attempts,
+                Err(e) => self.record_error("Deleted attempt but failed to reload history", e),
+            }
+        }
+    }
+
+    /// Persists accessibility/display preferences across restarts (Plan 4).
+    pub fn save_ui_preferences(&mut self) {
+        let prefs = UiPreferences {
+            reduced_motion: self.piano_roll.reduced_motion,
+            high_contrast: self.piano_roll.high_contrast,
+            label_scale: self.piano_roll.label_scale,
+        };
+        if let Err(e) = self.db.save_ui_preferences(&prefs) {
+            self.record_error("Failed to persist accessibility preferences", e);
+        }
+    }
+
+    pub fn save_current_melody_revision(&mut self) {
+        let (Some(track), Some(analysis_id), Some(ed)) = (
+            self.loaded_track.as_ref(),
+            self.loaded_analysis_id.as_ref(),
+            self.melody_editor.as_ref(),
+        ) else {
+            return;
+        };
+        let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
+        let new_rev = ed.commit_revision(analysis_id, parent_id, self.clock.now_utc_rfc3339());
+        match self.db.save_melody_revision(&track.id, &new_rev) {
+            Ok(()) => {
+                self.loaded_revision = Some(new_rev);
+                self.status_banner = Some(
+                    "Melody revision saved. Song range & fit recalculated; earlier attempts keep their original reference revision."
+                        .into(),
+                );
+                self.refresh_library();
+            }
+            Err(e) => {
+                self.record_error("Failed to save melody revision", e);
+            }
+        }
+    }
+
+    pub fn accept_reanalysis_merge(&mut self) {
+        self.publish_active_reanalysis(ReanalysisPublishMode::MergePreservingUserEdits);
+    }
+
+    pub fn accept_reanalysis_replace(&mut self) {
+        self.publish_active_reanalysis(ReanalysisPublishMode::ReplaceAllWithAutomatic);
+    }
+
+    fn publish_active_reanalysis(&mut self, mode: ReanalysisPublishMode) {
+        let Some((tid, _review)) = self.reanalysis_review.clone() else {
+            return;
+        };
+        let now = self.clock.now_utc_rfc3339();
+        match self.db.publish_pending_reanalysis(&tid, mode, &now) {
+            Ok(Some((stored, rev))) => {
+                if self.loaded_track.as_ref().is_some_and(|t| t.id == tid) {
+                    self.loaded_analysis_id = Some(stored.id);
+                    self.loaded_raw_contour = stored.result.contour;
+                    self.melody_editor =
+                        Some(MelodyEditor::new(stored.result.notes, rev.notes.clone()));
+                    self.loaded_revision = Some(rev);
+                    self.loaded_has_stems = stored.stem_cache_path.is_some();
+                }
+                self.reanalysis_review = None;
+                self.refresh_library();
+            }
+            Ok(None) => {
+                self.record_error(
+                    "Reanalysis publication failed",
+                    "Pending reanalysis record was not found.",
+                );
+                self.reanalysis_review = None;
+            }
+            Err(e) => {
+                self.record_error("Failed to publish reanalysis atomically", e);
+            }
+        }
+    }
+
+    pub fn cancel_reanalysis_review(&mut self) {
+        if let Some((tid, _)) = self.reanalysis_review.take()
+            && let Err(e) = self.db.delete_pending_reanalysis(&tid)
+        {
+            self.record_error("Failed to discard pending reanalysis", e);
+        }
+    }
+
+    // --- Profile & Guided Range Exercise Commands (PRO-01, PRO-02) ---
+
+    pub fn switch_profile(&mut self, profile_id: String) {
+        if self.profiles.iter().any(|p| p.id == profile_id) {
+            self.active_profile_id = profile_id;
+            self.sync_manual_range_fields();
+            self.refresh_library();
+            if let Some(track) = &self.loaded_track {
+                if let Ok(presets) = self.db.list_presets(&self.active_profile_id, &track.id) {
+                    self.saved_presets = presets;
+                }
+                if let Ok(attempts) = self.db.list_attempts(&self.active_profile_id, &track.id) {
+                    self.track_attempts = attempts;
+                }
+            }
+        }
+    }
+
+    pub fn add_profile(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let p = SingerProfile::new(self.clock.next_id(), trimmed);
+        if let Err(e) = self.db.upsert_profile(&p) {
+            self.record_error("Failed to create singer profile", e);
+            return;
+        }
+        self.active_profile_id = p.id.clone();
+        self.profiles.push(p);
+        self.new_profile_name.clear();
+        self.refresh_library();
+    }
+
+    pub fn delete_active_profile(&mut self) {
+        if self.profiles.len() <= 1 {
+            return;
+        }
+        let del_id = self.active_profile_id.clone();
+        if let Err(e) = self.db.delete_profile_data(&del_id) {
+            self.record_error("Failed to delete singer profile", e);
+            return;
+        }
+        self.profiles.retain(|p| p.id != del_id);
+        self.active_profile_id = self.profiles[0].id.clone();
+        self.sync_manual_range_fields();
+        self.refresh_library();
+    }
+
+    pub fn save_manual_range(&mut self) {
+        let Some(range) = parse_manual_range(&self.manual_low_text, &self.manual_high_text) else {
+            self.status_banner =
+                Some("Invalid note range. Enter notes like A2 and C4 with low <= high.".into());
+            return;
+        };
+        let now = self.clock.now_utc_rfc3339();
+        let Some(mut updated) = self.active_profile().cloned() else {
+            return;
+        };
+        updated.set_comfortable_range(range, Some(now));
+        if let Err(e) = self.db.upsert_profile(&updated) {
+            self.record_error("Failed to save comfortable vocal range", e);
+            return;
+        }
+        if let Some(prof) = self.active_profile_mut() {
+            *prof = updated;
+        }
+        self.status_banner = Some(format!(
+            "Saved comfortable range {}. Library fit rankings updated.",
+            range.label()
+        ));
+        self.refresh_library();
+    }
+
+    pub fn clear_comfortable_range(&mut self) {
+        let Some(mut updated) = self.active_profile().cloned() else {
+            return;
+        };
+        updated.comfortable_range = None;
+        if let Err(e) = self.db.upsert_profile(&updated) {
+            self.record_error("Failed to clear comfortable range", e);
+            return;
+        }
+        if let Some(prof) = self.active_profile_mut() {
+            *prof = updated;
+        }
+        self.refresh_library();
+    }
+
+    pub fn start_range_exercise(&mut self) {
+        let start_midi = parse_note_name(&self.range_exercise_start_text).unwrap_or(55.0);
+        self.range_exercise = Some(RangeExerciseState::start(start_midi));
+        self.sync_mic_lifecycle();
+        self.trigger_reference_tone(start_midi, 1.0);
+    }
+
+    pub fn replay_range_reference(&mut self) {
+        if let Some(midi) = self.range_exercise.as_ref().map(|e| e.current_target_midi) {
+            self.trigger_reference_tone(midi, 1.0);
+        }
+    }
+
+    pub fn skip_or_switch_range_exercise(&mut self) {
+        let mut next_tone = None;
+        let mut should_sync = false;
+        if let Some(ex) = self.range_exercise.as_mut() {
+            ex.skip_or_switch_direction();
+            if ex.active {
+                next_tone = Some(ex.current_target_midi);
+            } else {
+                should_sync = true;
+            }
+        }
+        if let Some(midi) = next_tone {
+            self.trigger_reference_tone(midi, 1.0);
+        }
+        if should_sync {
+            self.sync_mic_lifecycle();
+        }
+    }
+
+    pub fn stop_range_exercise(&mut self) {
+        if let Some(ex) = self.range_exercise.as_mut() {
+            ex.stop();
+        }
+        self.sync_mic_lifecycle();
+    }
+
+    pub fn confirm_suggested_range(&mut self) {
+        let Some(sug) = self.range_exercise.as_ref().and_then(|e| e.suggested_range) else {
+            return;
+        };
+        let now = self.clock.now_utc_rfc3339();
+        let Some(mut updated) = self.active_profile().cloned() else {
+            return;
+        };
+        updated.set_comfortable_range(sug, Some(now));
+        if let Err(e) = self.db.upsert_profile(&updated) {
+            self.record_error("Failed to save confirmed vocal range", e);
+            return;
+        }
+        if let Some(prof) = self.active_profile_mut() {
+            *prof = updated;
+        }
+        if let Some(ex) = self.range_exercise.as_mut() {
+            ex.stop();
+        }
+        self.sync_manual_range_fields();
+        self.refresh_library();
+        self.sync_mic_lifecycle();
+    }
+
+    // --- Audio & Privacy Commands ---
+
+    pub fn refresh_devices(&mut self) {
+        self.devices = self.audio.list_devices();
+    }
+
+    pub fn select_output_device(&mut self, device_id: Option<String>) {
+        self.selected_output_id = device_id.clone();
+        self.audio
+            .send(AudioCommand::SelectOutputDevice { device_id });
+    }
+
+    pub fn select_input_device(&mut self, device_id: Option<String>, channel: u16) {
+        self.selected_input_id = device_id.clone();
+        self.selected_input_channel = channel;
+        self.audio
+            .send(AudioCommand::SelectInputDevice { device_id, channel });
+    }
+
+    pub fn trigger_test_tone(&mut self) {
+        self.audio.send(AudioCommand::TriggerTestTone);
+    }
+
+    pub fn retry_mic_access(&mut self) {
+        self.audio.send(AudioCommand::StartMicCapture);
+    }
+
+    pub fn start_loopback_calibration(&mut self) {
+        self.calibration_status_msg = Some(
+            "Playing calibration chirp… hold headphone earpiece near mic (or use loopback).".into(),
+        );
+        self.audio.send(AudioCommand::StartLoopbackCalibration);
+    }
+
+    pub fn set_manual_offset_ms(&mut self, ms: f64) {
+        self.manual_offset_ms_ui = ms;
+        self.audio.send(AudioCommand::SetManualOffsetMs(ms));
+        if let Some(sig) = self.telemetry.route_signature.clone() {
+            let rec = CalibrationRecord {
+                signature: sig,
+                measured_offset_sec: self.telemetry.measured_offset_ms / 1_000.0,
+                manual_offset_sec: ms / 1_000.0,
+                calibrated_at_utc: self.clock.now_utc_rfc3339(),
+            };
+            if let Err(e) = self.db.save_calibration(&rec) {
+                self.record_error("Failed to save manual calibration offset", e);
+            }
+        }
+    }
+
+    pub fn set_monitoring(&mut self, enabled: bool, gain: f32) {
+        self.monitoring_enabled_ui = enabled;
+        self.monitoring_gain_ui = gain;
+        self.audio
+            .send(AudioCommand::SetMonitoring { enabled, gain });
+    }
+
+    pub fn simulate_device_loss(&mut self, reason: impl Into<String>) {
+        self.audio
+            .send(AudioCommand::SimulateDeviceLoss(reason.into()));
+    }
+
+    pub fn set_cache_budget_mb(&mut self, mb: u64) {
+        self.cache_budget_mb = mb;
+        let bytes = mb * 1024 * 1024;
+        self.stem_cache.set_budget_bytes(bytes);
+        self.worker.update_cache_budget(bytes);
+        if let Err(e) = self.stem_cache.enforce_budget() {
+            self.record_error("Failed to enforce stem cache budget", e);
+        }
+    }
+
+    pub fn clear_stem_cache(&mut self) {
+        match self.stem_cache.clear() {
+            Ok(removed) => {
+                self.status_banner = Some(format!(
+                    "Cleared {removed} cached stem file(s). Melody edits and practice history preserved."
+                ));
+            }
+            Err(e) => self.record_error("Failed to clear stem cache", e),
+        }
+    }
+
+    pub fn export_redacted_diagnostics(&mut self) {
+        match self.db.export_redacted_diagnostics() {
+            Ok(json) => self.last_diagnostic_preview = Some(json),
+            Err(e) => self.record_error("Failed to export redacted diagnostics", e),
+        }
+    }
+
+    pub fn delete_all_local_data(&mut self) {
+        if let Err(e) = self.db.delete_all_data() {
+            self.record_error("Failed to delete local database records", e);
+            return;
+        }
+        if let Err(e) = self.stem_cache.clear() {
+            self.record_error("Deleted DB records but failed to clear stem cache", e);
+        }
+        self.confirm_delete_all = false;
+        self.loaded_track = None;
+        self.loaded_analysis_id = None;
+        self.loaded_revision = None;
+        self.melody_editor = None;
+        self.loaded_raw_contour.clear();
+        self.track_attempts.clear();
+        self.saved_presets.clear();
+        self.session_state = SessionState::Idle;
+        self.refresh_library();
+        self.status_banner = Some("All local Rusty Voice data deleted.".into());
+    }
+
+    /// Polls background worker events and real-time audio events (deterministic step).
+    pub fn poll_background_events(&mut self) {
+        // 1. Poll background worker events (analysis + import + decode).
+        for ev in self.worker.poll_events() {
+            match ev {
+                WorkerEvent::AnalysisProgress {
+                    job_id,
+                    track_id,
+                    progress,
+                } => {
+                    if self.active_job_tokens.get(&track_id) != Some(&job_id) {
+                        continue;
+                    }
+                    self.analysis_queue.update_progress(&track_id, progress);
+                }
+                WorkerEvent::AnalysisCompleted {
+                    job_id,
+                    track_id,
+                    result,
+                    stem_cache_path,
+                } => {
+                    // Reject late completions from cancelled, replaced, or deleted jobs (Plan 3).
+                    if self.active_job_tokens.get(&track_id) != Some(&job_id) {
+                        continue;
+                    }
+                    self.active_job_tokens.remove(&track_id);
+                    self.cancel_flags.remove(&track_id);
+
+                    // Ensure track was not deleted while analysis was in flight.
+                    match self.db.get_track(&track_id) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            self.analysis_queue.cancel(&track_id);
+                            continue;
+                        }
+                        Err(e) => {
+                            self.record_error("Failed to verify track before saving analysis", e);
+                            continue;
+                        }
+                    }
+
+                    let result = *result;
+                    self.analysis_queue.mark_completed(&track_id);
+                    if let Err(e) = self.db.remove_queue_job(&track_id) {
+                        self.record_error("Failed to remove completed queue job", e);
+                    }
+
+                    // Check if existing user-edited revision requires review before replacing (ANA-04, Plan 3).
+                    if let Ok(Some(existing_rev)) = self.db.get_latest_melody_revision(&track_id)
+                        && existing_rev.user_modified
+                    {
+                        let review = ReanalysisReview::prepare(&existing_rev, result.notes.clone());
+                        if review.requires_user_confirmation {
+                            // Persist pending reanalysis durably so restart preserves contour/stems/metadata!
+                            let now = self.clock.now_utc_rfc3339();
+                            if let Err(e) = self.db.save_pending_reanalysis(
+                                &track_id,
+                                &result,
+                                stem_cache_path.as_deref(),
+                                &now,
+                            ) {
+                                self.record_error(
+                                    "Failed to save pending reanalysis for review",
+                                    e,
+                                );
+                            } else {
+                                self.reanalysis_review = Some((track_id.clone(), review));
+                                self.status_banner = Some(
+                                    "Reanalysis finished for an edited track — review before replacing your corrected targets."
+                                        .into(),
+                                );
+                            }
+                            self.refresh_library();
+                            continue;
+                        }
+                    }
+
+                    match self
+                        .db
+                        .save_analysis(&track_id, &result, stem_cache_path.as_deref())
+                    {
+                        Ok((stored, rev)) => {
+                            if self.loaded_track.as_ref().is_some_and(|t| t.id == track_id) {
+                                self.loaded_analysis_id = Some(stored.id);
+                                self.loaded_raw_contour = result.contour;
+                                self.melody_editor =
+                                    Some(MelodyEditor::new(result.notes, rev.notes.clone()));
+                                self.loaded_revision = Some(rev);
+                                self.loaded_has_stems = stem_cache_path.is_some();
+                            }
+                        }
+                        Err(e) => {
+                            self.record_error("Failed to save analysis result", e);
+                        }
+                    }
+                    self.refresh_library();
+                }
+                WorkerEvent::AnalysisFailed {
+                    job_id,
+                    track_id,
+                    error,
+                } => {
+                    if self.active_job_tokens.get(&track_id) != Some(&job_id) {
+                        continue;
+                    }
+                    self.active_job_tokens.remove(&track_id);
+                    self.cancel_flags.remove(&track_id);
+                    self.analysis_queue.mark_failed(&track_id, error);
+                    if let Err(e) = self
+                        .db
+                        .set_track_analysis_status(&track_id, TrackAnalysisStatus::Failed)
+                    {
+                        self.record_error("Failed to persist failed analysis status", e);
+                    }
+                    self.refresh_library();
+                }
+                WorkerEvent::AnalysisCancelled { job_id, track_id } => {
+                    if self.active_job_tokens.get(&track_id) == Some(&job_id) {
+                        self.active_job_tokens.remove(&track_id);
+                    }
+                    self.cancel_flags.remove(&track_id);
+                    self.analysis_queue.cancel(&track_id);
+                    let _ = self.db.remove_queue_job(&track_id);
+                    if self.db.get_track(&track_id).ok().flatten().is_some() {
+                        let _ = self
+                            .db
+                            .set_track_analysis_status(&track_id, TrackAnalysisStatus::Unanalysed);
+                    }
+                    self.refresh_library();
+                }
+                WorkerEvent::ImportCompleted { request_id, batch } => {
+                    if self
+                        .active_import_request
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == request_id)
+                    {
+                        self.active_import_request = None;
+                        self.import_in_progress = false;
+                    }
+                    self.commit_import_batch(batch);
+                }
+                WorkerEvent::ImportCancelled { request_id } => {
+                    if self
+                        .active_import_request
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == request_id)
+                    {
+                        self.active_import_request = None;
+                        self.import_in_progress = false;
+                    }
+                    self.status_banner = Some("Import scan cancelled.".into());
+                }
+                WorkerEvent::DecodeCompleted {
+                    request_id,
+                    track_id,
+                    decoded,
+                    seek_sec,
+                } => {
+                    // Ignore stale decode completions if the user selected another track.
+                    if self
+                        .active_decode_request
+                        .as_ref()
+                        .is_none_or(|(id, _, _)| *id != request_id)
+                    {
+                        continue;
+                    }
+                    self.active_decode_request = None;
+                    self.finish_open_decoded_track(&track_id, *decoded, seek_sec);
+                }
+                WorkerEvent::DecodeFailed {
+                    request_id,
+                    track_id: _,
+                    error,
+                } => {
+                    if self
+                        .active_decode_request
+                        .as_ref()
+                        .is_none_or(|(id, _, _)| *id != request_id)
+                    {
+                        continue;
+                    }
+                    self.active_decode_request = None;
+                    self.loading_track_id = None;
+                    self.session_state = SessionState::Idle;
+                    self.record_error("Failed to open audio file", error);
+                }
+                WorkerEvent::DecodeCancelled {
+                    request_id,
+                    track_id: _,
+                } => {
+                    if self
+                        .active_decode_request
+                        .as_ref()
+                        .is_some_and(|(id, _, _)| *id == request_id)
+                    {
+                        self.active_decode_request = None;
+                        self.loading_track_id = None;
+                    }
+                }
+            }
+        }
+
+        self.pump_analysis_queue();
+
+        // 2. Poll real-time audio events.
+        for ev in self.audio.poll_events() {
+            match ev {
+                AudioEvent::Telemetry(tel) => {
+                    let tel = *tel;
+                    let prev_sig = self.telemetry.route_signature.clone();
+                    let prev_gen = self.current_generation_id;
+                    let was_playing = self.telemetry.playing;
+                    if tel.generation_id != prev_gen {
+                        // New transport generation (seek/play/loop): flush stale trace & pass samples (PRA-01).
+                        self.current_generation_id = tel.generation_id;
+                        self.last_finalized_generation_id = None;
+                        self.live_trace.clear();
+                        self.pass_samples.clear();
+                        self.leakage_samples.clear();
+                        self.pass_faults.clear();
+                    }
+                    // Auto-load saved calibration when device signature changes (AUD-03).
+                    if tel.route_signature != prev_sig
+                        && let Some(sig) = &tel.route_signature
+                    {
+                        match self.db.load_calibration(sig) {
+                            Ok(Some(saved)) => {
+                                self.audio.send(AudioCommand::ApplyCalibration {
+                                    signature: saved.signature,
+                                    measured_offset_sec: saved.measured_offset_sec,
+                                    manual_offset_sec: saved.manual_offset_sec,
+                                });
+                                self.manual_offset_ms_ui = saved.manual_offset_sec * 1_000.0;
+                                self.calibration_status_msg = Some(format!(
+                                    "Loaded saved calibration ({:.1} ms measured, {:.1} ms manual).",
+                                    saved.measured_offset_sec * 1_000.0,
+                                    saved.manual_offset_sec * 1_000.0
+                                ));
+                            }
+                            Ok(None) if prev_sig.is_some() => {
+                                self.calibration_status_msg = Some(
+                                    "Route or sample rate changed — previous calibration invalidated. Re-run calibration."
+                                        .into(),
+                                );
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                self.record_error("Failed to read saved calibration", e);
+                            }
+                        }
+                    }
+
+                    // Update explicit session state from telemetry.
+                    let reached_end = was_playing
+                        && !tel.playing
+                        && tel.duration_sec > 0.0
+                        && (tel.duration_sec - tel.position_sec).abs() < 0.15;
+
+                    self.telemetry = tel;
+
+                    if self.telemetry.mode == PracticeMode::ListenOnly {
+                        self.session_state = SessionState::ListenOnly;
+                    } else if self.telemetry.count_in_active {
+                        self.session_state = SessionState::CountIn;
+                    } else if self.telemetry.playing {
+                        self.session_state = SessionState::ActiveScoring;
+                    } else if reached_end {
+                        self.finalize_pass_score(true);
+                        self.session_state = SessionState::Paused;
+                    } else if self.session_state == SessionState::ActiveScoring {
+                        self.session_state = SessionState::Paused;
+                    }
+                }
+                AudioEvent::PitchFrame(pt) => {
+                    // Feed guided range exercise ONLY when active, mic is active,
+                    // and no reference tone is playing (PRO-02, Plan 4).
+                    let mic_active = matches!(self.telemetry.mic_status, MicStatus::Active { .. });
+                    if mic_active
+                        && !self.telemetry.reference_tone_active
+                        && let Some(ex) = self.range_exercise.as_mut()
+                        && ex.active
+                        && let Some(rusty_voice_scoring::RangeExerciseEvent::NoteConfirmed {
+                            ..
+                        }) = ex.feed_pitch(pt.estimate.freq_hz, pt.duration_sec)
+                    {
+                        ex.step_next_semitone();
+                        let next_midi = ex.current_target_midi;
+                        self.audio.send(AudioCommand::TriggerReferenceTone {
+                            midi: next_midi,
+                            duration_sec: 0.75,
+                        });
+                    }
+
+                    // Record observed pitch on profile (never expands comfortable range, PRO-01).
+                    if mic_active
+                        && !self.telemetry.reference_tone_active
+                        && let Some(m) = pt.estimate.midi
+                        && pt.estimate.confidence > 0.75
+                        && let Some(prof) = self.active_profile_mut()
+                    {
+                        prof.record_observed_pitch(m);
+                    }
+
+                    // Discard late frames from earlier transport generations (Section 7.5).
+                    if pt.generation_id != self.current_generation_id {
+                        continue;
+                    }
+
+                    self.live_trace.push(TracePoint {
+                        song_sec: pt.song_sec,
+                        freq_hz: pt.estimate.freq_hz,
+                        midi: pt.estimate.midi,
+                        clipped: pt.estimate.clipped,
+                    });
+                    if self.live_trace.len() > 20_000 {
+                        self.live_trace.drain(0..5_000);
+                    }
+
+                    if pt.scorable && self.telemetry.mode != PracticeMode::ListenOnly {
+                        self.pass_samples.push(SingerSample {
+                            time_sec: pt.song_sec,
+                            duration_sec: pt.duration_sec,
+                            freq_hz: pt.estimate.freq_hz,
+                            input_valid: true,
+                            clipped: pt.estimate.clipped,
+                        });
+                    } else if self.telemetry.mode == PracticeMode::ListenOnly
+                        && self.telemetry.playing
+                    {
+                        // Check playback leakage during listen-only playback into a dedicated buffer
+                        // so Listen-Only frames can never contaminate or persist as scored attempts.
+                        self.leakage_samples.push(SingerSample {
+                            time_sec: pt.song_sec,
+                            duration_sec: pt.duration_sec,
+                            freq_hz: pt.estimate.freq_hz,
+                            input_valid: true,
+                            clipped: pt.estimate.clipped,
+                        });
+                        if self.leakage_samples.len() >= 150
+                            && self.leakage_samples.len().is_multiple_of(50)
+                            && detect_playback_leakage(
+                                self.active_notes(),
+                                &self.leakage_samples,
+                                self.telemetry.semitone_shift,
+                            )
+                        {
+                            self.playback_leakage_warning = true;
+                        }
+                    }
+                }
+                AudioEvent::LoopPassCompleted {
+                    completed_generation_id,
+                    new_generation_id,
+                } => {
+                    if completed_generation_id == self.current_generation_id {
+                        self.finalize_pass_score(true);
+                    }
+                    self.current_generation_id = new_generation_id;
+                    self.last_finalized_generation_id = None;
+                    self.live_trace.clear();
+                    self.pass_samples.clear();
+                    self.leakage_samples.clear();
+                    self.pass_faults.clear();
+                }
+                AudioEvent::CalibrationCompleted(res) => {
+                    self.calibration_status_msg = Some(res.reason.clone());
+                    if res.accepted
+                        && let Some(sig) = self.telemetry.route_signature.clone()
+                    {
+                        let rec = CalibrationRecord {
+                            signature: sig,
+                            measured_offset_sec: res.measured_offset_sec,
+                            manual_offset_sec: self.manual_offset_ms_ui / 1_000.0,
+                            calibrated_at_utc: self.clock.now_utc_rfc3339(),
+                        };
+                        if let Err(e) = self.db.save_calibration(&rec) {
+                            self.record_error("Failed to persist calibration", e);
+                        }
+                    }
+                }
+                AudioEvent::DeviceLost { reason } => {
+                    // AUD-04: Pause scoring, mark attempt incomplete, disable monitoring, prompt for route.
+                    self.session_state = SessionState::Interrupted;
+                    if !self.pass_faults.contains(&AttemptFault::DeviceLoss) {
+                        self.pass_faults.push(AttemptFault::DeviceLoss);
+                    }
+                    self.finalize_pass_score(true);
+                    self.live_trace.clear();
+                    self.monitoring_enabled_ui = false;
+                    self.device_loss_banner = Some(reason);
+                    self.devices = self.audio.list_devices();
+                }
+                AudioEvent::StreamDiscontinuity {
+                    reason,
+                    generation_id,
+                } => {
+                    self.session_state = SessionState::Interrupted;
+                    if generation_id == self.current_generation_id {
+                        if !self
+                            .pass_faults
+                            .contains(&AttemptFault::StreamDiscontinuity)
+                        {
+                            self.pass_faults.push(AttemptFault::StreamDiscontinuity);
+                        }
+                        self.finalize_pass_score(true);
+                    }
+                    self.live_trace.clear();
+                    self.monitoring_enabled_ui = false;
+                    self.status_banner = Some(reason);
+                }
+            }
+        }
+    }
+}
+
+/// Helper to parse a manual range text pair (PRO-01).
+pub fn parse_manual_range(low_str: &str, high_str: &str) -> Option<VocalRange> {
+    let low = parse_note_name(low_str)?;
+    let high = parse_note_name(high_str)?;
+    VocalRange::new(low, high)
+}
+
+/// Writes a 16-bit PCM stereo WAV file for the built-in demo warmup track.
+fn write_stereo_wav_i16(
+    path: &Path,
+    sample_rate_hz: u32,
+    interleaved: &[i16],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let data_bytes = (interleaved.len() * 2) as u32;
+    let riff_size = 36 + data_bytes;
+    let byte_rate = sample_rate_hz * 4;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(b"RIFF")?;
+    f.write_all(&riff_size.to_le_bytes())?;
+    f.write_all(b"WAVE")?;
+    f.write_all(b"fmt ")?;
+    f.write_all(&16_u32.to_le_bytes())?;
+    f.write_all(&1_u16.to_le_bytes())?; // PCM
+    f.write_all(&2_u16.to_le_bytes())?; // stereo
+    f.write_all(&sample_rate_hz.to_le_bytes())?;
+    f.write_all(&byte_rate.to_le_bytes())?;
+    f.write_all(&4_u16.to_le_bytes())?; // block align
+    f.write_all(&16_u16.to_le_bytes())?; // bits per sample
+    f.write_all(b"data")?;
+    f.write_all(&data_bytes.to_le_bytes())?;
+    for &s in interleaved {
+        f.write_all(&s.to_le_bytes())?;
+    }
+    Ok(())
+}

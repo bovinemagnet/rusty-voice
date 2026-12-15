@@ -9,6 +9,9 @@ name = "rusty-voice"
 path = "src/main.rs"
 
 [dependencies]
+rusty-voice-ui-test = { path = "../ui-test", optional = true }
+rusty-voice-fixtures = { path = "../fixtures", optional = true }
+serde_json = { workspace = true, optional = true }
 chrono = { workspace = true }
 crossbeam-channel = { workspace = true }
 dirs = { workspace = true }
@@ -22,3 +25,18 @@ rusty-voice-pitch = { workspace = true }
 rusty-voice-scoring = { workspace = true }
 rusty-voice-transport = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+rusty-voice-fixtures = { path = "../fixtures" }
+tempfile = { workspace = true }
+
+[features]
+ui-test = ["dep:rusty-voice-ui-test", "dep:rusty-voice-fixtures", "dep:serde_json"]
+
+[[test]]
+name = "ui_journeys"
+required-features = ["ui-test"]
+
+[[example]]
+name = "ui_compare"
+required-features = ["ui-test"]

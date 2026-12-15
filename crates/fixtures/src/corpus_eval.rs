@@ -1,0 +1,276 @@
+//! Full offline corpus evaluation runner verifying SHA-256 integrity, real
+//! Symphonia audio decoding, `SongAnalyzer` separation + melody tracking,
+//! PRD Section 9 metrics, and release-gate evaluation (Plan 3).
+
+use std::path::Path;
+use std::time::Instant;
+
+use rusty_voice_analysis::{
+    AnalysisInputMode, CorpusCategory, CorpusManifest, CorpusSplit, SongAnalyzer, TrackEvalMetrics,
+    evaluate_track, sustained_range_pass_rate,
+};
+use rusty_voice_library::{compute_file_sha256, decode_audio_file};
+use serde::{Deserialize, Serialize};
+
+/// Per-track evaluation result emitted by [`evaluate_corpus_manifest`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackEvaluationReport {
+    pub track_id: String,
+    pub singer_id: String,
+    pub split: CorpusSplit,
+    pub category: CorpusCategory,
+    pub audio_duration_sec: f64,
+    pub cpu_elapsed_sec: f64,
+    pub metrics: TrackEvalMetrics,
+}
+
+/// Summary of PRD Section 9 / Plan 3 release gate checks against evaluated tracks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReleaseGateSummary {
+    pub eval_single_lead_mix_count: usize,
+    pub eval_challenge_count: usize,
+    pub corpus_size_gate_passed: bool,
+    pub metrics_gate_passed: bool,
+    pub all_gates_passed: bool,
+    pub failures: Vec<String>,
+}
+
+/// Complete aggregate report produced by evaluating a corpus manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CorpusEvalReport {
+    pub description: String,
+    pub track_count: usize,
+    pub total_audio_duration_sec: f64,
+    pub total_cpu_elapsed_sec: f64,
+    pub realtime_factor: f64,
+    pub mean_live_pitch_accuracy: Option<f64>,
+    pub mean_accepted_melody_precision: Option<f64>,
+    pub mean_accepted_melody_coverage: Option<f64>,
+    pub mean_non_vocal_false_target_rate: Option<f64>,
+    pub mean_octave_error_rate: Option<f64>,
+    pub sustained_range_pass_rate_1st: Option<f64>,
+    pub gates: ReleaseGateSummary,
+    pub tracks: Vec<TrackEvaluationReport>,
+}
+
+fn mean_some(vals: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    for v in vals.flatten() {
+        sum += v;
+        count += 1;
+    }
+    (count > 0).then(|| sum / count as f64)
+}
+
+/// Loads, validates, hashes, decodes, analyzes, and scores every track in `manifest_path`.
+///
+/// Fails with a descriptive error if:
+/// - manifest is missing or invalid JSON
+/// - manifest has zero tracks, empty annotations, missing files, invalid SHA-256 format,
+///   or tuning/evaluation singer overlap
+/// - any file's actual SHA-256 does not match `entry.sha256`
+/// - any audio file fails Symphonia decoding (e.g. a text file named `.wav`)
+pub fn evaluate_corpus_manifest(manifest_path: &Path) -> Result<CorpusEvalReport, String> {
+    let raw = std::fs::read_to_string(manifest_path).map_err(|e| {
+        format!(
+            "failed to read corpus manifest '{}': {e}",
+            manifest_path.display()
+        )
+    })?;
+    let manifest: CorpusManifest =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid corpus manifest JSON: {e}"))?;
+
+    let root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    manifest.validate_assets(root)?;
+
+    let analyzer = SongAnalyzer::default();
+    let mut track_reports = Vec::with_capacity(manifest.tracks.len());
+    let mut total_audio_sec = 0.0_f64;
+    let mut total_cpu_sec = 0.0_f64;
+
+    for entry in &manifest.tracks {
+        let full_path = root.join(&entry.audio_rel_path);
+
+        // 1. Verify exact SHA-256 content hash against manifest.
+        let actual_hash = compute_file_sha256(&full_path).map_err(|e| {
+            format!(
+                "failed to hash corpus asset '{}' for track '{}': {e}",
+                full_path.display(),
+                entry.id
+            )
+        })?;
+        if !actual_hash.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "SHA-256 mismatch for track '{}' ('{}'): manifest expected {}, actual {}",
+                entry.id,
+                full_path.display(),
+                entry.sha256,
+                actual_hash
+            ));
+        }
+
+        // 2. Decode real audio via Symphonia (rejects text/corrupt files disguised as audio).
+        let decoded = decode_audio_file(&full_path).map_err(|e| {
+            format!(
+                "failed to decode audio for track '{}' ('{}'): {e}",
+                entry.id,
+                full_path.display()
+            )
+        })?;
+        let audio_duration_sec = (decoded.stereo_interleaved.len() / 2) as f64
+            / f64::from(decoded.sample_rate_hz.max(1));
+
+        // 3. Run real SongAnalyzer inference and measure CPU elapsed wall time.
+        let mode = match entry.category {
+            CorpusCategory::IsolatedVocal => AnalysisInputMode::IsolatedVocal,
+            CorpusCategory::SingleLeadMix | CorpusCategory::ChallengeHarmonyOrInstrumental => {
+                AnalysisInputMode::FullMix
+            }
+        };
+        let t0 = Instant::now();
+        let (result, _stems) = analyzer.analyze_stereo(
+            &decoded.stereo_interleaved,
+            decoded.sample_rate_hz,
+            mode,
+            |_| {},
+        );
+        let cpu_elapsed_sec = t0.elapsed().as_secs_f64();
+
+        // 4. Score predictions against ground-truth annotations using PRD Section 9 definitions.
+        let metrics = evaluate_track(
+            &entry.annotations,
+            entry.expected_sustained_range,
+            &result.contour,
+            &result.notes,
+            &result.range_summary,
+        );
+
+        total_audio_sec += audio_duration_sec;
+        total_cpu_sec += cpu_elapsed_sec;
+        track_reports.push(TrackEvaluationReport {
+            track_id: entry.id.clone(),
+            singer_id: entry.singer_id.clone(),
+            split: entry.split,
+            category: entry.category,
+            audio_duration_sec,
+            cpu_elapsed_sec,
+            metrics,
+        });
+    }
+
+    // Aggregate metrics across evaluation split (falling back to all tracks if no eval split tracks).
+    let eval_tracks: Vec<&TrackEvaluationReport> = {
+        let ev: Vec<_> = track_reports
+            .iter()
+            .filter(|t| t.split == CorpusSplit::Evaluation)
+            .collect();
+        if ev.is_empty() {
+            track_reports.iter().collect()
+        } else {
+            ev
+        }
+    };
+
+    let eval_metrics: Vec<TrackEvalMetrics> =
+        eval_tracks.iter().map(|t| t.metrics.clone()).collect();
+    let mean_live_pitch_accuracy = mean_some(eval_metrics.iter().map(|m| m.live_pitch_accuracy));
+    let mean_accepted_melody_precision =
+        mean_some(eval_metrics.iter().map(|m| m.accepted_melody_precision));
+    let mean_accepted_melody_coverage =
+        mean_some(eval_metrics.iter().map(|m| m.accepted_melody_coverage));
+    let mean_non_vocal_false_target_rate =
+        mean_some(eval_metrics.iter().map(|m| m.non_vocal_false_target_rate));
+    let mean_octave_error_rate = mean_some(eval_metrics.iter().map(|m| m.octave_error_rate));
+    let sustained_range_pass_rate_1st = sustained_range_pass_rate(&eval_metrics, 1.0);
+
+    // Evaluate PRD Section 9 / Plan 3 release gates honestly.
+    let eval_single_lead_mix_count = track_reports
+        .iter()
+        .filter(|t| {
+            t.split == CorpusSplit::Evaluation && t.category == CorpusCategory::SingleLeadMix
+        })
+        .count();
+    let eval_challenge_count = track_reports
+        .iter()
+        .filter(|t| {
+            t.split == CorpusSplit::Evaluation
+                && t.category == CorpusCategory::ChallengeHarmonyOrInstrumental
+        })
+        .count();
+
+    let mut gate_failures = Vec::new();
+    let corpus_size_gate_passed = eval_single_lead_mix_count >= 30 && eval_challenge_count >= 10;
+    if !corpus_size_gate_passed {
+        gate_failures.push(format!(
+            "corpus size gate failed: requires >=30 held-out single-lead mixes and >=10 challenge tracks (found {eval_single_lead_mix_count} mixes, {eval_challenge_count} challenge)"
+        ));
+    }
+
+    let mut metrics_gate_passed = true;
+    if mean_accepted_melody_precision.is_none_or(|p| p < 0.85) {
+        metrics_gate_passed = false;
+        gate_failures.push(format!(
+            "accepted melody precision gate failed: {:?} < 0.85",
+            mean_accepted_melody_precision
+        ));
+    }
+    if mean_accepted_melody_coverage.is_none_or(|c| c < 0.75) {
+        metrics_gate_passed = false;
+        gate_failures.push(format!(
+            "accepted melody coverage gate failed: {:?} < 0.75",
+            mean_accepted_melody_coverage
+        ));
+    }
+    if mean_non_vocal_false_target_rate.is_some_and(|r| r > 0.05) {
+        metrics_gate_passed = false;
+        gate_failures.push(format!(
+            "non-vocal false target gate failed: {:?} > 0.05",
+            mean_non_vocal_false_target_rate
+        ));
+    }
+    if mean_octave_error_rate.is_some_and(|r| r > 0.03) {
+        metrics_gate_passed = false;
+        gate_failures.push(format!(
+            "octave error rate gate failed: {:?} > 0.03",
+            mean_octave_error_rate
+        ));
+    }
+    if sustained_range_pass_rate_1st.is_some_and(|r| r < 0.85) {
+        metrics_gate_passed = false;
+        gate_failures.push(format!(
+            "sustained range endpoint gate failed: {:?} < 0.85 within ±1 semitone",
+            sustained_range_pass_rate_1st
+        ));
+    }
+
+    let all_gates_passed = corpus_size_gate_passed && metrics_gate_passed;
+    let realtime_factor = if total_audio_sec > 0.0 {
+        total_cpu_sec / total_audio_sec
+    } else {
+        0.0
+    };
+
+    Ok(CorpusEvalReport {
+        description: manifest.description,
+        track_count: track_reports.len(),
+        total_audio_duration_sec: total_audio_sec,
+        total_cpu_elapsed_sec: total_cpu_sec,
+        realtime_factor,
+        mean_live_pitch_accuracy,
+        mean_accepted_melody_precision,
+        mean_accepted_melody_coverage,
+        mean_non_vocal_false_target_rate,
+        mean_octave_error_rate,
+        sustained_range_pass_rate_1st,
+        gates: ReleaseGateSummary {
+            eval_single_lead_mix_count,
+            eval_challenge_count,
+            corpus_size_gate_passed,
+            metrics_gate_passed,
+            all_gates_passed,
+            failures: gate_failures,
+        },
+        tracks: track_reports,
+    })
+}

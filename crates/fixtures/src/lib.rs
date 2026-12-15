@@ -2,6 +2,8 @@
 //! mono & stereo, 44.1 & 48 kHz), simulated microphone capture with latency and
 //! clock drift, and end-to-end replay harnesses (PRD Sections 8 & 9).
 
+pub mod corpus_eval;
+
 use std::f64::consts::PI;
 use std::fs::File;
 use std::io::Write;

@@ -564,4 +564,99 @@ mod tests {
         assert_eq!(summary.eligible_sec, 0.0);
         assert!(summary.overall_score.is_none());
     }
+
+    #[test]
+    fn boundary_trimming_uses_min_of_60ms_and_15_percent() {
+        // Short 200ms note -> 15% = 30ms trimmed from each side -> 140ms eligible.
+        let short = NoteEvent::new(1, 1.0, 1.2, 48_000, 57.0, ConfidenceClass::Reliable, 0.9);
+        let (s, e) = trimmed_note_window(&short).unwrap();
+        assert!((s - 1.03).abs() < 1e-9);
+        assert!((e - 1.17).abs() < 1e-9);
+
+        // Long 1.0s note -> capped at 60ms trimmed from each side -> 880ms eligible.
+        let long = NoteEvent::new(2, 2.0, 3.0, 48_000, 57.0, ConfidenceClass::Reliable, 0.9);
+        let (s2, e2) = trimmed_note_window(&long).unwrap();
+        assert!((s2 - 2.06).abs() < 1e-9);
+        assert!((e2 - 2.94).abs() < 1e-9);
+    }
+
+    #[test]
+    fn malformed_overlapping_and_octave_error_samples_are_handled_safely() {
+        let note = NoteEvent::new(1, 0.0, 1.12, 48_000, 57.0, ConfidenceClass::Reliable, 0.95);
+        // Zero denominator (no eligible notes) -> all ratios None.
+        let empty = score_phrase(&[], &[], ScoringConfig::default(), &[]);
+        assert!(empty.pitch_accuracy.is_none());
+        assert!(empty.coverage.is_none());
+        assert!(empty.overall_score.is_none());
+
+        // Overlapping valid samples + malformed negative/zero/NaN samples must clamp safely to <= 1.0.
+        let samples = vec![
+            SingerSample {
+                time_sec: 0.0,
+                duration_sec: 1.5,
+                freq_hz: Some(220.0),
+                input_valid: true,
+                clipped: false,
+            },
+            SingerSample {
+                time_sec: 0.0,
+                duration_sec: 1.5,
+                freq_hz: Some(220.0),
+                input_valid: true,
+                clipped: false,
+            },
+            SingerSample {
+                time_sec: 0.2,
+                duration_sec: -0.5,
+                freq_hz: Some(220.0),
+                input_valid: true,
+                clipped: false,
+            },
+            SingerSample {
+                time_sec: 0.3,
+                duration_sec: 0.5,
+                freq_hz: Some(f64::NAN),
+                input_valid: true,
+                clipped: false,
+            },
+            SingerSample {
+                time_sec: 0.4,
+                duration_sec: 0.5,
+                freq_hz: Some(0.0),
+                input_valid: true,
+                clipped: false,
+            },
+            SingerSample {
+                time_sec: 0.4,
+                duration_sec: 0.5,
+                freq_hz: Some(220.0),
+                input_valid: false,
+                clipped: false,
+            },
+        ];
+        let clamped = score_phrase(
+            std::slice::from_ref(&note),
+            &samples,
+            ScoringConfig::default(),
+            &[],
+        );
+        assert!(clamped.voiced_sec <= clamped.eligible_sec + 1e-9);
+        assert!(clamped.coverage.unwrap() <= 1.0);
+        assert!(clamped.pitch_accuracy.unwrap() <= 1.0);
+        assert!(clamped.overall_score.unwrap() <= 100.0);
+
+        // Octave error (440 Hz instead of 220 Hz = +1200 cents) must count as voiced miss, not hit.
+        let octave_err = vec![SingerSample {
+            time_sec: 0.06,
+            duration_sec: 1.0,
+            freq_hz: Some(440.0),
+            input_valid: true,
+            clipped: false,
+        }];
+        let oct = score_phrase(&[note], &octave_err, ScoringConfig::default(), &[]);
+        assert_eq!(oct.hit_sec, 0.0);
+        assert!(oct.voiced_sec > 0.99);
+        assert_eq!(oct.pitch_accuracy, Some(0.0));
+        assert!((oct.median_cents_bias.unwrap() - 1200.0).abs() < 1e-6);
+    }
 }

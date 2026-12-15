@@ -6,8 +6,27 @@
 //! transport, or UI code.
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustfft::{FftPlanner, num_complex::Complex};
+
+/// Error raised by a vocal separator implementation (Plan 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeparationError {
+    Cancelled,
+    Backend(String),
+}
+
+impl std::fmt::Display for SeparationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => write!(f, "vocal separation cancelled"),
+            Self::Backend(msg) => write!(f, "vocal separation failed: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for SeparationError {}
 
 /// Aligned vocal and accompaniment stems returned by a separator.
 #[derive(Debug, Clone)]
@@ -25,10 +44,24 @@ pub struct SeparatedStems {
     pub algorithm_version: String,
 }
 
-/// Replaceable vocal separator interface.
+/// Replaceable vocal separator interface supporting cooperative cancellation and explicit errors.
 pub trait VocalSeparator: Send + Sync {
     fn algorithm_version(&self) -> &str;
+
     fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems;
+
+    /// Separates stereo audio while checking `cancel_flag` at chunk boundaries.
+    fn separate_stereo_cancellable(
+        &self,
+        stereo_interleaved: &[f32],
+        sample_rate_hz: u32,
+        cancel_flag: &AtomicBool,
+    ) -> Result<SeparatedStems, SeparationError> {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err(SeparationError::Cancelled);
+        }
+        Ok(self.separate_stereo(stereo_interleaved, sample_rate_hz))
+    }
 }
 
 /// Pure-Rust STFT center-channel + vocal-band harmonic mask separator.
@@ -49,16 +82,27 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
     }
 
     fn separate_stereo(&self, stereo_interleaved: &[f32], sample_rate_hz: u32) -> SeparatedStems {
+        let never = AtomicBool::new(false);
+        self.separate_stereo_cancellable(stereo_interleaved, sample_rate_hz, &never)
+            .expect("uncancellable separation cannot return Cancelled")
+    }
+
+    fn separate_stereo_cancellable(
+        &self,
+        stereo_interleaved: &[f32],
+        sample_rate_hz: u32,
+        cancel_flag: &AtomicBool,
+    ) -> Result<SeparatedStems, SeparationError> {
         let frames = stereo_interleaved.len() / 2;
         if frames == 0 || sample_rate_hz == 0 {
-            return SeparatedStems {
+            return Ok(SeparatedStems {
                 sample_rate_hz,
                 vocal_mono: Vec::new(),
                 accompaniment_stereo: Vec::new(),
                 center_dominance_hop_frames: Vec::new(),
                 hop_size: 512,
                 algorithm_version: Self::ALGORITHM_VERSION.to_string(),
-            };
+            });
         }
 
         let fft_size = 2048usize;
@@ -92,7 +136,12 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
         let half = fft_size / 2;
 
         let mut pos = 0usize;
+        let mut hop_counter = 0usize;
         while pos + fft_size <= padded_len {
+            if hop_counter.is_multiple_of(16) && cancel_flag.load(Ordering::Acquire) {
+                return Err(SeparationError::Cancelled);
+            }
+            hop_counter += 1;
             for k in 0..fft_size {
                 let w = window[k];
                 mid_buf[k] = Complex::new(mid[pos + k] * w, 0.0);
@@ -174,14 +223,14 @@ impl VocalSeparator for SpectralCenterVocalSeparator {
             accompaniment_stereo[i * 2 + 1] = stereo_interleaved[i * 2 + 1] - v;
         }
 
-        SeparatedStems {
+        Ok(SeparatedStems {
             sample_rate_hz,
             vocal_mono,
             accompaniment_stereo,
             center_dominance_hop_frames: center_dominance,
             hop_size,
             algorithm_version: Self::ALGORITHM_VERSION.to_string(),
-        }
+        })
     }
 }
 

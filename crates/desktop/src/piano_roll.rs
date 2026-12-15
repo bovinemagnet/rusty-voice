@@ -148,6 +148,129 @@ impl Palette {
     }
 }
 
+/// Computes the visible `[t_start, t_end]` viewport time window (PRD Section 3, Plan 4).
+///
+/// - Normal scrolling mode: playhead pinned at 30% of the viewport (e.g. 3s history, 7s upcoming at 10s span).
+/// - Reduced-motion mode: stationary `span_sec` pages with a moving playhead cursor.
+#[must_use]
+pub fn visible_time_window(playhead_sec: f64, span_sec: f64, reduced_motion: bool) -> (f64, f64) {
+    let span = span_sec.max(1.0);
+    if reduced_motion {
+        let page = (playhead_sec.max(0.0) / span).floor();
+        let start = page * span;
+        (start, start + span)
+    } else {
+        let start = playhead_sec - 0.30 * span;
+        (start, start + span)
+    }
+}
+
+/// Visible and remaining sustained segments of a target note inside a viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisibleNoteSegment {
+    pub visible: (f64, f64),
+    pub remaining: Option<(f64, f64)>,
+}
+
+/// Returns the visible `[start, end]` time segment of `note` inside `[t_start, t_end]`,
+/// together with its remaining sustained segment `[playhead.max(start), end]` if `playhead_sec`
+/// lies inside or before the note (Plan 4 Slice 3).
+#[must_use]
+pub fn visible_and_remaining_note_segment(
+    note: &NoteEvent,
+    playhead_sec: f64,
+    t_start: f64,
+    t_end: f64,
+) -> Option<VisibleNoteSegment> {
+    let vis_start = note.start_sec.max(t_start);
+    let vis_end = note.end_sec.min(t_end);
+    if vis_end <= vis_start {
+        return None;
+    }
+    let remaining = if playhead_sec < vis_end {
+        let rem_start = playhead_sec.max(vis_start);
+        (vis_end > rem_start).then_some((rem_start, vis_end))
+    } else {
+        None
+    };
+    Some(VisibleNoteSegment {
+        visible: (vis_start, vis_end),
+        remaining,
+    })
+}
+
+/// Decimates display trace points separately from full-resolution scoring and splits
+/// into continuous voiced segments that break cleanly at silence or gaps > `max_gap_sec`.
+#[must_use]
+pub fn decimate_and_split_trace(
+    singer_trace: &[TracePoint],
+    t_start: f64,
+    t_end: f64,
+    max_gap_sec: f64,
+    max_points: usize,
+) -> Vec<Vec<TracePoint>> {
+    let mut segments: Vec<Vec<TracePoint>> = Vec::new();
+    let mut current: Vec<TracePoint> = Vec::new();
+    let stride = (singer_trace.len() / max_points.max(1)).max(1);
+
+    for (idx, &pt) in singer_trace.iter().enumerate() {
+        if idx % stride != 0 && idx + 1 != singer_trace.len() {
+            continue;
+        }
+        if pt.song_sec < t_start || pt.song_sec > t_end || pt.midi.is_none() {
+            if !current.is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if let Some(prev) = current.last()
+            && ((pt.song_sec - prev.song_sec).abs() > max_gap_sec || pt.song_sec < prev.song_sec)
+        {
+            segments.push(std::mem::take(&mut current));
+        }
+        current.push(pt);
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
+/// Computes WCAG 2.1 relative luminance contrast ratio between two opaque colors (range `[1.0, 21.0]`).
+#[must_use]
+pub fn wcag_contrast_ratio(a: Color32, b: Color32) -> f64 {
+    fn channel_lin(c: u8) -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    fn rel_lum(c: Color32) -> f64 {
+        0.2126 * channel_lin(c.r()) + 0.7152 * channel_lin(c.g()) + 0.0722 * channel_lin(c.b())
+    }
+    let l1 = rel_lum(a);
+    let l2 = rel_lum(b);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Exposes high-contrast palette foreground/background pairs for measured WCAG tests.
+#[must_use]
+pub fn high_contrast_palette_pairs() -> Vec<(&'static str, Color32, Color32)> {
+    let pal = Palette::for_contrast(true);
+    vec![
+        ("text_on_bg", pal.text, pal.bg),
+        ("text_on_ruler", pal.text, pal.ruler_bg),
+        ("target_on_bg", pal.target_fill, pal.bg),
+        ("active_target_on_bg", pal.target_active_fill, pal.bg),
+        ("trace_hit_on_bg", pal.trace_hit, pal.bg),
+        ("trace_off_on_bg", pal.trace_off, pal.bg),
+        ("playhead_on_bg", pal.playhead, pal.bg),
+    ]
+}
+
 /// Updates the vertical viewport range during rests while keeping it stable
 /// during active singing phrases (PRD Section 3).
 pub fn update_vertical_scale_for_rest(
@@ -214,17 +337,8 @@ pub fn draw_piano_roll(
     painter.rect_filled(grid_rect, CornerRadius::ZERO, pal.bg);
     painter.rect_filled(ruler_rect, CornerRadius::ZERO, pal.ruler_bg);
 
-    // Compute visible time window:
-    // Normal mode: playhead pinned at 30% of grid width (3s history / 7s upcoming at 10s span).
-    // Reduced-motion mode: stationary pages of `span_sec` with moving cursor.
-    let (t_start, t_end) = if state.reduced_motion {
-        let page = (playhead_sec / state.span_sec).floor().max(0.0);
-        let start = page * state.span_sec;
-        (start, start + state.span_sec)
-    } else {
-        let start = playhead_sec - 0.30 * state.span_sec;
-        (start, start + state.span_sec)
-    };
+    // Compute visible time window via pure geometry helper.
+    let (t_start, t_end) = visible_time_window(playhead_sec, state.span_sec, state.reduced_motion);
 
     let low_m = state.view_low_midi;
     let high_m = state.view_high_midi.max(low_m + 6.0);
@@ -452,37 +566,29 @@ pub fn draw_piano_roll(
         }
     }
 
-    // 7. Live singer trace (breaks cleanly at silence; decimated for smooth display).
-    let mut prev_trace: Option<(Pos2, f64)> = None;
+    // 7. Live singer trace (breaks cleanly at silence; decimated separately from scoring).
     let mut latest_visible_point: Option<TracePoint> = None;
-    let stride = (singer_trace.len() / 2_500).max(1);
-    for (idx, pt) in singer_trace.iter().enumerate() {
-        if idx % stride != 0 && idx + 1 != singer_trace.len() {
-            continue;
-        }
-        if pt.song_sec < t_start || pt.song_sec > t_end {
-            prev_trace = None;
-            continue;
-        }
-        if let Some(m) = pt.midi {
-            latest_visible_point = Some(*pt);
+    let trace_segments = decimate_and_split_trace(singer_trace, t_start, t_end, 0.09, 2_500);
+    for seg in &trace_segments {
+        let mut prev_pos: Option<Pos2> = None;
+        for &pt in seg {
+            let Some(m) = pt.midi else {
+                continue;
+            };
+            latest_visible_point = Some(pt);
             let p = Pos2::new(time_to_x(pt.song_sec), midi_to_y(m));
             let in_tol = active_target.is_some_and(|t| {
                 let diff_c = (m - t.shifted_midi(semitone_shift)).abs() * 100.0;
                 diff_c <= difficulty.tolerance_cents()
             });
             let color = if in_tol { pal.trace_hit } else { pal.trace_off };
-            if let Some((p0, prev_t)) = prev_trace
-                && (pt.song_sec - prev_t).abs() < 0.09
-            {
+            if let Some(p0) = prev_pos {
                 painter.line_segment([p0, p], Stroke::new(3.0, color));
             }
             if pt.clipped {
                 painter.circle_filled(p, 3.5, Color32::from_rgb(255, 60, 60));
             }
-            prev_trace = Some((p, pt.song_sec));
-        } else {
-            prev_trace = None;
+            prev_pos = Some(p);
         }
     }
 

@@ -23,6 +23,8 @@ pub enum DecodeError {
     NoAudioTrack,
     #[error("audio file produced zero decoded frames")]
     EmptyAudio,
+    #[error("audio decoding cancelled")]
+    Cancelled,
 }
 
 /// Extracted track metadata with filename fallback (LIB-02).
@@ -199,6 +201,22 @@ pub fn probe_audio_file(path: &Path) -> Result<TrackMetadata, DecodeError> {
 
 /// Decodes an entire audio file read-only into interleaved stereo `f32` PCM.
 pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
+    decode_audio_file_cancellable(path, || false)
+}
+
+/// Decodes an audio file read-only into interleaved stereo `f32` PCM while
+/// cooperatively checking `should_cancel` between packets so cancellation and
+/// shutdown interrupt decoding promptly (Plan 3).
+pub fn decode_audio_file_cancellable<F>(
+    path: &Path,
+    mut should_cancel: F,
+) -> Result<DecodedAudio, DecodeError>
+where
+    F: FnMut() -> bool,
+{
+    if should_cancel() {
+        return Err(DecodeError::Cancelled);
+    }
     let file = File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
@@ -230,8 +248,13 @@ pub fn decode_audio_file(path: &Path) -> Result<DecodedAudio, DecodeError> {
     let mut decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
     let mut stereo_interleaved: Vec<f32> = Vec::new();
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
+    let mut packet_count = 0usize;
 
     loop {
+        if packet_count.is_multiple_of(4) && should_cancel() {
+            return Err(DecodeError::Cancelled);
+        }
+        packet_count += 1;
         let packet = match probed.format.next_packet() {
             Ok(p) => p,
             Err(SymphoniaError::IoError(err))

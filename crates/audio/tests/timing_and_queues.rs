@@ -1,0 +1,684 @@
+//! Deterministic fake-backend audio timing, queue-flush, mixed-rate monitoring,
+//! calibration, and fault-recovery tests (Plan 1 & Plan 2).
+//!
+//! Exercises the real preallocated `rtrb` ring buffers and callback functions
+//! without touching CPAL or physical audio hardware.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use rtrb::{Consumer, Producer, RingBuffer};
+use rusty_voice_audio::engine::{process_input_callback_converted, process_output_callback_f32};
+use rusty_voice_audio::{
+    ActiveInputStream, ActiveOutputStream, AudioBackend, AudioCommand, AudioError, AudioEvent,
+    AudioWorkerCore, CapturedSample, MicStatus, MonitorSample, OutputFrame,
+    OutputPresentationEvent, SharedCallbackState,
+};
+use rusty_voice_transport::{AudioSource, LoopRegion};
+
+struct FakeOutputEnd {
+    consumer: Consumer<OutputFrame>,
+    monitor_cons: Option<Consumer<MonitorSample>>,
+    pres_prod: Producer<OutputPresentationEvent>,
+    shared: Arc<SharedCallbackState>,
+    channels: usize,
+}
+
+struct FakeInputEnd {
+    producer: Producer<CapturedSample>,
+    shared: Arc<SharedCallbackState>,
+    channels: usize,
+    chosen_channel: usize,
+}
+
+#[derive(Clone)]
+struct FakeBackendControl {
+    out_sr: u32,
+    in_sr: u32,
+    out_ring_cap: usize,
+    in_ring_cap: usize,
+    deny_input: bool,
+    output_end: Arc<Mutex<Option<FakeOutputEnd>>>,
+    input_end: Arc<Mutex<Option<FakeInputEnd>>>,
+}
+
+impl FakeBackendControl {
+    fn new(out_sr: u32, in_sr: u32, out_ring_cap: usize) -> Self {
+        Self {
+            out_sr,
+            in_sr,
+            out_ring_cap,
+            in_ring_cap: in_sr as usize,
+            deny_input: false,
+            output_end: Arc::new(Mutex::new(None)),
+            input_end: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn run_output_callback(
+        &self,
+        block_frames: usize,
+        callback_ns: Option<i64>,
+        playback_ns: Option<i64>,
+    ) -> Vec<f32> {
+        let mut guard = self.output_end.lock().unwrap();
+        let out = guard.as_mut().expect("output stream opened");
+        let mut buf = vec![0.0_f32; block_frames * out.channels];
+        process_output_callback_f32(
+            &mut buf,
+            out.channels,
+            &mut out.consumer,
+            &mut out.monitor_cons,
+            &mut out.pres_prod,
+            &out.shared,
+            callback_ns,
+            playback_ns,
+        );
+        buf
+    }
+
+    fn run_input_callback(&self, mono_samples: &[f32], capture_ns: Option<i64>) {
+        let mut guard = self.input_end.lock().unwrap();
+        let inp = guard.as_mut().expect("input stream opened");
+        process_input_callback_converted(
+            mono_samples,
+            inp.channels,
+            inp.chosen_channel,
+            &mut inp.producer,
+            &inp.shared,
+            capture_ns,
+            |s| s,
+        );
+    }
+}
+
+struct FakeAudioBackend {
+    ctrl: FakeBackendControl,
+}
+
+impl AudioBackend for FakeAudioBackend {
+    type OutputHandle = ();
+    type InputHandle = ();
+
+    fn open_output(
+        &mut self,
+        device_id: Option<&str>,
+        shared: Arc<SharedCallbackState>,
+        monitor_cons: Option<Consumer<MonitorSample>>,
+    ) -> Result<ActiveOutputStream<Self::OutputHandle>, AudioError> {
+        let (producer, consumer) = RingBuffer::<OutputFrame>::new(self.ctrl.out_ring_cap);
+        let (pres_prod, presentation_cons) = RingBuffer::<OutputPresentationEvent>::new(512);
+        let sr = self.ctrl.out_sr;
+        *self.ctrl.output_end.lock().unwrap() = Some(FakeOutputEnd {
+            consumer,
+            monitor_cons,
+            pres_prod,
+            shared,
+            channels: 2,
+        });
+        let name = device_id.unwrap_or("Fake Output").to_string();
+        Ok(ActiveOutputStream {
+            _handle: (),
+            producer,
+            presentation_cons,
+            device_id: format!("out:{name}"),
+            device_name: name,
+            sample_rate_hz: sr,
+            buffer_frames: 256,
+            likely_bluetooth: false,
+        })
+    }
+
+    fn open_input(
+        &mut self,
+        device_id: Option<&str>,
+        channel: u16,
+        _preferred_rate_hz: u32,
+        shared: Arc<SharedCallbackState>,
+    ) -> Result<ActiveInputStream<Self::InputHandle>, AudioError> {
+        if self.ctrl.deny_input {
+            return Err(AudioError::StreamBuild("permission denied".into()));
+        }
+        let (producer, consumer) = RingBuffer::<CapturedSample>::new(self.ctrl.in_ring_cap);
+        let sr = self.ctrl.in_sr;
+        *self.ctrl.input_end.lock().unwrap() = Some(FakeInputEnd {
+            producer,
+            shared,
+            channels: 1,
+            chosen_channel: 0,
+        });
+        let name = device_id.unwrap_or("Fake Mic").to_string();
+        Ok(ActiveInputStream {
+            _handle: (),
+            consumer,
+            device_id: format!("in:{name}"),
+            device_name: name,
+            channel,
+            sample_rate_hz: sr,
+            buffer_frames: 256,
+        })
+    }
+}
+
+fn sine(freq_hz: f64, sr: u32, start_idx: usize, len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| {
+            let t = (start_idx + i) as f64 / f64::from(sr);
+            (2.0 * std::f64::consts::PI * freq_hz * t).sin() as f32 * 0.45
+        })
+        .collect()
+}
+
+fn run_replay_with_queue_depth(out_ring_cap: usize, blocks_per_worker_step: usize) -> f64 {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, out_ring_cap);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    // 3-second silent backing track + start mic + play.
+    let src = AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize * 3]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+
+    // Simulate 1.2s of audio where the singer starts singing 220 Hz at EXACTLY t = 0.50s
+    // on the presented timeline (with 0 ms hardware loopback delay).
+    let block = 256usize;
+    let total_blocks = (1.2 * f64::from(sr)) as usize / block;
+    let onset_sample = (0.50 * f64::from(sr)) as usize;
+    let mut first_voiced_song_sec: Option<f64> = None;
+
+    for b in 0..total_blocks {
+        let now_samples = b * block;
+        let now_ns = (now_samples as f64 / f64::from(sr) * 1e9).round() as i64;
+
+        // Output callback presents `block` frames at `now_ns`.
+        let _ = ctrl.run_output_callback(block, Some(now_ns), Some(now_ns));
+
+        // Input callback captures `block` frames at the same monotonic `now_ns`.
+        let mut cap = vec![0.0_f32; block];
+        for (i, slot) in cap.iter_mut().enumerate() {
+            let s_idx = now_samples + i;
+            if s_idx >= onset_sample {
+                let t = (s_idx - onset_sample) as f64 / f64::from(sr);
+                *slot = (2.0 * std::f64::consts::PI * 220.0 * t).sin() as f32 * 0.45;
+            }
+        }
+        ctrl.run_input_callback(&cap, Some(now_ns));
+
+        // Vary worker wakeup cadence (1 block = 5.3 ms vs 6 blocks = 32 ms)!
+        if (b + 1) % blocks_per_worker_step == 0 {
+            events.clear();
+            core.step(&mut events, false);
+            for ev in &events {
+                if let AudioEvent::PitchFrame(pt) = ev
+                    && pt.estimate.freq_hz.is_some()
+                    && first_voiced_song_sec.is_none()
+                {
+                    first_voiced_song_sec = Some(pt.song_sec);
+                }
+            }
+        }
+    }
+
+    first_voiced_song_sec.expect("expected detected voiced pitch frame")
+}
+
+#[test]
+fn pitch_mapping_is_invariant_to_output_queue_depth_and_worker_wakeup_delay() {
+    // Shallow queue (1024 frames ~21 ms) + fast worker (every 5.3 ms)
+    let shallow_fast = run_replay_with_queue_depth(1024, 1);
+    // Deep queue (9600 frames = 200 ms) + sluggish worker (every 32 ms)
+    let deep_slow = run_replay_with_queue_depth(9600, 6);
+
+    let diff_ms = (shallow_fast - deep_slow).abs() * 1_000.0;
+    assert!(
+        diff_ms < 12.0,
+        "pitch-to-song mapping must not shift by queue depth (shallow={shallow_fast:.4}s vs deep={deep_slow:.4}s, diff={diff_ms:.2} ms)"
+    );
+}
+
+#[test]
+fn seek_prefilled_queues_discard_stale_output_monitor_and_input_frames() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 9600);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    // Source has +0.8 amplitude in first second, -0.8 amplitude in second second.
+    let mut mono = vec![0.8_f32; sr as usize];
+    mono.extend(vec![-0.8_f32; sr as usize * 2]);
+    core.handle_command(
+        AudioCommand::LoadSource(AudioSource::from_mono(sr, &mono)),
+        &mut events,
+    );
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::SetMasterVolume(1.0), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.handle_command(
+        AudioCommand::SetMonitoring {
+            enabled: true,
+            gain: 0.5,
+        },
+        &mut events,
+    );
+
+    // Fill the deep output ring with positive (+0.8) frames from t=0..0.2s (gen 3).
+    core.step(&mut events, true);
+    let gen_before_seek = core
+        .shared()
+        .presented_generation_id
+        .load(Ordering::Acquire);
+
+    // Prefill captured input ring with old-generation audio (440 Hz).
+    ctrl.run_input_callback(&sine(440.0, sr, 0, 2048), Some(0));
+
+    // Seek mid-block to t = 1.5s (negative -0.8 region)!
+    core.handle_command(AudioCommand::SeekSeconds(1.5), &mut events);
+    let gen_after_seek = core.shared().flush_below_generation.load(Ordering::Acquire);
+    assert!(gen_after_seek > gen_before_seek);
+
+    // Refill output ring with new-generation (-0.8) frames.
+    events.clear();
+    core.step(&mut events, true);
+
+    // Run output callback: ALL stale +0.8 frames from before seek MUST be discarded!
+    let rendered = ctrl.run_output_callback(256, Some(10_000_000), Some(10_000_000));
+    assert!(
+        rendered.iter().all(|&s| s <= 0.0),
+        "stale positive audio from before seek must never leak into output after seek"
+    );
+
+    // Ensure no old-generation pitch frames entered events after seek!
+    for ev in &events {
+        if let AudioEvent::PitchFrame(pt) = ev {
+            assert!(
+                pt.generation_id >= gen_after_seek,
+                "stale input generation {} leaked after seek to {}",
+                pt.generation_id,
+                gen_after_seek
+            );
+        }
+    }
+}
+
+#[test]
+fn loop_completion_waits_for_presentation_and_final_captured_frames() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize * 3]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(
+        AudioCommand::SetLoopRegion(Some(LoopRegion::from_seconds(0.0, 0.05, sr, true))),
+        &mut events,
+    );
+    core.handle_command(AudioCommand::Play, &mut events);
+
+    // Render ahead into output ring (this renders past 0.05s in the worker!)
+    events.clear();
+    core.step(&mut events, false);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AudioEvent::LoopPassCompleted { .. })),
+        "LoopPassCompleted must NOT fire merely when worker renders ahead into output queue"
+    );
+
+    // Now advance real output & input callbacks past 0.05s + latency window (~120 ms).
+    let mut saw_loop_done = false;
+    for b in 0..30 {
+        let ns = (b as i64 * 256) * 1_000_000_000 / i64::from(sr);
+        let _ = ctrl.run_output_callback(256, Some(ns), Some(ns));
+        ctrl.run_input_callback(&vec![0.0_f32; 256], Some(ns));
+        events.clear();
+        core.step(&mut events, false);
+        if events
+            .iter()
+            .any(|e| matches!(e, AudioEvent::LoopPassCompleted { .. }))
+        {
+            saw_loop_done = true;
+            break;
+        }
+    }
+    assert!(
+        saw_loop_done,
+        "LoopPassCompleted must fire once output presents the loop boundary and final capture frames arrive"
+    );
+}
+
+#[test]
+fn mixed_rate_monitoring_resamples_and_latency_components_propagate_once() {
+    let out_sr = 44_100_u32;
+    let in_sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(out_sr, in_sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let mut src = AudioSource::from_mono(48_000, &vec![0.0_f32; 48_000 * 2]);
+    src.decoder_padding_frames = 576;
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetSemitoneShift(2), &mut events);
+    core.handle_command(
+        AudioCommand::SetMonitoring {
+            enabled: true,
+            gain: 1.0,
+        },
+        &mut events,
+    );
+
+    let model = core.timing_model().expect("timing model exists");
+    assert!((model.components.decoder_padding_sec - 576.0 / 48_000.0).abs() < 1e-9);
+    assert!(model.components.resampler_delay_sec > 0.0);
+    assert!(model.components.pitch_shifter_delay_sec > 0.0);
+    assert!(model.components.analysis_window_center_sec > 0.0);
+
+    // Push 480 samples at 48 kHz (10 ms) -> resampled monitor at 44.1 kHz produces ~441 frames.
+    let cap_in = sine(440.0, in_sr, 0, 480);
+    ctrl.run_input_callback(&cap_in, Some(0));
+    core.step(&mut events, false);
+
+    let out_audio = ctrl.run_output_callback(441, Some(0), Some(0));
+    let rms: f32 = (out_audio.iter().map(|&x| x * x).sum::<f32>() / out_audio.len() as f32).sqrt();
+    assert!(
+        rms > 0.1,
+        "mixed-rate monitoring must forward resampled input signal cleanly (rms={rms})"
+    );
+}
+
+#[test]
+fn overrun_and_disconnect_pause_scoring_and_reconnect_never_reenables_monitoring() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    core.handle_command(
+        AudioCommand::LoadSource(AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize * 3])),
+        &mut events,
+    );
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.handle_command(
+        AudioCommand::SetMonitoring {
+            enabled: true,
+            gain: 0.6,
+        },
+        &mut events,
+    );
+    assert!(core.shared().monitoring_enabled.load(Ordering::Acquire));
+
+    // Simulate input callback buffer overrun.
+    core.shared().overrun_count.fetch_add(1, Ordering::Relaxed);
+    events.clear();
+    core.step(&mut events, true);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AudioEvent::StreamDiscontinuity { .. })),
+        "overrun during active scoring must emit StreamDiscontinuity"
+    );
+    assert!(
+        !core.shared().monitoring_enabled.load(Ordering::Acquire),
+        "overrun must disable monitoring"
+    );
+
+    // Resume play and re-enable monitoring, then trigger output hardware fault (disconnect).
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.handle_command(
+        AudioCommand::SetMonitoring {
+            enabled: true,
+            gain: 0.6,
+        },
+        &mut events,
+    );
+    core.shared().output_fault.store(true, Ordering::Release);
+    events.clear();
+    core.step(&mut events, true);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AudioEvent::DeviceLost { .. }))
+    );
+    assert!(!core.shared().monitoring_enabled.load(Ordering::Acquire));
+
+    // Reconnect output and input devices -> monitoring MUST stay OFF!
+    core.handle_command(
+        AudioCommand::SelectOutputDevice {
+            device_id: Some("Reconnected Wired".into()),
+        },
+        &mut events,
+    );
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    events.clear();
+    core.step(&mut events, true);
+    let tel = events
+        .iter()
+        .find_map(|e| match e {
+            AudioEvent::Telemetry(t) => Some(t),
+            _ => None,
+        })
+        .expect("telemetry emitted");
+    assert!(
+        !tel.monitoring_enabled,
+        "reconnect must never auto-enable monitoring"
+    );
+    assert!(matches!(tel.mic_status, MicStatus::Active { .. }));
+}
+
+#[test]
+fn loopback_calibration_accounts_for_queued_output_buffer_depth() {
+    let sr = 48_000_u32;
+    // Deep 200 ms output buffer — if calibration did not anchor to presentation,
+    // measured offset would be inflated by ~200 ms instead of matching true 40 ms!
+    let ctrl = FakeBackendControl::new(sr, sr, 9600);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::StartLoopbackCalibration, &mut events);
+    core.step(&mut events, false);
+
+    // Simulate a 40 ms acoustic loopback delay line from output speaker to mic input.
+    let delay_samples = (0.040 * f64::from(sr)).round() as usize;
+    let mut delay_line = std::collections::VecDeque::from(vec![0.0_f32; delay_samples]);
+    let mut cal_result = None;
+
+    for b in 0..240 {
+        let ns = (b as i64 * 256) * 1_000_000_000 / i64::from(sr);
+        let out_stereo = ctrl.run_output_callback(256, Some(ns), Some(ns));
+        let mut cap = Vec::with_capacity(256);
+        for f in 0..256 {
+            delay_line.push_back(out_stereo[f * 2]);
+            cap.push(delay_line.pop_front().unwrap_or(0.0));
+        }
+        ctrl.run_input_callback(&cap, Some(ns));
+        events.clear();
+        core.step(&mut events, false);
+        for ev in &events {
+            if let AudioEvent::CalibrationCompleted(res) = ev {
+                cal_result = Some(res.clone());
+            }
+        }
+        if cal_result.is_some() {
+            break;
+        }
+    }
+
+    let res = cal_result.expect("calibration must complete");
+    assert!(
+        res.accepted,
+        "expected accepted calibration: {}",
+        res.reason
+    );
+    assert!(
+        (res.measured_offset_ms - 40.0).abs() < 6.0,
+        "expected ~40 ms offset independent of 200 ms ring buffer, got {:.2} ms",
+        res.measured_offset_ms
+    );
+}
+
+#[test]
+fn mid_block_loop_boundary_emits_distinct_generation_events_and_splits_input_runs() {
+    use rusty_voice_audio::engine::{OUTPUT_FLAG_LOOP_END, OUTPUT_FLAG_PLAYING};
+
+    // Part A: Output callback spanning gen 5 (with LOOP_END) -> gen 6 MUST emit
+    // separate OutputPresentationEvents so gen 6 is never falsely tagged with LOOP_END!
+    let shared = SharedCallbackState::new();
+    shared.set_discontinuity_generation(5);
+    let (mut prod, mut cons) = RingBuffer::<OutputFrame>::new(512);
+    let (mut pres_prod, mut pres_cons) = RingBuffer::<OutputPresentationEvent>::new(16);
+
+    for i in 0..100 {
+        prod.push(OutputFrame {
+            left: 0.1,
+            right: 0.1,
+            generation_id: 5,
+            song_sec: 1.0 + i as f64 / 48_000.0,
+            flags: OUTPUT_FLAG_PLAYING | if i == 99 { OUTPUT_FLAG_LOOP_END } else { 0 },
+        })
+        .unwrap();
+    }
+    for i in 0..156 {
+        prod.push(OutputFrame {
+            left: 0.2,
+            right: 0.2,
+            generation_id: 6,
+            song_sec: 0.0 + i as f64 / 48_000.0,
+            flags: OUTPUT_FLAG_PLAYING,
+        })
+        .unwrap();
+    }
+
+    let mut out_buf = vec![0.0_f32; 256 * 2];
+    let mut no_mon = None;
+    process_output_callback_f32(
+        &mut out_buf,
+        2,
+        &mut cons,
+        &mut no_mon,
+        &mut pres_prod,
+        &shared,
+        Some(10_000_000),
+        Some(15_000_000),
+    );
+
+    let mut pres_events = Vec::new();
+    while let Ok(ev) = pres_cons.pop() {
+        pres_events.push(ev);
+    }
+    assert_eq!(
+        pres_events.len(),
+        2,
+        "output callback spanning a loop boundary must emit 2 separate presentation events, got {pres_events:?}"
+    );
+    assert_eq!(pres_events[0].generation_id, 5);
+    assert_ne!(pres_events[0].flags & OUTPUT_FLAG_LOOP_END, 0);
+    assert_eq!(pres_events[1].generation_id, 6);
+    assert_eq!(
+        pres_events[1].flags & OUTPUT_FLAG_LOOP_END,
+        0,
+        "new generation event must NOT inherit LOOP_END flag from earlier generation"
+    );
+
+    // Part B: Input ring containing gen 5 samples (220 Hz) followed by gen 6 samples (440 Hz)
+    // drained in a single worker step must NOT mix generations or mislabel gen 5 frames as gen 6!
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    core.handle_command(
+        AudioCommand::LoadSource(AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize * 3])),
+        &mut events,
+    );
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, false);
+
+    let gen_a = core
+        .shared()
+        .presented_generation_id
+        .load(Ordering::Acquire);
+    let gen_b = gen_a + 1;
+
+    // Push 3000 samples (~62ms, > YIN window) tagged gen_a at 220 Hz, then 3000 samples tagged gen_b at 440 Hz.
+    core.shared()
+        .presented_generation_id
+        .store(gen_a, Ordering::Release);
+    ctrl.run_input_callback(&sine(220.0, sr, 0, 3000), Some(100_000_000));
+    core.shared()
+        .presented_generation_id
+        .store(gen_b, Ordering::Release);
+    ctrl.run_input_callback(&sine(440.0, sr, 0, 3000), Some(162_500_000));
+
+    events.clear();
+    // Step enough times to drain both runs cleanly.
+    for _ in 0..4 {
+        core.step(&mut events, false);
+    }
+
+    let gen_a_pitches: Vec<f64> = events
+        .iter()
+        .filter_map(|e| match e {
+            AudioEvent::PitchFrame(p) if p.generation_id == gen_a => p.estimate.freq_hz,
+            _ => None,
+        })
+        .collect();
+    let gen_b_pitches: Vec<f64> = events
+        .iter()
+        .filter_map(|e| match e {
+            AudioEvent::PitchFrame(p) if p.generation_id == gen_b => p.estimate.freq_hz,
+            _ => None,
+        })
+        .collect();
+
+    assert!(
+        !gen_a_pitches.is_empty(),
+        "gen_a must still produce pitch frames rather than being relabeled as gen_b"
+    );
+    assert!(
+        !gen_b_pitches.is_empty(),
+        "gen_b must produce its own pitch frames"
+    );
+    assert!(
+        gen_a_pitches.iter().all(|&hz| (hz - 220.0).abs() < 15.0),
+        "gen_a pitch frames must stay ~220 Hz, got {gen_a_pitches:?}"
+    );
+    assert!(
+        gen_b_pitches.iter().all(|&hz| (hz - 440.0).abs() < 15.0),
+        "gen_b pitch frames must stay ~440 Hz without gen_a bleed, got {gen_b_pitches:?}"
+    );
+}
+
+#[test]
+fn mic_started_after_playback_aligns_on_shared_host_clock_without_origin_offset() {
+    use rusty_voice_audio::engine::{host_capture_ns, host_playback_ns};
+
+    // Simulate output running for 1.0s on host clock (t_host = 1_000_000_000 ns) with 10ms DAC lead.
+    let out_host_now_ns = 1_000_000_000_i64;
+    let out_dac_lead_ns = 10_000_000_i64;
+    let play_ns = host_playback_ns(out_host_now_ns, Some(out_dac_lead_ns));
+
+    // Mic starts at t_host = 1.0s with 5ms ADC lag (its own CPAL StreamInstant starts at 0,
+    // NOT 1.0s — using host clock + intra-stream delta keeps both on one clock!).
+    let in_host_now_ns = 1_000_000_000_i64;
+    let in_adc_lag_ns = 5_000_000_i64;
+    let cap_ns = host_capture_ns(in_host_now_ns, Some(in_adc_lag_ns));
+
+    // Expected playback - capture delta is +15 ms (10ms DAC lead + 5ms ADC lag), NOT +1000 ms!
+    let delta_ms = (play_ns - cap_ns) as f64 / 1_000_000.0;
+    assert!(
+        (delta_ms - 15.0).abs() < 1e-6,
+        "expected +15 ms cross-stream delta on shared host clock, got {delta_ms:.2} ms"
+    );
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rusty Voice
+Comment=Local-first desktop singing practice application
+Exec=rusty-voice
+Terminal=false
+Categories=AudioVideo;Audio;Music;Education;
+StartupNotify=true
+MimeType=audio/flac;audio/mpeg;audio/wav;audio/x-wav;

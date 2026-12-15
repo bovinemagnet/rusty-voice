@@ -3119,10 +3119,14 @@ dependencies = [
  "rfd",
  "rusty-voice-analysis",
  "rusty-voice-audio",
+ "rusty-voice-fixtures",
  "rusty-voice-library",
  "rusty-voice-pitch",
  "rusty-voice-scoring",
  "rusty-voice-transport",
+ "rusty-voice-ui-test",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 
@@ -3135,6 +3139,8 @@ dependencies = [
  "rusty-voice-pitch",
  "rusty-voice-scoring",
  "rusty-voice-transport",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -3179,6 +3185,14 @@ dependencies = [
  "rustfft",
  "rusty-voice-scoring",
  "serde",
+]
+
+[[package]]
+name = "rusty-voice-ui-test"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
