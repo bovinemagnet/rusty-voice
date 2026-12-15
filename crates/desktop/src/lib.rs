@@ -7,13 +7,13 @@ pub mod app;
 pub mod controller;
 pub mod piano_roll;
 pub mod ports;
+#[cfg(feature = "ui-test")]
+pub mod ui_testing;
 pub mod views_audio;
 pub mod views_library;
 pub mod views_practice;
 pub mod views_profile;
 pub mod worker;
-#[cfg(feature = "ui-test")]
-pub mod ui_testing;
 
 pub use app::RustyVoiceApp;
 pub use controller::{ActiveTab, AppController, SessionState, parse_manual_range};

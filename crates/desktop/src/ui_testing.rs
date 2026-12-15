@@ -1,13 +1,25 @@
 //! Opt-in UI automation. No test builds open real audio devices or user storage.
 //! Application actions always traverse rendered widgets; environment stimulation
 //! is limited to simulated audio. The worker, decoder, analysis and DB are real.
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
-use egui::{accesskit::{Action as AxAction, ActionRequest, Node, NodeId, TreeId, Toggled}, Event, Key, Modifiers, RawInput, Rect, pos2};
+use crate::{
+    AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, RustyVoiceApp,
+    worker::BackgroundWorker,
+};
+use egui::{
+    Event, Key, Modifiers, RawInput, Rect,
+    accesskit::{Action as AxAction, ActionRequest, Node, NodeId, Toggled, TreeId},
+    pos2,
+};
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_library::{LibraryDb, StemCache, compute_file_sha256};
 use rusty_voice_pitch::StreamingPitchTracker;
 use rusty_voice_ui_test::{Action, Element, Evidence, UiDriver};
-use crate::{AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, RustyVoiceApp, worker::BackgroundWorker};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 pub struct UiTestEnvironment {
     root: PathBuf,
@@ -23,47 +35,111 @@ impl UiTestEnvironment {
         if !fixture.exists() {
             let mono = rusty_voice_fixtures::synth_vocal_tone(220.0, 6.0, 44_100, 0.4, 0.0);
             let stereo: Vec<_> = mono.into_iter().flat_map(|s| [s, s]).collect();
-            rusty_voice_fixtures::write_wav_pcm16(&fixture, 44_100, 2, &stereo).map_err(|e| e.to_string())?;
+            rusty_voice_fixtures::write_wav_pcm16(&fixture, 44_100, 2, &stereo)
+                .map_err(|e| e.to_string())?;
         }
         let original_hash = compute_file_sha256(&fixture).map_err(|e| e.to_string())?;
         let db = LibraryDb::open(&root.join("library.sqlite")).map_err(|e| e.to_string())?;
-        let cache = StemCache::open(root.join("cache"), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        let cache =
+            StemCache::open(root.join("cache"), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
         let worker = BackgroundWorker::spawn(cache.clone());
         let (audio, handle) = FakeAudioPort::new_pair();
-        let ctrl = AppController::new_with_ports(db, cache, Box::new(audio), Box::new(worker), Box::new(DeterministicClock::new()));
+        let ctrl = AppController::new_with_ports(
+            db,
+            cache,
+            Box::new(audio),
+            Box::new(worker),
+            Box::new(DeterministicClock::new()),
+        );
         let telemetry = ctrl.telemetry.clone();
-        Ok((Self { root: root.to_owned(), fixture, original_hash, audio: handle, telemetry }, ctrl))
+        Ok((
+            Self {
+                root: root.to_owned(),
+                fixture,
+                original_hash,
+                audio: handle,
+                telemetry,
+            },
+            ctrl,
+        ))
     }
     /// Respond to UI-emitted audio commands. This is not a timing/hardware test.
     pub fn pump(&mut self) {
         let commands = self.audio.take_commands();
-        if commands.is_empty() { return; }
+        if commands.is_empty() {
+            return;
+        }
         for c in commands {
             match c {
-                AudioCommand::LoadSource(s) => { self.telemetry.duration_sec = s.duration_sec(); self.telemetry.position_sec = 0.0; self.telemetry.generation_id += 1; }
-                AudioCommand::Play | AudioCommand::RestartPhrase => { self.telemetry.playing = true; self.telemetry.generation_id += 1; }
+                AudioCommand::LoadSource(s) => {
+                    self.telemetry.duration_sec = s.duration_sec();
+                    self.telemetry.position_sec = 0.0;
+                    self.telemetry.generation_id += 1;
+                }
+                AudioCommand::Play | AudioCommand::RestartPhrase => {
+                    self.telemetry.playing = true;
+                    self.telemetry.generation_id += 1;
+                }
                 AudioCommand::Pause => self.telemetry.playing = false,
-                AudioCommand::SeekSeconds(s) => { self.telemetry.position_sec = s; self.telemetry.generation_id += 1; }
+                AudioCommand::SeekSeconds(s) => {
+                    self.telemetry.position_sec = s;
+                    self.telemetry.generation_id += 1;
+                }
                 AudioCommand::SetSemitoneShift(s) => self.telemetry.semitone_shift = s,
                 AudioCommand::SetMode(m) => self.telemetry.mode = m,
-                AudioCommand::StartMicCapture => self.telemetry.mic_status = MicStatus::Active { device_name: "Simulated microphone".into(), channel: 0, sample_rate_hz: 44_100 },
+                AudioCommand::StartMicCapture => {
+                    self.telemetry.mic_status = MicStatus::Active {
+                        device_name: "Simulated microphone".into(),
+                        channel: 0,
+                        sample_rate_hz: 44_100,
+                    }
+                }
                 AudioCommand::StopMicCapture => self.telemetry.mic_status = MicStatus::Inactive,
-                AudioCommand::SetMonitoring { enabled, .. } => self.telemetry.monitoring_enabled = enabled,
+                AudioCommand::SetMonitoring { enabled, .. } => {
+                    self.telemetry.monitoring_enabled = enabled
+                }
                 _ => {}
             }
         }
         self.publish();
     }
-    fn publish(&self) { self.audio.push_event(AudioEvent::Telemetry(Box::new(self.telemetry.clone()))); }
+    fn publish(&self) {
+        self.audio
+            .push_event(AudioEvent::Telemetry(Box::new(self.telemetry.clone())));
+    }
     pub fn stimulus(&mut self, action: &Action) -> Result<(), String> {
         match action {
-            Action::DenyMicrophone => { self.telemetry.mic_status = MicStatus::Denied { reason: "Simulated permission denial".into() }; self.publish(); }
-            Action::LoseDevice => { self.telemetry.playing = false; self.telemetry.monitoring_enabled = false; self.telemetry.mic_status = MicStatus::Inactive; self.audio.push_event(AudioEvent::DeviceLost { reason: "Simulated disconnect".into() }); self.publish(); }
+            Action::DenyMicrophone => {
+                self.telemetry.mic_status = MicStatus::Denied {
+                    reason: "Simulated permission denial".into(),
+                };
+                self.publish();
+            }
+            Action::LoseDevice => {
+                self.telemetry.playing = false;
+                self.telemetry.monitoring_enabled = false;
+                self.telemetry.mic_status = MicStatus::Inactive;
+                self.audio.push_event(AudioEvent::DeviceLost {
+                    reason: "Simulated disconnect".into(),
+                });
+                self.publish();
+            }
             Action::Sing => {
-                if !self.telemetry.playing { return Err("cannot replay singing while paused".into()); }
+                if !self.telemetry.playing {
+                    return Err("cannot replay singing while paused".into());
+                }
                 let pcm = rusty_voice_fixtures::synth_vocal_tone(220.0, 6.0, 44_100, 0.4, 0.0);
                 let mut tracker = StreamingPitchTracker::new(44_100);
-                tracker.push_samples(&pcm, |f| self.audio.push_event(AudioEvent::PitchFrame(LivePitchPoint { generation_id: self.telemetry.generation_id, song_sec: f.center_frame as f64 / 44_100.0, duration_sec: 0.01, estimate: f.estimate, scorable: true })));
+                tracker.push_samples(&pcm, |f| {
+                    self.audio
+                        .push_event(AudioEvent::PitchFrame(LivePitchPoint {
+                            generation_id: self.telemetry.generation_id,
+                            song_sec: f.center_frame as f64 / 44_100.0,
+                            duration_sec: 0.01,
+                            estimate: f.estimate,
+                            scorable: true,
+                        }))
+                });
             }
             _ => return Err("unsupported environment stimulus".into()),
         }
@@ -73,14 +149,26 @@ impl UiTestEnvironment {
         let db = LibraryDb::open(&self.root.join("library.sqlite")).map_err(|e| e.to_string())?;
         let tracks = db.list_tracks().map_err(|e| e.to_string())?;
         let profiles = db.list_profiles().map_err(|e| e.to_string())?;
-        let mut ev = Evidence { tracks: tracks.len(), original_unchanged: compute_file_sha256(&self.fixture).map_err(|e| e.to_string())? == self.original_hash, reduced_motion: db.load_ui_preferences().map_err(|e| e.to_string())?.reduced_motion, ..Default::default() };
+        let mut ev = Evidence {
+            tracks: tracks.len(),
+            original_unchanged: compute_file_sha256(&self.fixture).map_err(|e| e.to_string())?
+                == self.original_hash,
+            reduced_motion: db
+                .load_ui_preferences()
+                .map_err(|e| e.to_string())?
+                .reduced_motion,
+            ..Default::default()
+        };
         for p in &profiles {
             ev.range = p.comfortable_range.map(|r| (r.low_midi, r.high_midi));
             for t in &tracks {
                 let attempts = db.list_attempts(&p.id, &t.id).map_err(|e| e.to_string())?;
                 ev.attempts += attempts.len();
                 ev.overall_score = attempts.first().and_then(|a| a.summary.overall_score);
-                ev.presets += db.list_presets(&p.id, &t.id).map_err(|e| e.to_string())?.len();
+                ev.presets += db
+                    .list_presets(&p.id, &t.id)
+                    .map_err(|e| e.to_string())?
+                    .len();
             }
         }
         Ok(ev)
@@ -98,94 +186,245 @@ pub struct EguiDriver {
 impl EguiDriver {
     pub fn new(root: &Path) -> Result<Self, String> {
         let (env, ctrl) = UiTestEnvironment::new(root)?;
-        let ctx = egui::Context::default(); ctx.enable_accesskit();
-        let mut d = Self { app: RustyVoiceApp::from_controller(ctrl), env, ctx, nodes: HashMap::new(), root: None, frame: 0 };
-        d.tick(vec![], false); d.tick(vec![], false); Ok(d)
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut d = Self {
+            app: RustyVoiceApp::from_controller(ctrl),
+            env,
+            ctx,
+            nodes: HashMap::new(),
+            root: None,
+            frame: 0,
+        };
+        d.tick(vec![], false);
+        d.tick(vec![], false);
+        Ok(d)
     }
     fn tick(&mut self, events: Vec<Event>, drop_fixture: bool) {
         self.env.pump();
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_max(pos2(0.0,0.0),pos2(1600.0,1200.0))), time: Some(self.frame as f64 / 60.0), events, ..Default::default() };
-        if drop_fixture { input.dropped_files.push(Arc::new(FixtureDrop(self.env.fixture.clone()))); }
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 1200.0))),
+            time: Some(self.frame as f64 / 60.0),
+            events,
+            ..Default::default()
+        };
+        if drop_fixture {
+            input
+                .dropped_files
+                .push(Arc::new(FixtureDrop(self.env.fixture.clone())));
+        }
         self.frame += 1;
         let mut output = self.ctx.run_ui(input, |ui| self.app.render_ui(ui));
         output.textures_delta.clear();
         if let Some(update) = output.platform_output.accesskit_update {
-            if let Some(tree) = update.tree { self.root = Some(tree.root); }
+            if let Some(tree) = update.tree {
+                self.root = Some(tree.root);
+            }
             self.nodes.extend(update.nodes);
         }
         // Prune removed subtrees: AccessKit updates are incremental, not full snapshots.
-        let reachable = self.reachable(); self.nodes.retain(|id,_| reachable.contains(id));
+        let reachable = self.reachable();
+        self.nodes.retain(|id, _| reachable.contains(id));
     }
     fn reachable(&self) -> Vec<NodeId> {
-        let mut found = Vec::new(); let mut pending: Vec<_> = self.root.into_iter().collect();
-        while let Some(id) = pending.pop() { if found.contains(&id) { continue; } found.push(id); if let Some(n) = self.nodes.get(&id) { pending.extend_from_slice(n.children()); } }
+        let mut found = Vec::new();
+        let mut pending: Vec<_> = self.root.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            if found.contains(&id) {
+                continue;
+            }
+            found.push(id);
+            if let Some(n) = self.nodes.get(&id) {
+                pending.extend_from_slice(n.children());
+            }
+        }
         found
     }
     fn name(&self, n: &Node) -> Option<String> {
-        n.label().map(str::to_owned).or_else(|| {
-            let labels: Vec<_> = n.labelled_by().iter().filter_map(|id| self.nodes.get(id)).filter_map(|label| label.label().or(label.value())).collect();
-            (!labels.is_empty()).then(|| labels.join(" "))
-        }).or_else(|| n.value().map(str::to_owned))
+        n.label()
+            .map(str::to_owned)
+            .or_else(|| {
+                let labels: Vec<_> = n
+                    .labelled_by()
+                    .iter()
+                    .filter_map(|id| self.nodes.get(id))
+                    .filter_map(|label| label.label().or(label.value()))
+                    .collect();
+                (!labels.is_empty()).then(|| labels.join(" "))
+            })
+            .or_else(|| n.value().map(str::to_owned))
     }
-    fn find(&self, name: &str, contains: bool, action: AxAction) -> Result<NodeId,String> {
-        let ids: Vec<_> = self.nodes.iter().filter(|(_,n)| n.supports_action(action) && self.name(n).is_some_and(|s| if contains {s.contains(name)} else {s == name})).map(|(id,_)| *id).collect();
-        if ids.len()!=1 { return Err(format!("expected one actionable control {name:?}, found {}", ids.len())); }
+    fn find(&self, name: &str, contains: bool, action: AxAction) -> Result<NodeId, String> {
+        let ids: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.supports_action(action)
+                    && self.name(n).is_some_and(|s| {
+                        if contains {
+                            s.contains(name)
+                        } else {
+                            s == name
+                        }
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.len() != 1 {
+            return Err(format!(
+                "expected one actionable control {name:?}, found {}",
+                ids.len()
+            ));
+        }
         let n = &self.nodes[&ids[0]];
-        if n.is_disabled() || n.is_hidden() { return Err(format!("control {name:?} is disabled/hidden")); }
+        if n.is_disabled() || n.is_hidden() {
+            return Err(format!("control {name:?} is disabled/hidden"));
+        }
         Ok(ids[0])
     }
     fn ax(&mut self, id: NodeId, action: AxAction) {
-        self.tick(vec![Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: id, data: None })],false);
-        self.tick(vec![],false);
+        self.tick(
+            vec![Event::AccessKitActionRequest(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: None,
+            })],
+            false,
+        );
+        self.tick(vec![], false);
     }
     fn key(&mut self, key: Key, modifiers: Modifiers) {
-        for pressed in [true,false] { self.tick(vec![Event::Key {key,physical_key:None,pressed,repeat:false,modifiers}],false); }
+        for pressed in [true, false] {
+            self.tick(
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+                false,
+            );
+        }
     }
 }
 impl UiDriver for EguiDriver {
-    fn frontend(&self)->&str { "egui" }
-    fn act(&mut self,a:&Action)->Result<(),String> {
+    fn frontend(&self) -> &str {
+        "egui"
+    }
+    fn act(&mut self, a: &Action) -> Result<(), String> {
         match a {
-            Action::Click(n) | Action::ClickContaining(n) => { let id=self.find(n,matches!(a,Action::ClickContaining(_)),AxAction::Click)?; self.ax(id,AxAction::Click); }
+            Action::Click(n) | Action::ClickContaining(n) => {
+                let id = self.find(n, matches!(a, Action::ClickContaining(_)), AxAction::Click)?;
+                self.ax(id, AxAction::Click);
+            }
             Action::PointerClick(n) => {
-                let id=self.find(n,false,AxAction::Click)?;
-                let b=self.nodes[&id].bounds().ok_or("control has no bounds")?;
-                let pos=pos2(((b.x0+b.x1)/2.0) as f32,((b.y0+b.y1)/2.0) as f32);
-                for pressed in [true,false] { self.tick(vec![Event::PointerMoved(pos),Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Modifiers::NONE}],false); }
-                self.tick(vec![],false);
+                let id = self.find(n, false, AxAction::Click)?;
+                let b = self.nodes[&id].bounds().ok_or("control has no bounds")?;
+                let pos = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+                for pressed in [true, false] {
+                    self.tick(
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ],
+                        false,
+                    );
+                }
+                self.tick(vec![], false);
             }
-            Action::Text {field,value} => {
-                let id=self.find(field,false,AxAction::Focus)?; self.ax(id,AxAction::Focus);
-                self.key(Key::A,Modifiers {command:true,ctrl:true,..Default::default()});
-                self.tick(vec![Event::Text(value.clone())],false); self.tick(vec![],false);
+            Action::Text { field, value } => {
+                let id = self.find(field, false, AxAction::Focus)?;
+                self.ax(id, AxAction::Focus);
+                self.key(
+                    Key::A,
+                    Modifiers {
+                        command: true,
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                );
+                self.tick(vec![Event::Text(value.clone())], false);
+                self.tick(vec![], false);
             }
-            Action::Key(k) => self.key(match k.as_str() { "Space"=>Key::Space,"ArrowUp"=>Key::ArrowUp,"Tab"=>Key::Tab,_=>return Err(format!("unknown key {k}")) },Modifiers::NONE),
-            Action::DropFixture=>{self.tick(vec![],true);self.tick(vec![],false);}
-            Action::Restart=>{ let new=Self::new(&self.env.root)?; *self=new; }
-            _=>{self.env.stimulus(a)?;self.tick(vec![],false);self.tick(vec![],false);}
+            Action::Key(k) => self.key(
+                match k.as_str() {
+                    "Space" => Key::Space,
+                    "ArrowUp" => Key::ArrowUp,
+                    "Tab" => Key::Tab,
+                    _ => return Err(format!("unknown key {k}")),
+                },
+                Modifiers::NONE,
+            ),
+            Action::DropFixture => {
+                self.tick(vec![], true);
+                self.tick(vec![], false);
+            }
+            Action::Restart => {
+                let new = Self::new(&self.env.root)?;
+                *self = new;
+            }
+            _ => {
+                self.env.stimulus(a)?;
+                self.tick(vec![], false);
+                self.tick(vec![], false);
+            }
         }
         Ok(())
     }
-    fn wait_visible(&mut self,text:&str)->Result<(),String> {
-        let deadline=Instant::now()+Duration::from_secs(15);
-        while Instant::now()<deadline {
-            self.tick(vec![],false);
-            if self.nodes.values().any(|n| !n.is_hidden() && n.label().or(n.value()).is_some_and(|s|s.contains(text))) { return Ok(()); }
+    fn wait_visible(&mut self, text: &str) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            self.tick(vec![], false);
+            if self.nodes.values().any(|n| {
+                !n.is_hidden() && n.label().or(n.value()).is_some_and(|s| s.contains(text))
+            }) {
+                return Ok(());
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        Err(format!("timed out waiting for visible {text:?}; tree: {:?}",self.elements()))
+        Err(format!(
+            "timed out waiting for visible {text:?}; tree: {:?}",
+            self.elements()
+        ))
     }
-    fn elements(&self)->Vec<Element> {
-        let mut v: Vec<_>=self.nodes.values().filter(|n|!n.is_hidden()).filter_map(|n|n.label().or(n.value()).map(|name|Element {name:name.into(),role:format!("{:?}",n.role()),enabled:!n.is_disabled(),checked:n.toggled().map(|t|t==Toggled::True),value:n.value().map(str::to_owned)})).collect();
-        v.sort_by(|a,b|a.name.cmp(&b.name));v
+    fn elements(&self) -> Vec<Element> {
+        let mut v: Vec<_> = self
+            .nodes
+            .values()
+            .filter(|n| !n.is_hidden())
+            .filter_map(|n| {
+                n.label().or(n.value()).map(|name| Element {
+                    name: name.into(),
+                    role: format!("{:?}", n.role()),
+                    enabled: !n.is_disabled(),
+                    checked: n.toggled().map(|t| t == Toggled::True),
+                    value: n.value().map(str::to_owned),
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
     }
-    fn evidence(&self)->Result<Evidence,String>{self.env.evidence()}
+    fn evidence(&self) -> Result<Evidence, String> {
+        self.env.evidence()
+    }
 }
 #[derive(Debug)]
 struct FixtureDrop(PathBuf);
 impl egui::DroppedFile for FixtureDrop {
-    fn path(&self)->&Path {&self.0}
-    fn bytes(&self)->Result<Vec<u8>, String> {std::fs::read(&self.0).map_err(|e| e.to_string())}
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
 }
 
 /// Real native window, production view tree, isolated store and simulated audio.
@@ -200,7 +439,10 @@ impl NativeTestApp {
             return Err("native UI tests require an explicit isolated directory containing .rusty-voice-ui-test".into());
         }
         let (env, ctrl) = UiTestEnvironment::new(root)?;
-        Ok(Self { app: RustyVoiceApp::from_controller(ctrl), env })
+        Ok(Self {
+            app: RustyVoiceApp::from_controller(ctrl),
+            env,
+        })
     }
 }
 impl eframe::App for NativeTestApp {

@@ -74,9 +74,14 @@ fn main() -> ExitCode {
             eprintln!("Usage: rusty-voice --ui-test-data-dir <isolated-directory>");
             return ExitCode::from(2);
         }
-        let app = match rusty_voice_desktop::ui_testing::NativeTestApp::new(std::path::Path::new(&args[1])) {
+        let app = match rusty_voice_desktop::ui_testing::NativeTestApp::new(std::path::Path::new(
+            &args[1],
+        )) {
             Ok(app) => app,
-            Err(e) => { eprintln!("{e}"); return ExitCode::from(2); }
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
         };
         return match eframe::run_native(
             "Rusty Voice UI Test",
@@ -87,7 +92,10 @@ fn main() -> ExitCode {
             Box::new(move |_| Ok(Box::new(app))),
         ) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(e) => { eprintln!("Native UI test launch failed: {e}"); ExitCode::FAILURE }
+            Err(e) => {
+                eprintln!("Native UI test launch failed: {e}");
+                ExitCode::FAILURE
+            }
         };
     }
     if !args.is_empty() {
