@@ -4,6 +4,8 @@
 //! loads ONNX Runtime from the manifest's `ort_dylib` or an absolute
 //! `ORT_DYLIB_PATH` (never downloaded, never searched for), opens the session, and compares
 //! the graph's inputs and outputs with the manifest before any audio runs.
+//! ONNX Runtime telemetry is disabled when the environment is created, so
+//! nothing leaves the machine (PRD §8).
 //!
 //! [`OnnxRunner`] is a [`ModelRunner`]: the [`SegmentEngine`] owns
 //! normalisation, segmentation and resampling, and hands the runner one
@@ -237,6 +239,10 @@ fn environment(dylib: &Path) -> Result<Environment, SeparationError> {
                 dylib.display()
             ))
         })?
+        // `ort` enables ONNX Runtime telemetry by default. PRD §8 keeps
+        // inference local-first: nothing about the user's audio or usage
+        // leaves the machine, so telemetry is always switched off.
+        .with_telemetry(false)
         .build()
         .map_err(|e| unavailable(format!("cannot create ONNX Runtime environment: {e}")))?;
     *slot = Some(environment.clone());
