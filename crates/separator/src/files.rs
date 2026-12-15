@@ -31,6 +31,16 @@ fn supported_extension(path: &Path) -> Option<String> {
     matches!(ext.as_str(), "wav" | "flac" | "mp3").then_some(ext)
 }
 
+/// `SampleBuffer::capacity` counts samples while `AudioBufferRef::capacity`
+/// counts frames, so compare like with like.
+fn needs_larger_buffer(
+    current_sample_capacity: usize,
+    frame_capacity: usize,
+    channels: usize,
+) -> bool {
+    current_sample_capacity < frame_capacity * channels
+}
+
 fn decode_err(context: &str, e: impl std::fmt::Display) -> SeparationError {
     SeparationError::Decode(format!("{context}: {e}"))
 }
@@ -109,10 +119,11 @@ pub fn decode_file(
         }
         source_channels = channels;
 
-        let capacity = decoded.capacity() as u64;
-        let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(capacity, spec));
-        if (buf.capacity() as u64) < capacity {
-            *buf = SampleBuffer::<f32>::new(capacity, spec);
+        let frame_capacity = decoded.capacity();
+        let buf =
+            sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(frame_capacity as u64, spec));
+        if needs_larger_buffer(buf.capacity(), frame_capacity, channels) {
+            *buf = SampleBuffer::<f32>::new(frame_capacity as u64, spec);
         }
         buf.copy_interleaved_ref(decoded);
         if channels == 1 {
@@ -149,4 +160,20 @@ pub fn separate_file(
         cancel_flag,
         on_progress,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_larger_buffer;
+
+    #[test]
+    fn buffer_growth_compares_samples_with_samples() {
+        // First stereo packet of 1000 frames gives 2000 samples of capacity.
+        // A later 1500-frame packet needs 3000 samples, so it must grow
+        // (the old frames-vs-samples comparison skipped this).
+        assert!(needs_larger_buffer(2_000, 1_500, 2));
+        assert!(!needs_larger_buffer(2_000, 1_000, 2));
+        assert!(!needs_larger_buffer(2_000, 900, 2));
+        assert!(needs_larger_buffer(1_000, 1_001, 1));
+    }
 }
