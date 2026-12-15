@@ -148,29 +148,38 @@ impl ModelManifest {
     }
 }
 
-/// Checks that the weights file exists and matches the manifest's SHA-256.
-/// Runs before any runtime library or session is touched.
-#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
-pub(crate) fn verify_weights(manifest: &ModelManifest) -> Result<(), SeparationError> {
-    let file = &manifest.file;
-    let mut reader =
-        File::open(file).map_err(|e| unavailable(format!("model file {}: {e}", file.display())))?;
+/// Hex-encoded SHA-256 of the file at `path`, streamed so large weights and
+/// corpus assets are never held in memory. Shared with the corpus loader.
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut reader = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 20];
     loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|e| unavailable(format!("cannot read model file {}: {e}", file.display())))?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    let actual: String = hasher
+    Ok(hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect())
+}
+
+/// Checks that the weights file exists and matches the manifest's SHA-256.
+/// Runs before any runtime library or session is touched.
+#[cfg_attr(not(feature = "onnx"), allow(dead_code))]
+pub(crate) fn verify_weights(manifest: &ModelManifest) -> Result<(), SeparationError> {
+    let file = &manifest.file;
+    let actual = sha256_file(file).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            unavailable(format!("model file {}: {e}", file.display()))
+        } else {
+            unavailable(format!("cannot read model file {}: {e}", file.display()))
+        }
+    })?;
     if !actual.eq_ignore_ascii_case(&manifest.sha256) {
         return Err(unavailable(format!(
             "model file {} has sha256 {actual}, manifest expects {}",

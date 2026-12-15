@@ -9,9 +9,13 @@ rusty-voice-analysis = { workspace = true }
 rusty-voice-library = { workspace = true }
 rusty-voice-pitch = { workspace = true }
 rusty-voice-scoring = { workspace = true }
+rusty-voice-separator = { workspace = true }
 rusty-voice-transport = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[features]
+separator-onnx = ["rusty-voice-separator/onnx"]
 
 [dev-dependencies]
 tempfile = { workspace = true }

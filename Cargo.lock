@@ -3263,6 +3263,7 @@ dependencies = [
  "rusty-voice-library",
  "rusty-voice-pitch",
  "rusty-voice-scoring",
+ "rusty-voice-separator",
  "rusty-voice-transport",
  "serde",
  "serde_json",

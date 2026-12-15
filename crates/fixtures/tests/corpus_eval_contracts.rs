@@ -8,7 +8,9 @@ use rusty_voice_analysis::{
     AnnotatedFrame, CorpusCategory, CorpusManifest, CorpusSplit, CorpusTrackEntry,
     ExpectedSustainedRange,
 };
-use rusty_voice_fixtures::corpus_eval::evaluate_corpus_manifest;
+use rusty_voice_fixtures::corpus_eval::{
+    evaluate_corpus_manifest, evaluate_with_optional_separator,
+};
 use rusty_voice_fixtures::{synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::compute_file_sha256;
 use tempfile::TempDir;
@@ -177,4 +179,29 @@ fn corpus_evaluator_decodes_runs_analyzer_computes_metrics_and_flags_small_corpu
     assert!(!report.gates.corpus_size_gate_passed);
     assert!(!report.gates.all_gates_passed);
     assert!(report.gates.metrics_gate_passed);
+}
+
+#[test]
+fn unknown_separator_manifest_fails_fast() {
+    // Neither path exists: the error must name the separator model, which proves
+    // the backend is set up before the corpus is opened or any track processed.
+    let dir = TempDir::new().unwrap();
+    let corpus = dir.path().join("no-such-corpus.json");
+    let model = dir.path().join("no-such-model.json");
+    let error = evaluate_with_optional_separator(&corpus, Some(&model)).unwrap_err();
+    assert!(
+        !error.message.contains("corpus manifest"),
+        "separator must fail before the corpus is read: {}",
+        error.message
+    );
+    if cfg!(feature = "separator-onnx") {
+        assert_eq!(error.exit_code, 1);
+    } else {
+        assert_eq!(error.exit_code, 2);
+        assert!(
+            error
+                .message
+                .contains("blocked: built without the separator-onnx feature")
+        );
+    }
 }

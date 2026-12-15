@@ -33,3 +33,7 @@ required-features = ["onnx"]
 [[example]]
 name = "separate"
 required-features = ["files"]
+
+[[example]]
+name = "eval_separation"
+required-features = ["files"]

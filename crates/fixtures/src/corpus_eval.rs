@@ -72,6 +72,68 @@ fn mean_some(vals: impl Iterator<Item = Option<f64>>) -> Option<f64> {
 /// - any file's actual SHA-256 does not match `entry.sha256`
 /// - any audio file fails Symphonia decoding (e.g. a text file named `.wav`)
 pub fn evaluate_corpus_manifest(manifest_path: &Path) -> Result<CorpusEvalReport, String> {
+    evaluate_corpus_manifest_with(manifest_path, &SongAnalyzer::default())
+}
+
+/// A CLI-level failure with its process exit code (backend blocked or unusable,
+/// or the corpus evaluation itself failed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalCliError {
+    /// 2 when the capability is blocked in this build, 1 when the model is unusable.
+    pub exit_code: u8,
+    pub message: String,
+}
+
+/// Builds the analyzer for `--separator-model <manifest.json>`. Without the
+/// `separator-onnx` feature this is blocked and never falls back to the
+/// spectral backend.
+#[cfg(feature = "separator-onnx")]
+pub fn analyzer_for_separator_manifest(manifest_path: &Path) -> Result<SongAnalyzer, EvalCliError> {
+    let failed = |e: rusty_voice_separator::SeparationError| EvalCliError {
+        exit_code: 1,
+        message: e.to_string(),
+    };
+    let manifest = rusty_voice_separator::load_manifest(manifest_path).map_err(failed)?;
+    let separator = rusty_voice_separator::load_onnx_separator(&manifest).map_err(failed)?;
+    Ok(SongAnalyzer::new(
+        Box::new(separator),
+        rusty_voice_analysis::SegmentationConfig::default(),
+    ))
+}
+
+#[cfg(not(feature = "separator-onnx"))]
+pub fn analyzer_for_separator_manifest(
+    _manifest_path: &Path,
+) -> Result<SongAnalyzer, EvalCliError> {
+    Err(EvalCliError {
+        exit_code: 2,
+        message: "blocked: built without the separator-onnx feature".to_string(),
+    })
+}
+
+/// Evaluates the corpus with the backend named by `separator_model`, or the
+/// default analyzer when `None`. The backend is set up before the corpus is
+/// opened, so an unusable model fails before any track is processed.
+pub fn evaluate_with_optional_separator(
+    manifest_path: &Path,
+    separator_model: Option<&Path>,
+) -> Result<CorpusEvalReport, EvalCliError> {
+    let analyzer = match separator_model {
+        Some(model) => analyzer_for_separator_manifest(model)?,
+        None => SongAnalyzer::default(),
+    };
+    evaluate_corpus_manifest_with(manifest_path, &analyzer).map_err(|message| EvalCliError {
+        exit_code: 1,
+        message,
+    })
+}
+
+/// As [`evaluate_corpus_manifest`], with the analyzer (and so the separation
+/// backend) supplied by the caller.
+pub fn evaluate_corpus_manifest_with(
+    manifest_path: &Path,
+    analyzer: &SongAnalyzer,
+) -> Result<CorpusEvalReport, String> {
     let raw = std::fs::read_to_string(manifest_path).map_err(|e| {
         format!(
             "failed to read corpus manifest '{}': {e}",
@@ -84,7 +146,6 @@ pub fn evaluate_corpus_manifest(manifest_path: &Path) -> Result<CorpusEvalReport
     let root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     manifest.validate_assets(root)?;
 
-    let analyzer = SongAnalyzer::default();
     let mut track_reports = Vec::with_capacity(manifest.tracks.len());
     let mut total_audio_sec = 0.0_f64;
     let mut total_cpu_sec = 0.0_f64;

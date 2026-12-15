@@ -5,6 +5,8 @@
 //! This crate has no dependency on other Rusty Voice crates so it can be
 //! extracted as an independent module.
 
+#[cfg(feature = "files")]
+pub mod corpus;
 mod engine;
 #[cfg(feature = "files")]
 mod files;
