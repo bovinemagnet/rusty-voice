@@ -112,6 +112,11 @@ impl SongAnalyzer {
 
     /// Analyses interleaved stereo PCM (`[L0, R0, ...]`) in either `FullMix` or `IsolatedVocal` mode.
     /// Returns both the `AnalysisResult` and optional aligned `SeparatedStems` (for `FullMix`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `stereo_interleaved` has an odd length. Use
+    /// [`Self::analyze_stereo_cancellable`] to receive that as an error.
     pub fn analyze_stereo<F>(
         &self,
         stereo_interleaved: &[f32],
@@ -130,7 +135,7 @@ impl SongAnalyzer {
             &never,
             on_progress,
         )
-        .expect("uncancellable analysis cannot return Cancelled")
+        .expect("analysis failed: the only reachable failure is an odd-length (invalid) interleaved stereo buffer")
     }
 
     /// Cancellable variant of [`Self::analyze_stereo`] checking `cancel_flag`
@@ -148,6 +153,14 @@ impl SongAnalyzer {
     {
         if cancel_flag.load(Ordering::Acquire) {
             return Err(AnalysisError::Cancelled);
+        }
+        if !stereo_interleaved.len().is_multiple_of(2) {
+            return Err(AnalysisError::Separation(SeparationError::InvalidInput(
+                format!(
+                    "interleaved stereo must have an even sample count, got {}",
+                    stereo_interleaved.len()
+                ),
+            )));
         }
         let total_frames = stereo_interleaved.len() / 2;
         let duration_sec = if sample_rate_hz > 0 {
@@ -934,6 +947,40 @@ mod tests {
         assert!(
             result.contour.iter().any(|f| f.freq_hz.is_some()),
             "sung 220 Hz tone must still produce voiced frames"
+        );
+    }
+
+    #[test]
+    fn odd_length_input_is_invalid_in_both_modes() {
+        let never = AtomicBool::new(false);
+        let odd = vec![0.1_f32; 3];
+        for mode in [AnalysisInputMode::FullMix, AnalysisInputMode::IsolatedVocal] {
+            let result = SongAnalyzer::default().analyze_stereo_cancellable(
+                &odd,
+                48_000,
+                mode,
+                &never,
+                |_| {},
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(AnalysisError::Separation(SeparationError::InvalidInput(_)))
+                ),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "odd-length (invalid) interleaved stereo buffer")]
+    fn analyze_stereo_panics_on_odd_length_input() {
+        let odd = vec![0.1_f32; 3];
+        let _ = SongAnalyzer::default().analyze_stereo(
+            &odd,
+            48_000,
+            AnalysisInputMode::FullMix,
+            |_| {},
         );
     }
 }
