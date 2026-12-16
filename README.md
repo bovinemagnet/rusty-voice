@@ -11,7 +11,7 @@ Local-first desktop singing practice application for Windows, macOS, and Linux b
 - `crates/analysis` (`rusty-voice-analysis`): Re-exports the `VocalSeparator` API, multi-candidate harmonic + Viterbi lead melody tracker, ambiguity/harmony detection, vibrato-aware note segmentation preserving raw 10 ms contours separately, undo/redo melody revisions & reanalysis review, and resumable priority analysis queue.
 - `crates/library` (`rusty-voice-library`): Read-only FLAC, MP3 (CBR/VBR), and PCM WAV decoding via Symphonia, recursive Unicode folder scanning with per-file error reporting, SHA-256 content tracking & relinking, local SQLite persistence (`rusqlite`), disposable stem cache with byte budget, search/filter, and path-redacted diagnostic export.
 - `crates/audio` (`rusty-voice-audio`): CPAL device discovery & independent input/channel/output routing, lock-free preallocated `rtrb` ring buffers (zero allocations/locks/I/O inside callbacks), on-demand microphone lifecycle, opt-in monitoring (off by default), and device-loss recovery.
-- `crates/desktop` (`rusty-voice`): Native `eframe`/`egui` desktop UI featuring the horizontal scrolling piano roll (playhead at 30%, sticky pitch ruler, comfortable-range shading, striped uncertain targets, reduced-motion & high-contrast modes, whole-song overview with draggable A–B loops, inline melody editor, library browser, profile range setup, and audio calibration).
+- `crates/desktop` (`rusty-voice`): Native desktop UI supporting both the default `eframe`/`egui` frontend (`--egui`) and an opt-in `gpui` frontend (`--features gpui -- --gpui`) over a shared controller, ports, and pure piano-roll geometry (horizontal scrolling piano roll with playhead at 30%, sticky pitch ruler, comfortable-range shading, striped uncertain targets, reduced-motion & high-contrast modes, whole-song overview with draggable A–B loops, inline melody editor, library browser, profile range setup, and audio calibration).
 - `crates/fixtures` (`rusty-voice-fixtures`): Deterministic offline audio fixture generators, simulated delayed capture replay, and end-to-end PRD acceptance regression tests.
 
 ## Build, Test, and Lint Commands
@@ -26,15 +26,51 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## Launch Desktop App
 
 UI-driven journeys and frontend comparison commands are documented in
-[UI automation](docs/testing/ui-automation.md). The shared suite is designed for
-both the current egui UI and a future GPUI driver.
+[UI automation](docs/testing/ui-automation.md). The shared suite covers both
+the default `egui` frontend and the opt-in `gpui` frontend. The window title
+indicates the active renderer: `Rusty Voice (egui)` or `Rusty Voice (GPUI)`.
+
+### egui mode (default)
 
 ```bash
-cargo run -p rusty-voice-desktop --bin rusty-voice
+cargo run
+# or explicitly:
+cargo run -- --egui
 ```
 
-For faster real-time DSP and analysis performance:
+### GPUI mode
+
+Because the repository root `Cargo.toml` is a virtual workspace, pass
+`-p rusty-voice-desktop` alongside `--features gpui`:
 
 ```bash
-cargo run --release -p rusty-voice-desktop --bin rusty-voice
+cargo run -p rusty-voice-desktop --features gpui -- --gpui
 ```
+
+### Release builds (recommended for real-time audio/DSP)
+
+```bash
+# egui
+cargo run --release -- --egui
+
+# GPUI
+cargo run --release -p rusty-voice-desktop --features gpui -- --gpui
+```
+
+### Dual-mode binary
+
+Building with `--features gpui` compiles both frontends into the single
+`rusty-voice` executable so you can switch at launch with `--egui` or `--gpui`:
+
+```bash
+cargo build --release -p rusty-voice-desktop --features gpui
+
+./target/release/rusty-voice --egui
+./target/release/rusty-voice --gpui
+```
+
+### Additional CLI flags
+
+- `--help` / `-h`: print available options.
+- `--smoke-check-offline [DIR]`: initialize SQLite schema and stem cache headlessly without opening a window, then exit.
+- `--ui-test-data-dir <DIR>`: launch an isolated native test window with simulated audio (requires `--features ui-test`, or `--features "gpui,ui-test"` with `--gpui`, and a `.rusty-voice-ui-test` marker file inside `<DIR>`).

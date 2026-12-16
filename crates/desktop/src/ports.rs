@@ -387,3 +387,135 @@ impl WorkerPort for FakeWorkerPort {
             .push(budget_bytes);
     }
 }
+
+/// Injectable file/folder picker boundary for synchronous UI dialogs (used by `egui`;
+/// `gpui` uses its native async `cx.prompt_for_paths` platform API).
+pub trait FilePickerPort: Send {
+    fn pick_audio_files(&self) -> Option<Vec<PathBuf>>;
+    fn pick_folder(&self) -> Option<PathBuf>;
+    fn pick_relink_file(&self) -> Option<PathBuf>;
+}
+
+/// Production file picker backed by `rfd::FileDialog`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RfdFilePicker;
+
+impl FilePickerPort for RfdFilePicker {
+    fn pick_audio_files(&self) -> Option<Vec<PathBuf>> {
+        rfd::FileDialog::new()
+            .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
+            .pick_files()
+    }
+
+    fn pick_folder(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new().pick_folder()
+    }
+
+    fn pick_relink_file(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
+            .pick_file()
+    }
+}
+
+#[derive(Default)]
+struct FakeFilePickerState {
+    next_files: VecDeque<Option<Vec<PathBuf>>>,
+    next_folders: VecDeque<Option<PathBuf>>,
+    next_relink: VecDeque<Option<PathBuf>>,
+    files_prompts: usize,
+    folder_prompts: usize,
+    relink_prompts: usize,
+}
+
+#[derive(Clone)]
+pub struct FakeFilePickerHandle {
+    state: Arc<Mutex<FakeFilePickerState>>,
+}
+
+impl FakeFilePickerHandle {
+    pub fn queue_files(&self, response: Option<Vec<PathBuf>>) {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .next_files
+            .push_back(response);
+    }
+
+    pub fn queue_folder(&self, response: Option<PathBuf>) {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .next_folders
+            .push_back(response);
+    }
+
+    pub fn queue_relink_file(&self, response: Option<PathBuf>) {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .next_relink
+            .push_back(response);
+    }
+
+    #[must_use]
+    pub fn files_prompt_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .files_prompts
+    }
+
+    #[must_use]
+    pub fn folder_prompt_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .folder_prompts
+    }
+
+    #[must_use]
+    pub fn relink_prompt_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .relink_prompts
+    }
+}
+
+pub struct FakeFilePicker {
+    state: Arc<Mutex<FakeFilePickerState>>,
+}
+
+impl FakeFilePicker {
+    #[must_use]
+    pub fn new_pair() -> (Self, FakeFilePickerHandle) {
+        let state = Arc::new(Mutex::new(FakeFilePickerState::default()));
+        (
+            Self {
+                state: Arc::clone(&state),
+            },
+            FakeFilePickerHandle { state },
+        )
+    }
+}
+
+impl FilePickerPort for FakeFilePicker {
+    fn pick_audio_files(&self) -> Option<Vec<PathBuf>> {
+        let mut guard = self.state.lock().expect("fake file picker mutex");
+        guard.files_prompts += 1;
+        guard.next_files.pop_front().flatten()
+    }
+
+    fn pick_folder(&self) -> Option<PathBuf> {
+        let mut guard = self.state.lock().expect("fake file picker mutex");
+        guard.folder_prompts += 1;
+        guard.next_folders.pop_front().flatten()
+    }
+
+    fn pick_relink_file(&self) -> Option<PathBuf> {
+        let mut guard = self.state.lock().expect("fake file picker mutex");
+        guard.relink_prompts += 1;
+        guard.next_relink.pop_front().flatten()
+    }
+}

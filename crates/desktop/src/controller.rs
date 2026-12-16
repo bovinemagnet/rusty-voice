@@ -27,8 +27,8 @@ use rusty_voice_transport::{AudioSource, LoopRegion, PracticeMode};
 
 use crate::piano_roll::{PianoRollViewState, TracePoint};
 use crate::ports::{
-    AnalysisRequest, AudioPort, ClockPort, DecodeRequest, ImportRequest, SystemClock, WorkerEvent,
-    WorkerPort,
+    AnalysisRequest, AudioPort, ClockPort, DecodeRequest, FilePickerPort, ImportRequest,
+    RfdFilePicker, SystemClock, WorkerEvent, WorkerPort,
 };
 use crate::worker::BackgroundWorker;
 
@@ -60,6 +60,8 @@ pub struct AppController {
     pub audio: Box<dyn AudioPort>,
     pub worker: Box<dyn WorkerPort>,
     pub clock: Box<dyn ClockPort>,
+    pub file_picker: Box<dyn FilePickerPort>,
+    pub demo_tracks_dir: Option<PathBuf>,
 
     pub analysis_queue: AnalysisQueue,
     pub cancel_flags: HashMap<String, Arc<AtomicBool>>,
@@ -282,6 +284,8 @@ impl AppController {
             audio,
             worker,
             clock,
+            file_picker: Box::new(RfdFilePicker),
+            demo_tracks_dir: None,
             analysis_queue,
             cancel_flags: HashMap::new(),
             active_job_tokens: HashMap::new(),
@@ -695,15 +699,15 @@ impl AppController {
     /// Generates a built-in rights-cleared demo WAV vocal track so first-time
     /// users can immediately experience the full import -> analysis -> practice journey.
     pub fn create_and_import_demo_track(&mut self, target_dir: Option<&Path>) {
-        let dir = target_dir.map_or_else(
-            || {
+        let dir = target_dir
+            .map(Path::to_path_buf)
+            .or_else(|| self.demo_tracks_dir.clone())
+            .unwrap_or_else(|| {
                 dirs::data_local_dir()
                     .unwrap_or_else(|| PathBuf::from("."))
                     .join("rusty-voice")
                     .join("demo_tracks")
-            },
-            Path::to_path_buf,
-        );
+            });
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.record_error("Failed to create demo directory", e);
             return;

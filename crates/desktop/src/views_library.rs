@@ -12,14 +12,12 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
     // Action toolbar
     ui.horizontal_wrapped(|ui| {
         if ui.button("Add Files…").clicked()
-            && let Some(files) = rfd::FileDialog::new()
-                .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
-                .pick_files()
+            && let Some(files) = ctrl.file_picker.pick_audio_files()
         {
             ctrl.handle_import_paths(&files);
         }
         if ui.button("Scan Folder…").clicked()
-            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            && let Some(folder) = ctrl.file_picker.pick_folder()
         {
             ctrl.handle_import_paths(&[folder]);
         }
@@ -135,78 +133,77 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
 
     // Background Analysis Queue strip (LIB-03)
     if !ctrl.analysis_queue.jobs().is_empty() {
-        ui.collapsing(
-            format!(
-                "Analysis Queue ({} active/pending, {})",
-                ctrl.analysis_queue.pending_count(),
-                if ctrl.analysis_queue.is_paused() {
-                    "Paused"
-                } else {
-                    "Running"
+        egui::CollapsingHeader::new(format!(
+            "Analysis Queue ({} active/pending, {})",
+            ctrl.analysis_queue.pending_count(),
+            if ctrl.analysis_queue.is_paused() {
+                "Paused"
+            } else {
+                "Running"
+            }
+        ))
+        .id_salt("analysis_queue_panel")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let paused = ctrl.analysis_queue.is_paused();
+                if ui
+                    .button(if paused {
+                        "Resume Queue"
+                    } else {
+                        "Pause Queue"
+                    })
+                    .clicked()
+                {
+                    ctrl.set_queue_paused(!paused);
                 }
-            ),
-            |ui| {
-                ui.horizontal(|ui| {
-                    let paused = ctrl.analysis_queue.is_paused();
-                    if ui
-                        .button(if paused {
-                            "Resume Queue"
-                        } else {
-                            "Pause Queue"
-                        })
-                        .clicked()
-                    {
-                        ctrl.set_queue_paused(!paused);
-                    }
-                });
+            });
 
-                let jobs_snapshot: Vec<_> = ctrl.analysis_queue.jobs().iter().cloned().collect();
-                for job in jobs_snapshot {
-                    ui.horizontal(|ui| {
-                        ui.label(&job.track_title);
-                        match &job.state {
-                            AnalysisJobState::Pending => {
-                                ui.weak("Pending");
-                                if ui.small_button("Prioritize").clicked() {
-                                    ctrl.prioritize_job(&job.track_id);
-                                }
-                                if ui.small_button("Cancel").clicked() {
-                                    ctrl.cancel_job(&job.track_id);
-                                }
+            let jobs_snapshot: Vec<_> = ctrl.analysis_queue.jobs().iter().cloned().collect();
+            for job in jobs_snapshot {
+                ui.horizontal(|ui| {
+                    ui.label(&job.track_title);
+                    match &job.state {
+                        AnalysisJobState::Pending => {
+                            ui.weak("Pending");
+                            if ui.small_button("Prioritize").clicked() {
+                                ctrl.prioritize_job(&job.track_id);
                             }
-                            AnalysisJobState::Running { progress } => {
-                                ui.add(
-                                    egui::ProgressBar::new(*progress)
-                                        .desired_width(140.0)
-                                        .show_percentage(),
-                                );
-                                if ui.small_button("Cancel").clicked() {
-                                    ctrl.cancel_job(&job.track_id);
-                                }
-                            }
-                            AnalysisJobState::Failed { error } => {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(245, 110, 110),
-                                    format!("Failed: {error}"),
-                                );
-                                if ui.small_button("Retry").clicked() {
-                                    ctrl.retry_job(&job.track_id);
-                                }
-                            }
-                            AnalysisJobState::Completed => {
-                                ui.colored_label(egui::Color32::from_rgb(90, 220, 130), "Done");
-                            }
-                            AnalysisJobState::Cancelled => {
-                                ui.weak("Cancelled");
-                                if ui.small_button("Retry").clicked() {
-                                    ctrl.retry_job(&job.track_id);
-                                }
+                            if ui.small_button("Cancel").clicked() {
+                                ctrl.cancel_job(&job.track_id);
                             }
                         }
-                    });
-                }
-            },
-        );
+                        AnalysisJobState::Running { progress } => {
+                            ui.add(
+                                egui::ProgressBar::new(*progress)
+                                    .desired_width(140.0)
+                                    .show_percentage(),
+                            );
+                            if ui.small_button("Cancel").clicked() {
+                                ctrl.cancel_job(&job.track_id);
+                            }
+                        }
+                        AnalysisJobState::Failed { error } => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(245, 110, 110),
+                                format!("Failed: {error}"),
+                            );
+                            if ui.small_button("Retry").clicked() {
+                                ctrl.retry_job(&job.track_id);
+                            }
+                        }
+                        AnalysisJobState::Completed => {
+                            ui.colored_label(egui::Color32::from_rgb(90, 220, 130), "Done");
+                        }
+                        AnalysisJobState::Cancelled => {
+                            ui.weak("Cancelled");
+                            if ui.small_button("Retry").clicked() {
+                                ctrl.retry_job(&job.track_id);
+                            }
+                        }
+                    }
+                });
+            }
+        });
         ui.separator();
     }
 
@@ -309,9 +306,7 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
             }
             if !item.track.available
                 && ui.button("Relink File…").clicked()
-                && let Some(new_path) = rfd::FileDialog::new()
-                    .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
-                    .pick_file()
+                && let Some(new_path) = ctrl.file_picker.pick_relink_file()
             {
                 ctrl.relink_track(&item.track.id, &new_path);
             }

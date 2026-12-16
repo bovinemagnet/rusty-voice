@@ -2,8 +2,8 @@
 //! Application actions always traverse rendered widgets; environment stimulation
 //! is limited to simulated audio. The worker, decoder, analysis and DB are real.
 use crate::{
-    AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, RustyVoiceApp,
-    worker::BackgroundWorker,
+    AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeFilePicker,
+    FakeFilePickerHandle, RustyVoiceApp, worker::BackgroundWorker,
 };
 use egui::{
     Event, Key, Modifiers, RawInput, Rect,
@@ -26,6 +26,7 @@ pub struct UiTestEnvironment {
     pub fixture: PathBuf,
     original_hash: String,
     audio: FakeAudioHandle,
+    pub file_picker: FakeFilePickerHandle,
     telemetry: AudioTelemetry,
 }
 impl UiTestEnvironment {
@@ -44,13 +45,16 @@ impl UiTestEnvironment {
             StemCache::open(root.join("cache"), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
         let worker = BackgroundWorker::spawn(cache.clone());
         let (audio, handle) = FakeAudioPort::new_pair();
-        let ctrl = AppController::new_with_ports(
+        let (file_picker, file_picker_handle) = FakeFilePicker::new_pair();
+        let mut ctrl = AppController::new_with_ports(
             db,
             cache,
             Box::new(audio),
             Box::new(worker),
             Box::new(DeterministicClock::new()),
         );
+        ctrl.file_picker = Box::new(file_picker);
+        ctrl.demo_tracks_dir = Some(root.join("demo_tracks"));
         let telemetry = ctrl.telemetry.clone();
         Ok((
             Self {
@@ -58,10 +62,22 @@ impl UiTestEnvironment {
                 fixture,
                 original_hash,
                 audio: handle,
+                file_picker: file_picker_handle,
                 telemetry,
             },
             ctrl,
         ))
+    }
+    #[must_use]
+    pub fn root_path(&self) -> &Path {
+        &self.root
+    }
+    #[must_use]
+    pub fn original_hash(&self) -> &str {
+        &self.original_hash
+    }
+    pub fn set_original_hash(&mut self, hash: String) {
+        self.original_hash = hash;
     }
     /// Respond to UI-emitted audio commands. This is not a timing/hardware test.
     pub fn pump(&mut self) {
@@ -97,6 +113,12 @@ impl UiTestEnvironment {
                 AudioCommand::StopMicCapture => self.telemetry.mic_status = MicStatus::Inactive,
                 AudioCommand::SetMonitoring { enabled, .. } => {
                     self.telemetry.monitoring_enabled = enabled
+                }
+                AudioCommand::SimulateDeviceLoss(reason) => {
+                    self.telemetry.playing = false;
+                    self.telemetry.monitoring_enabled = false;
+                    self.telemetry.mic_status = MicStatus::Inactive;
+                    self.audio.push_event(AudioEvent::DeviceLost { reason });
                 }
                 _ => {}
             }
@@ -191,6 +213,20 @@ impl UiTestEnvironment {
         }
         Ok(ev)
     }
+}
+
+#[cfg(feature = "gpui")]
+pub use crate::gpui_app::ui_driver::GpuiDriver;
+
+/// Extended test-driver hooks for E2E button-press suites that also exercise
+/// file/folder picker dialogs through each frontend's real rendered buttons.
+pub trait ButtonTestDriver: UiDriver {
+    fn click_add_files_and_select(&mut self, paths: Option<Vec<PathBuf>>) -> Result<(), String>;
+    fn click_scan_folder_and_select(&mut self, folder: Option<PathBuf>) -> Result<(), String>;
+    fn click_relink_and_select(&mut self, file: Option<PathBuf>) -> Result<(), String>;
+    fn fixture_path(&self) -> PathBuf;
+    fn root_dir(&self) -> PathBuf;
+    fn pump_frame(&mut self);
 }
 
 pub struct EguiDriver {
@@ -448,7 +484,7 @@ impl UiDriver for EguiDriver {
         Ok(())
     }
     fn wait_visible(&mut self, text: &str) -> Result<(), String> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             self.tick(vec![], false);
             if self.nodes.values().any(|n| {
@@ -483,6 +519,53 @@ impl UiDriver for EguiDriver {
     }
     fn evidence(&self) -> Result<Evidence, String> {
         self.env.evidence()
+    }
+}
+
+impl ButtonTestDriver for EguiDriver {
+    fn click_add_files_and_select(&mut self, paths: Option<Vec<PathBuf>>) -> Result<(), String> {
+        let before = self.env.file_picker.files_prompt_count();
+        self.env.file_picker.queue_files(paths);
+        self.act(&Action::Click("Add Files…".into()))?;
+        if self.env.file_picker.files_prompt_count() != before + 1 {
+            return Err("Add Files… did not invoke file picker".into());
+        }
+        self.tick(vec![], false);
+        Ok(())
+    }
+
+    fn click_scan_folder_and_select(&mut self, folder: Option<PathBuf>) -> Result<(), String> {
+        let before = self.env.file_picker.folder_prompt_count();
+        self.env.file_picker.queue_folder(folder);
+        self.act(&Action::Click("Scan Folder…".into()))?;
+        if self.env.file_picker.folder_prompt_count() != before + 1 {
+            return Err("Scan Folder… did not invoke folder picker".into());
+        }
+        self.tick(vec![], false);
+        Ok(())
+    }
+
+    fn click_relink_and_select(&mut self, file: Option<PathBuf>) -> Result<(), String> {
+        let before = self.env.file_picker.relink_prompt_count();
+        self.env.file_picker.queue_relink_file(file);
+        self.act(&Action::Click("Relink File…".into()))?;
+        if self.env.file_picker.relink_prompt_count() != before + 1 {
+            return Err("Relink File… did not invoke relink file picker".into());
+        }
+        self.tick(vec![], false);
+        Ok(())
+    }
+
+    fn fixture_path(&self) -> PathBuf {
+        self.env.fixture.clone()
+    }
+
+    fn root_dir(&self) -> PathBuf {
+        self.env.root.clone()
+    }
+
+    fn pump_frame(&mut self) {
+        self.tick(vec![], false);
     }
 }
 #[derive(Debug)]

@@ -34,11 +34,13 @@ pub fn show_profile_view(ctrl: &mut AppController, ui: &mut Ui) {
         }
 
         ui.separator();
+        let new_prof_label = ui.label("New singer name");
         ui.add(
             egui::TextEdit::singleline(&mut ctrl.new_profile_name)
                 .desired_width(140.0)
                 .hint_text("New singer name"),
-        );
+        )
+        .labelled_by(new_prof_label.id);
         if ui.button("Add Profile").clicked() {
             let name = ctrl.new_profile_name.clone();
             ctrl.add_profile(&name);
@@ -116,11 +118,12 @@ pub fn show_profile_view(ctrl: &mut AppController, ui: &mut Ui) {
         let is_active = ctrl.range_exercise.as_ref().is_some_and(|e| e.active);
         if !is_active {
             ui.horizontal(|ui| {
-                ui.label("Easy starting note:");
+                let start_label = ui.label("Easy starting note");
                 ui.add(
                     egui::TextEdit::singleline(&mut ctrl.range_exercise_start_text)
                         .desired_width(64.0),
-                );
+                )
+                .labelled_by(start_label.id);
                 if ui.button("Start Guided Exercise").clicked() {
                     ctrl.start_range_exercise();
                 }

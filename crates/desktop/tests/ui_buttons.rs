@@ -1,0 +1,554 @@
+//! Comprehensive end-to-end button-press test suite exercising every button,
+//! toggle, checkbox, banner action, modal action, and file/folder picker across
+//! all four screens through real rendered controls on both `egui` and `gpui`.
+
+#[cfg(feature = "gpui")]
+use rusty_voice_desktop::ui_testing::GpuiDriver;
+use rusty_voice_desktop::ui_testing::{ButtonTestDriver, EguiDriver};
+use rusty_voice_ui_test::Action;
+
+fn click(d: &mut dyn ButtonTestDriver, name: &str) {
+    d.act(&Action::Click(name.into())).unwrap_or_else(|e| {
+        panic!(
+            "[{}] failed to click {name:?}: {e}\nelements: {:?}",
+            d.frontend(),
+            d.elements()
+        )
+    });
+}
+
+fn click_containing(d: &mut dyn ButtonTestDriver, substr: &str) {
+    d.act(&Action::ClickContaining(substr.into()))
+        .unwrap_or_else(|e| {
+            panic!(
+                "[{}] failed to click containing {substr:?}: {e}\nelements: {:?}",
+                d.frontend(),
+                d.elements()
+            )
+        });
+}
+
+fn type_text(d: &mut dyn ButtonTestDriver, field: &str, value: &str) {
+    d.act(&Action::Text {
+        field: field.into(),
+        value: value.into(),
+    })
+    .unwrap_or_else(|e| {
+        panic!(
+            "[{}] failed to type {value:?} into {field:?}: {e}\nelements: {:?}",
+            d.frontend(),
+            d.elements()
+        )
+    });
+}
+
+fn wait_visible(d: &mut dyn ButtonTestDriver, text: &str) {
+    d.wait_visible(text)
+        .unwrap_or_else(|e| panic!("[{}] {e}", d.frontend()));
+}
+
+fn is_checked(d: &dyn ButtonTestDriver, name: &str) -> Option<bool> {
+    d.elements()
+        .into_iter()
+        .find(|e| e.name == name)
+        .and_then(|e| e.checked)
+}
+
+fn has_visible(d: &dyn ButtonTestDriver, substr: &str) -> bool {
+    d.elements()
+        .iter()
+        .any(|e| e.name.contains(substr) || e.value.as_deref().is_some_and(|v| v.contains(substr)))
+}
+
+fn scenario_top_nav_and_global_banners(d: &mut dyn ButtonTestDriver) {
+    // 1. All 4 top-bar navigation tabs + Practice empty-state "Go to Library" button.
+    click(d, "Practice");
+    wait_visible(d, "No Track Loaded");
+    click(d, "Go to Library");
+    wait_visible(d, "Track Range & Fit Inspector");
+
+    click(d, "Profile & Range");
+    wait_visible(d, "Singer Profiles & Vocal Range");
+
+    click(d, "Audio & Privacy");
+    wait_visible(d, "Audio Setup, Timing Calibration & Privacy");
+
+    click(d, "Library");
+    wait_visible(d, "Track Range & Fit Inspector");
+
+    // 2. Top-bar accessibility checkboxes: Reduced Motion & High Contrast (toggle ON and OFF).
+    assert_eq!(is_checked(d, "Reduced Motion"), Some(false));
+    click(d, "Reduced Motion");
+    assert_eq!(is_checked(d, "Reduced Motion"), Some(true));
+    assert!(d.evidence().unwrap().reduced_motion);
+    click(d, "Reduced Motion");
+    assert_eq!(is_checked(d, "Reduced Motion"), Some(false));
+
+    assert_eq!(is_checked(d, "High Contrast"), Some(false));
+    click(d, "High Contrast");
+    assert_eq!(is_checked(d, "High Contrast"), Some(true));
+    click(d, "High Contrast");
+    assert_eq!(is_checked(d, "High Contrast"), Some(false));
+
+    // 3. Status banner dismiss button ("×").
+    click(d, "Rescan Missing");
+    wait_visible(d, "Library rescan complete:");
+    click(d, "×");
+    assert!(
+        !has_visible(d, "Library rescan complete:"),
+        "[{}] status banner was not dismissed by ×",
+        d.frontend()
+    );
+
+    // 4. Device-loss banner: "Open Audio Setup" and "Dismiss".
+    click(d, "Audio & Privacy");
+    click(d, "Test Device-Loss Safety (AUD-04)");
+    wait_visible(d, "Audio Route Interrupted:");
+    click(d, "Library");
+    click(d, "Open Audio Setup");
+    wait_visible(d, "Audio Setup, Timing Calibration & Privacy");
+    click(d, "Dismiss");
+    assert!(
+        !has_visible(d, "Audio Route Interrupted:"),
+        "[{}] device-loss banner was not dismissed",
+        d.frontend()
+    );
+}
+
+fn scenario_library_all_buttons(d: &mut dyn ButtonTestDriver) {
+    // 1. Import mode buttons: "Full Mix" and "Isolated Vocal".
+    click(d, "Full Mix");
+    assert_eq!(is_checked(d, "Full Mix"), Some(true));
+    click(d, "Isolated Vocal");
+    assert_eq!(is_checked(d, "Isolated Vocal"), Some(true));
+
+    // 2. "Add Files…" button using each frontend's real file picker flow.
+    let fixture = d.fixture_path();
+    d.click_add_files_and_select(Some(vec![fixture.clone()]))
+        .expect("Add Files… flow");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert_eq!(d.evidence().unwrap().tracks, 1);
+
+    // 3. "Scan Folder…" button importing a separate track from a nested folder.
+    let sub_dir = d.root_dir().join("scan_sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let second_wav = sub_dir.join("folder-track.wav");
+    let mono = rusty_voice_fixtures::synth_vocal_tone(261.63, 3.0, 44_100, 0.35, 0.0);
+    let stereo: Vec<_> = mono.into_iter().flat_map(|s| [s, s]).collect();
+    rusty_voice_fixtures::write_wav_pcm16(&second_wav, 44_100, 2, &stereo).unwrap();
+
+    d.click_scan_folder_and_select(Some(sub_dir))
+        .expect("Scan Folder… flow");
+    wait_visible(d, "folder-track —");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert_eq!(d.evidence().unwrap().tracks, 2);
+
+    // 4. "Create Demo Warmup Track" button (writes into isolated demo_tracks_dir).
+    click(d, "Create Demo Warmup Track");
+    wait_visible(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert_eq!(d.evidence().unwrap().tracks, 3);
+
+    // 5. "Available Only" filter checkbox.
+    click(d, "Available Only");
+    assert_eq!(is_checked(d, "Available Only"), Some(true));
+    click(d, "Available Only");
+    assert_eq!(is_checked(d, "Available Only"), Some(false));
+
+    // 6. Analysis Queue header + "Pause Queue" / "Resume Queue".
+    if !has_visible(d, "Pause Queue") {
+        click_containing(d, "Analysis Queue (");
+    }
+    wait_visible(d, "Pause Queue");
+    click(d, "Pause Queue");
+    wait_visible(d, "Resume Queue");
+    click(d, "Resume Queue");
+    wait_visible(d, "Pause Queue");
+
+    // 7. Select demo track, click all 5 comfort rating stars (1★..5★).
+    click_containing(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    for star in ["1★", "2★", "3★", "4★", "5★"] {
+        click(d, star);
+        assert_eq!(is_checked(d, star), Some(true));
+    }
+
+    // 8. "Rescan Missing" + "Relink File…" buttons on a moved audio file.
+    let moved_wav = d.root_dir().join("folder-track-moved.wav");
+    std::fs::rename(&second_wav, &moved_wav).unwrap();
+    click(d, "Rescan Missing");
+    wait_visible(d, "[MISSING] folder-track —");
+    click_containing(d, "[MISSING] folder-track —");
+    wait_visible(d, "Relink File…");
+    d.click_relink_and_select(Some(moved_wav))
+        .expect("Relink File… flow");
+    wait_visible(d, "Track file relinked cleanly.");
+
+    // 9. Set a comfortable range so personal fit & suggested key appear, then test
+    //    "Re-analyse (Full Mix)", "Re-analyse (Isolated)", Low/High jump, and
+    //    "Practice in Suggested Key".
+    click(d, "Profile & Range");
+    type_text(d, "Low note", "C3");
+    type_text(d, "High note", "G4");
+    click(d, "Save Comfortable Range");
+    click(d, "Library");
+
+    click_containing(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    click(d, "Re-analyse (Full Mix)");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+
+    if let Some(low_btn) = d
+        .elements()
+        .into_iter()
+        .find(|e| e.name.starts_with("Low ") && e.name.contains("🔊"))
+    {
+        click(d, &low_btn.name);
+        wait_visible(d, "▶ Play (Space)");
+        click(d, "Library");
+        click_containing(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    }
+    if let Some(high_btn) = d
+        .elements()
+        .into_iter()
+        .find(|e| e.name.starts_with("High ") && e.name.contains("🔊"))
+    {
+        click(d, &high_btn.name);
+        wait_visible(d, "▶ Play (Space)");
+        click(d, "Library");
+        click_containing(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    }
+    if has_visible(d, "Practice in Suggested Key") {
+        click(d, "Practice in Suggested Key");
+        wait_visible(d, "▶ Play (Space)");
+        click(d, "Library");
+    }
+
+    // 10. "Delete Track Data" removes the selected track from the catalogue.
+    click_containing(d, "folder-track —");
+    click(d, "Delete Track Data");
+    assert_eq!(d.evidence().unwrap().tracks, 2);
+}
+
+fn scenario_practice_transport_and_mix_buttons(d: &mut dyn ButtonTestDriver) {
+    // Import in Full Mix mode so separated stems are available and "Reduced Vocal" is enabled.
+    click(d, "Full Mix");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+
+    // 1. Play, Pause, Restart Phrase.
+    click(d, "▶ Play (Space)");
+    wait_visible(d, "⏸ Pause (Space)");
+    assert!(d.evidence().unwrap().playing);
+    click(d, "↺ Restart Phrase (R)");
+    wait_visible(d, "⏸ Pause (Space)");
+    click(d, "⏸ Pause (Space)");
+    wait_visible(d, "▶ Play (Space)");
+    assert!(!d.evidence().unwrap().playing);
+
+    // 2. Loop A–B toggle and "Clear Loop".
+    d.act(&Action::DragOverview { from: 0.2, to: 0.8 }).unwrap();
+    wait_visible(d, "Loop A–B: ON");
+    click(d, "Loop A–B: ON");
+    wait_visible(d, "Loop A–B: OFF");
+    click(d, "Loop A–B: OFF");
+    wait_visible(d, "Loop A–B: ON");
+    click(d, "Clear Loop");
+    wait_visible(d, "Loop A–B: OFF");
+
+    // 3. "2s Count-In" checkbox.
+    assert_eq!(is_checked(d, "2s Count-In"), Some(true));
+    click(d, "2s Count-In");
+    assert_eq!(is_checked(d, "2s Count-In"), Some(false));
+    click(d, "2s Count-In");
+    assert_eq!(is_checked(d, "2s Count-In"), Some(true));
+
+    // 4. Key shift buttons "+", "−", and "0".
+    click(d, "+");
+    wait_visible(d, "Key: +1 st");
+    click(d, "+");
+    wait_visible(d, "Key: +2 st");
+    click(d, "−");
+    wait_visible(d, "Key: +1 st");
+    click(d, "0");
+    wait_visible(d, "Key: +0 st");
+
+    // 5. Practice mode buttons: "Listen", "Reduced Vocal" (enabled with stems!), "Sing Along".
+    click(d, "Listen");
+    assert_eq!(is_checked(d, "Listen"), Some(true));
+    click(d, "Reduced Vocal");
+    assert_eq!(is_checked(d, "Reduced Vocal"), Some(true));
+    click(d, "Sing Along");
+    assert_eq!(is_checked(d, "Sing Along"), Some(true));
+
+    // 6. Utility checkboxes: "Lock Pitch Scale", "Vibrato Contour", and "Save Loop / Key".
+    click(d, "Lock Pitch Scale");
+    assert_eq!(is_checked(d, "Lock Pitch Scale"), Some(true));
+    click(d, "Lock Pitch Scale");
+    assert_eq!(is_checked(d, "Lock Pitch Scale"), Some(false));
+
+    click(d, "Vibrato Contour");
+    assert_eq!(is_checked(d, "Vibrato Contour"), Some(true));
+    click(d, "Vibrato Contour");
+    assert_eq!(is_checked(d, "Vibrato Contour"), Some(false));
+
+    click(d, "Save Loop / Key");
+    assert_eq!(d.evidence().unwrap().presets, 1);
+
+    // 7. Practice-screen "Retry Mic" button on mic denial.
+    d.act(&Action::DenyMicrophone).unwrap();
+    wait_visible(d, "Retry Mic");
+    click(d, "Retry Mic");
+    wait_visible(d, "MIC LIVE");
+}
+
+fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDriver) {
+    // Import in Full Mix mode so "Audition Estimated Vocal Only" is also present.
+    click(d, "Full Mix");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+
+    // Open Melody Editor
+    click(d, "Edit Melody (ANA-04)");
+    wait_visible(d, "Melody Editor (ANA-04)");
+
+    // 1. "Audition Estimated Vocal Only" checkbox (present when stems exist).
+    click(d, "Audition Estimated Vocal Only");
+    assert_eq!(is_checked(d, "Audition Estimated Vocal Only"), Some(true));
+    click(d, "Audition Estimated Vocal Only");
+    assert_eq!(is_checked(d, "Audition Estimated Vocal Only"), Some(false));
+
+    // 2. "Insert Note at Playhead (A3, 1.0s)" + note edit buttons.
+    click(d, "Insert Note at Playhead (A3, 1.0s)");
+    wait_visible(d, "Selected Note #");
+    click(d, "Pitch +1 st");
+    click(d, "Pitch −1 st");
+    click(d, "Start −0.1s");
+    click(d, "End +0.1s");
+    click(d, "Approve Reliable");
+    click(d, "Mark Accompaniment");
+    wait_visible(d, "Include Target");
+    click(d, "Include Target");
+    wait_visible(d, "Mark Accompaniment");
+
+    // 3. "Undo", "Redo", "Reset to Auto".
+    click(d, "Undo");
+    click(d, "Redo");
+    click(d, "Reset to Auto");
+
+    // 4. Insert + "Delete Note".
+    click(d, "Insert Note at Playhead (A3, 1.0s)");
+    wait_visible(d, "Delete Note");
+    click(d, "Delete Note");
+
+    // 5. Select Note #1, approve it, and "Save Revision".
+    click_containing(d, "Note #1 ");
+    click(d, "Approve Reliable");
+    click(d, "Save Revision");
+    assert!(d.evidence().unwrap().approved_notes >= 1);
+
+    // 6. Close Melody Editor, record an attempt, then test "Reopen" and "Delete".
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "2s Count-In");
+    click(d, "▶ Play (Space)");
+    d.act(&Action::Sing).unwrap();
+    click(d, "⏸ Pause (Space)");
+    wait_visible(d, "Overall:");
+    assert_eq!(d.evidence().unwrap().attempts, 1);
+    click(d, "Reopen");
+    wait_visible(d, "Overall:");
+    click(d, "Delete");
+    assert_eq!(d.evidence().unwrap().attempts, 0);
+
+    // 7. Reanalysis review modal buttons: "Cancel (Keep Existing)" and "Replace All with New Automatic".
+    click(d, "Library");
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Cancel (Keep Existing)");
+    d.pump_frame();
+    click(d, "Cancel (Keep Existing)");
+    assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+    assert!(d.evidence().unwrap().approved_notes >= 1);
+
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Replace All with New Automatic");
+    d.pump_frame();
+    click(d, "Replace All with New Automatic");
+    assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+}
+
+fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {
+    click(d, "Profile & Range");
+    wait_visible(d, "Singer Profiles & Vocal Range");
+
+    // 1. "Add Profile" and "Delete Active Profile".
+    type_text(d, "New singer name", "Alto Tester");
+    click(d, "Add Profile");
+    wait_visible(d, "Delete Active Profile");
+    click(d, "Delete Active Profile");
+    assert!(
+        !has_visible(d, "Delete Active Profile"),
+        "[{}] Delete Active Profile should hide when only 1 profile remains",
+        d.frontend()
+    );
+
+    // 2. "Save Comfortable Range" and "Clear Range (Skip Profiling)".
+    type_text(d, "Low note", "A2");
+    type_text(d, "High note", "E4");
+    click(d, "Save Comfortable Range");
+    assert_eq!(d.evidence().unwrap().range, Some((45.0, 64.0)));
+
+    click(d, "Clear Range (Skip Profiling)");
+    assert_eq!(d.evidence().unwrap().range, None);
+
+    // 3. Guided Microphone Range Exercise buttons:
+    //    "Start Guided Exercise", "🔊 Replay Reference Note",
+    //    "Skip / Switch Direction", "Stop Exercise".
+    type_text(d, "Easy starting note", "A3");
+    click(d, "Start Guided Exercise");
+    wait_visible(d, "🔊 Replay Reference Note");
+    click(d, "🔊 Replay Reference Note");
+    click(d, "Skip / Switch Direction");
+    click(d, "Stop Exercise");
+    wait_visible(d, "Start Guided Exercise");
+}
+
+fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
+    // Import one track first so "Delete All Local Data…" has real persisted data to test.
+    click(d, "Isolated Vocal");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert_eq!(d.evidence().unwrap().tracks, 1);
+
+    click(d, "Audio & Privacy");
+    wait_visible(d, "Audio Setup, Timing Calibration & Privacy");
+
+    // 1. "Refresh Devices" and "🔊 Play Test Tone (440 Hz)".
+    click(d, "Refresh Devices");
+    click(d, "🔊 Play Test Tone (440 Hz)");
+
+    // 2. "Retry Microphone Access" when microphone is denied.
+    d.act(&Action::DenyMicrophone).unwrap();
+    wait_visible(d, "Retry Microphone Access");
+    click(d, "Retry Microphone Access");
+    wait_visible(d, "MIC LIVE");
+
+    // 3. "Run Automatic Loopback Calibration".
+    click(d, "Run Automatic Loopback Calibration");
+    wait_visible(d, "Playing calibration chirp");
+
+    // 4. Opt-in Headphone Monitoring checkbox (toggle ON and OFF).
+    let mon_label = "Opt-in Headphone Monitoring (use headphones only to avoid feedback)";
+    assert!(!d.evidence().unwrap().monitoring);
+    click(d, mon_label);
+    d.pump_frame();
+    assert!(d.evidence().unwrap().monitoring);
+    click(d, mon_label);
+    d.pump_frame();
+    assert!(!d.evidence().unwrap().monitoring);
+
+    // 5. "Test Device-Loss Safety (AUD-04)" + "Dismiss".
+    click(d, "Test Device-Loss Safety (AUD-04)");
+    wait_visible(d, "Audio Route Interrupted:");
+    click(d, "Dismiss");
+
+    // 6. "Clear Disposable Cache" and "Export Redacted Diagnostics".
+    click(d, "Clear Disposable Cache");
+    wait_visible(d, "Cleared ");
+    click(d, "Export Redacted Diagnostics");
+    wait_visible(d, "path_redacted");
+
+    // 7. "Delete All Local Data…" -> "Cancel" preserves data; "Yes, Delete All" deletes it.
+    click(d, "Delete All Local Data…");
+    wait_visible(d, "Yes, Delete All");
+    click(d, "Cancel");
+    wait_visible(d, "Delete All Local Data…");
+    assert_eq!(d.evidence().unwrap().tracks, 1);
+
+    click(d, "Delete All Local Data…");
+    wait_visible(d, "Yes, Delete All");
+    click(d, "Yes, Delete All");
+    assert_eq!(d.evidence().unwrap().tracks, 0);
+}
+
+fn with_egui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = EguiDriver::new(dir.path()).unwrap();
+    f(&mut driver);
+}
+
+#[test]
+fn egui_top_nav_and_global_banners() {
+    with_egui(scenario_top_nav_and_global_banners);
+}
+
+#[test]
+fn egui_library_all_buttons() {
+    with_egui(scenario_library_all_buttons);
+}
+
+#[test]
+fn egui_practice_transport_and_mix_buttons() {
+    with_egui(scenario_practice_transport_and_mix_buttons);
+}
+
+#[test]
+fn egui_practice_melody_editor_and_reanalysis_modal_buttons() {
+    with_egui(scenario_melody_editor_and_reanalysis_modal_buttons);
+}
+
+#[test]
+fn egui_profile_and_range_all_buttons() {
+    with_egui(scenario_profile_and_range_all_buttons);
+}
+
+#[test]
+fn egui_audio_and_privacy_all_buttons() {
+    with_egui(scenario_audio_and_privacy_all_buttons);
+}
+
+#[cfg(feature = "gpui")]
+mod gpui_buttons {
+    use super::*;
+
+    fn with_gpui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut driver = GpuiDriver::new(dir.path()).unwrap();
+        f(&mut driver);
+    }
+
+    #[test]
+    fn gpui_top_nav_and_global_banners() {
+        with_gpui(scenario_top_nav_and_global_banners);
+    }
+
+    #[test]
+    fn gpui_library_all_buttons() {
+        with_gpui(scenario_library_all_buttons);
+    }
+
+    #[test]
+    fn gpui_practice_transport_and_mix_buttons() {
+        with_gpui(scenario_practice_transport_and_mix_buttons);
+    }
+
+    #[test]
+    fn gpui_practice_melody_editor_and_reanalysis_modal_buttons() {
+        with_gpui(scenario_melody_editor_and_reanalysis_modal_buttons);
+    }
+
+    #[test]
+    fn gpui_profile_and_range_all_buttons() {
+        with_gpui(scenario_profile_and_range_all_buttons);
+    }
+
+    #[test]
+    fn gpui_audio_and_privacy_all_buttons() {
+        with_gpui(scenario_audio_and_privacy_all_buttons);
+    }
+}

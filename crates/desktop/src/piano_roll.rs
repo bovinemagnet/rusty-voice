@@ -749,9 +749,11 @@ pub fn draw_song_overview(
         Stroke::new(2.0, pal.playhead),
     );
 
-    // Interaction: click seeks, drag selects A–B phrase loop.
+    // Interaction: click seeks, drag selects A–B phrase loop anchored at pointer press origin.
     if response.drag_started()
-        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(pos) = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.interact_pointer_pos())
     {
         *drag_anchor = Some(t_of(pos.x));
     }

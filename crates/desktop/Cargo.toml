@@ -17,6 +17,8 @@ crossbeam-channel = { workspace = true }
 dirs = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 rfd = { workspace = true }
 rusty-voice-analysis = { workspace = true }
 rusty-voice-audio = { workspace = true }
@@ -31,10 +33,16 @@ rusty-voice-fixtures = { path = "../fixtures" }
 tempfile = { workspace = true }
 
 [features]
-ui-test = ["dep:rusty-voice-ui-test", "dep:rusty-voice-fixtures", "dep:serde_json"]
+default = []
+gpui = ["dep:gpui", "dep:gpui_platform"]
+ui-test = ["dep:rusty-voice-ui-test", "dep:rusty-voice-fixtures", "dep:serde_json", "gpui?/test-support", "gpui_platform?/test-support"]
 
 [[test]]
 name = "ui_journeys"
+required-features = ["ui-test"]
+
+[[test]]
+name = "ui_buttons"
 required-features = ["ui-test"]
 
 [[example]]

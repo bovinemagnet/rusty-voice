@@ -21,13 +21,18 @@ The generated harmonic guide currently requires review. The scored journey appro
 
 Expose the same accessible names for shared controls (`Low note`, `High note`, `Loop name`, `Song overview`, etc.). Resolve labels, enabled state and current bounds from the rendered tree. Resolve controls again after layout updates. Real file-picker coverage is separate: these headless journeys enter the import path via file-drop events.
 
-The GPUI implementation should return the same `Report` schema and write its own `suite.json`. Compare outcomes with:
+## Run GPUI journeys and compare frontends
+
+The GPUI frontend is enabled via `--features gpui` and shares the same `rusty-voice` binary (`--egui` vs `--gpui`). Its headless `GpuiDriver` runs inside GPUI's `VisualTestContext`, dispatching real mouse, keyboard, and file-drop events to layout-computed bounds of rendered GPUI elements.
 
 ```sh
-cargo run -p rusty-voice-desktop --features ui-test --example ui_compare --locked -- compare /tmp/rusty-voice-egui/suite.json /tmp/rusty-voice-gpui/suite.json
+cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_journeys --locked
+cargo run -p rusty-voice-desktop --features "gpui,ui-test" --example ui_compare --locked -- egui --output /tmp/rusty-voice-egui
+cargo run -p rusty-voice-desktop --features "gpui,ui-test" --example ui_compare --locked -- gpui --output /tmp/rusty-voice-gpui
+cargo run -p rusty-voice-desktop --features "gpui,ui-test" --example ui_compare --locked -- compare /tmp/rusty-voice-egui/suite.json /tmp/rusty-voice-gpui/suite.json
 ```
 
-The comparator requires each scenario exactly once, schema version 1, successful outcomes and evidence on both sides. It compares final and intermediate business outcomes; score tolerance is 0.01 points. Missing/failed scenarios, changed loop bounds, lost preferences, changed review state or different saved scores fail. Renderer-specific pixels/roles, elapsed times and platform strings are not parity assertions. GPUI is not implemented yet; requesting it from the egui runner exits with an unavailable-frontend error rather than a passing empty suite.
+The comparator requires each scenario exactly once, schema version 1, successful outcomes and evidence on both sides. It compares final and intermediate business outcomes; score tolerance is 0.01 points. Missing/failed scenarios, changed loop bounds, lost preferences, changed review state or different saved scores fail. Renderer-specific pixels/roles, elapsed times and platform strings are not parity assertions. Without `--features gpui`, requesting `gpui` from `ui_compare` or `--gpui` from `rusty-voice` exits nonzero with a feature hint rather than silently falling back.
 
 Add a required GPUI CI matrix entry when that driver exists. Run both on the same revision and fixtures. Maintain separate screenshot baselines for each renderer, OS and scale; do not make egui's pixels the GPUI acceptance criterion.
 

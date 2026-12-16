@@ -4,7 +4,10 @@
 //! deterministic component/UI testing (Plan 1).
 
 pub mod app;
+pub mod cli;
 pub mod controller;
+#[cfg(feature = "gpui")]
+pub mod gpui_app;
 pub mod piano_roll;
 pub mod ports;
 #[cfg(feature = "ui-test")]
@@ -19,6 +22,7 @@ pub use app::RustyVoiceApp;
 pub use controller::{ActiveTab, AppController, SessionState, parse_manual_range};
 pub use ports::{
     AnalysisRequest, AudioPort, ClockPort, DecodeRequest, DeterministicClock, FakeAudioHandle,
-    FakeAudioPort, FakeWorkerHandle, FakeWorkerPort, ImportRequest, SystemClock, WorkerEvent,
-    WorkerPort, WorkerSubmitError,
+    FakeAudioPort, FakeFilePicker, FakeFilePickerHandle, FakeWorkerHandle, FakeWorkerPort,
+    FilePickerPort, ImportRequest, RfdFilePicker, SystemClock, WorkerEvent, WorkerPort,
+    WorkerSubmitError,
 };

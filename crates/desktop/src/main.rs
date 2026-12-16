@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use eframe::egui;
 use rusty_voice_desktop::RustyVoiceApp;
+use rusty_voice_desktop::cli::{Frontend, LaunchMode, USAGE, parse_cli_args};
 use rusty_voice_library::{CURRENT_SCHEMA_VERSION, LibraryDb, StemCache};
 use rusty_voice_scoring::SingerProfile;
 
@@ -53,74 +54,124 @@ fn run_offline_smoke_check(data_dir: PathBuf) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(pos) = args.iter().position(|a| a == "--smoke-check-offline") {
-        let data_dir = args
-            .get(pos + 1)
-            .filter(|a| !a.starts_with("--"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("rusty-voice-smoke-check"));
-        return match run_offline_smoke_check(data_dir) {
+    let mode = match parse_cli_args(&args, cfg!(feature = "ui-test")) {
+        Ok(mode) => mode,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+
+    match mode {
+        LaunchMode::Help => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        LaunchMode::SmokeCheckOffline { data_dir } => match run_offline_smoke_check(data_dir) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("Smoke check failed: {e}");
                 ExitCode::from(1)
             }
-        };
-    }
-
-    #[cfg(feature = "ui-test")]
-    if args.first().is_some_and(|s| s == "--ui-test-data-dir") {
-        if args.len() != 2 {
-            eprintln!("Usage: rusty-voice --ui-test-data-dir <isolated-directory>");
-            return ExitCode::from(2);
-        }
-        let app = match rusty_voice_desktop::ui_testing::NativeTestApp::new(std::path::Path::new(
-            &args[1],
-        )) {
-            Ok(app) => app,
-            Err(e) => {
-                eprintln!("{e}");
-                return ExitCode::from(2);
+        },
+        LaunchMode::UiTestNative { frontend, data_dir } => match frontend {
+            Frontend::Egui => {
+                #[cfg(feature = "ui-test")]
+                {
+                    let app = match rusty_voice_desktop::ui_testing::NativeTestApp::new(&data_dir) {
+                        Ok(app) => app,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return ExitCode::from(2);
+                        }
+                    };
+                    match eframe::run_native(
+                        "Rusty Voice UI Test (egui)",
+                        eframe::NativeOptions {
+                            viewport: egui::ViewportBuilder::default()
+                                .with_title("Rusty Voice UI Test (egui)")
+                                .with_inner_size([1360.0, 860.0]),
+                            ..Default::default()
+                        },
+                        Box::new(move |_| Ok(Box::new(app))),
+                    ) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(e) => {
+                            eprintln!("Native UI test launch failed: {e}");
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                #[cfg(not(feature = "ui-test"))]
+                {
+                    let _ = data_dir;
+                    eprintln!("Native UI testing requires the ui-test build feature");
+                    ExitCode::from(2)
+                }
             }
-        };
-        return match eframe::run_native(
-            "Rusty Voice UI Test",
-            eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]),
-                ..Default::default()
-            },
-            Box::new(move |_| Ok(Box::new(app))),
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("Native UI test launch failed: {e}");
-                ExitCode::FAILURE
+            Frontend::Gpui => {
+                #[cfg(all(feature = "gpui", feature = "ui-test"))]
+                {
+                    match rusty_voice_desktop::gpui_app::run_gpui_native_test(&data_dir) {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            ExitCode::from(2)
+                        }
+                    }
+                }
+                #[cfg(not(all(feature = "gpui", feature = "ui-test")))]
+                {
+                    let _ = data_dir;
+                    eprintln!(
+                        "GPUI native UI testing requires both the gpui and ui-test build features (rebuild with --features \"gpui,ui-test\")."
+                    );
+                    ExitCode::from(2)
+                }
             }
-        };
-    }
-    if !args.is_empty() {
-        eprintln!("Unknown arguments (native UI testing requires the ui-test build feature)");
-        return ExitCode::from(2);
-    }
+        },
+        LaunchMode::Native { frontend } => match frontend {
+            Frontend::Egui => {
+                let options = eframe::NativeOptions {
+                    viewport: egui::ViewportBuilder::default()
+                        .with_title("Rusty Voice (egui)")
+                        .with_inner_size([1360.0, 860.0])
+                        .with_min_inner_size([960.0, 640.0])
+                        .with_drag_and_drop(true),
+                    ..Default::default()
+                };
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Rusty Voice")
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_drag_and_drop(true),
-        ..Default::default()
-    };
-
-    match eframe::run_native(
-        "Rusty Voice",
-        options,
-        Box::new(|cc| Ok(Box::new(RustyVoiceApp::new(cc)))),
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("Rusty Voice exited with error: {e}");
-            ExitCode::from(1)
-        }
+                match eframe::run_native(
+                    "Rusty Voice (egui)",
+                    options,
+                    Box::new(|cc| Ok(Box::new(RustyVoiceApp::new(cc)))),
+                ) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("Rusty Voice exited with error: {e}");
+                        ExitCode::from(1)
+                    }
+                }
+            }
+            Frontend::Gpui => {
+                #[cfg(feature = "gpui")]
+                {
+                    match rusty_voice_desktop::gpui_app::run_gpui_native() {
+                        Ok(()) => ExitCode::SUCCESS,
+                        Err(e) => {
+                            eprintln!("Rusty Voice (GPUI) exited with error: {e}");
+                            ExitCode::from(1)
+                        }
+                    }
+                }
+                #[cfg(not(feature = "gpui"))]
+                {
+                    eprintln!(
+                        "GPUI frontend is not enabled in this build. Rebuild with: cargo run -p rusty-voice-desktop --features gpui -- --gpui"
+                    );
+                    ExitCode::from(2)
+                }
+            }
+        },
     }
 }
