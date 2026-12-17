@@ -1268,3 +1268,26 @@ fn opening_a_track_keeps_the_octave() {
     assert!(h.ctrl.loaded_track.is_some());
     assert_eq!(h.ctrl.octave_shift, -1);
 }
+
+#[test]
+fn interrupted_pass_keeps_the_octave_it_was_sung_at() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 1.4);
+    // A dropout saves the pass at once, as an incomplete attempt as written.
+    h.audio.push_event(AudioEvent::StreamDiscontinuity {
+        reason: "Input overrun".into(),
+        generation_id: 2,
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.track_attempts[0].completion_status, "incomplete");
+    assert_eq!(h.ctrl.track_attempts[0].settings_snapshot.octave_shift, 0);
+
+    // A later octave change adds nothing for that pass.
+    h.ctrl.set_octave_shift(-1);
+    h.ctrl.pause();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+}

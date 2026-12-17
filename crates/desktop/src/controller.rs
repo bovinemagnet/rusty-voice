@@ -1069,7 +1069,6 @@ impl AppController {
         }
         self.octave_shift = clamped;
         self.pass_samples.clear();
-        self.pass_faults.clear();
         let moved_semitones = 12.0 * f64::from(clamped - previous);
         self.piano_roll.view_low_midi += moved_semitones;
         self.piano_roll.view_high_midi += moved_semitones;

@@ -65,7 +65,8 @@ Status (18 December 2026): Tasks 1–5 implemented on `feature/p1-octave-practic
 - [x] Red:
   - `octave_down_scores_a_sung_octave_below` (A2 sung at octave −1 scores ≥ 90 and the attempt's snapshot records −1).
   - `changing_octave_sends_nothing_to_the_engine`.
-  - `changing_octave_mid_pass_discards_the_mixed_pass` (frames at octave 0, octave change during playback, then Pause: no attempt saved; a `RestartPhrase` was sent).
+  - `changing_octave_mid_pass_discards_the_mixed_pass` (frames at octave 0, octave change during playback with no loop, then Pause: no attempt saved, and no `RestartPhrase`, which would seek to 0:00); `changing_octave_in_a_playing_loop_restarts_the_phrase`.
+  - `interrupted_pass_keeps_the_octave_it_was_sung_at` (a dropout saves the pass at once, as an incomplete attempt at the old octave; a later octave change adds nothing).
   - `reopening_attempt_restores_its_octave`; `applying_a_preset_keeps_the_octave`.
   - `progress_does_not_mix_octaves` (four passes at octave 0, then octave −1: `phrase_progress().pitch == NotEnough { have: 0 }` and no tempo reached).
   - `practice_range_fit_follows_the_octave` (an A2–C4 range: A3 note fits at octave 0 and at −1, not at +1).
@@ -83,6 +84,8 @@ Status (18 December 2026): Tasks 1–5 implemented on `feature/p1-octave-practic
 - [x] Update this status, `docs/plans/README.md` (P1 row, unplanned list, validation record). Commit "Record Plan 11 validation".
 
 Red steps seen: all five octave tests in `scoring` failed against stubs; the library tests failed to compile before `octave_shift` existed; with stub controller methods, five of the seven controller tests failed. `applying_a_preset_keeps_the_octave` and `progress_does_not_mix_octaves` passed against the stubs, because Task 2 had already threaded the octave into comparisons and presets never touch it; they stay as characterisation tests. Removing the sample discard from `set_octave_shift` makes `changing_octave_mid_pass_discards_the_mixed_pass` fail. The extended `Timeline` journey failed on egui and then on GPUI (no `Octave Down` control) before each view change. The vertical-reframe test passed on first run and pins the existing geometry at a −12 target shift.
+
+Second review: `set_octave_shift` no longer clears pass faults, because every fault (device loss, stream discontinuity) finalises its pass at once and a new generation clears them, so that line could not change any outcome; `interrupted_pass_keeps_the_octave_it_was_sung_at` pins the behaviour and passed on first run.
 
 Review follow-ups (after Task 5): `changing_octave_mid_pass_discards_the_mixed_pass` now asserts no restart without a loop, and with `octave_change_moves_the_piano_roll_with_the_targets` and `range_fit_is_hidden_when_no_target_is_scoreable` it failed before the fix. `changing_octave_in_a_playing_loop_restarts_the_phrase` and `opening_a_track_keeps_the_octave` passed on first run and pin existing behaviour. The new `octave_context_suffix` test failed against a stub. The `Timeline` journey now also clicks `Octave Up` (`Note #1 A4`) and waits for the octave in the empty-history message; replacing the suffix with an empty string in the egui view makes it fail.
 
