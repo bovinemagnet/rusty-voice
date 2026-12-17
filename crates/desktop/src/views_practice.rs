@@ -3,7 +3,10 @@
 
 use egui::Ui;
 use rusty_voice_audio::MicStatus;
-use rusty_voice_scoring::{Difficulty, history_timing_suffix, midi_to_note_name, timing_readout};
+use rusty_voice_scoring::{
+    Difficulty, TempoLadder, history_timing_suffix, midi_to_note_name, pitch_trend_readout,
+    tempo_reached_readout, timing_readout, timing_trend_readout,
+};
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
 use crate::controller::{ActiveTab, AppController};
@@ -558,6 +561,15 @@ fn show_phrase_summary_panel(ctrl: &mut AppController, ui: &mut Ui) {
 
 fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
     ui.heading("Like-for-Like Attempt Comparison (HIS-01)");
+    // Progress for this phrase (Plan 10): pitch and timing over like-for-like
+    // attempts, tempo over the same phrase at any speed.
+    let progress = ctrl.phrase_progress();
+    if progress.any_attempts {
+        let ladder = TempoLadder::default();
+        ui.label(pitch_trend_readout(&progress.pitch));
+        ui.label(timing_trend_readout(&progress.timing));
+        ui.label(tempo_reached_readout(progress.tempo_reached, &ladder));
+    }
     let shift = ctrl.telemetry.semitone_shift;
     let diff = ctrl.difficulty;
     let matching: Vec<_> = ctrl.comparable_attempts().into_iter().cloned().collect();

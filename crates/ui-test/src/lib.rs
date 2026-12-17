@@ -57,9 +57,10 @@ pub enum Scenario {
     Guardrails,
     Timeline,
     Reanalysis,
+    ProgressTrend,
 }
 impl Scenario {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::ImportTransport,
         Self::ProfileRestart,
         Self::ScoredHistory,
@@ -67,6 +68,7 @@ impl Scenario {
         Self::Guardrails,
         Self::Timeline,
         Self::Reanalysis,
+        Self::ProgressTrend,
     ];
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -218,6 +220,31 @@ fn journey(
                 d.evidence()?.attempts == 0,
                 "Delete did not remove saved attempt",
             )?;
+        }
+        Scenario::ProgressTrend => {
+            open_fixture(d, log)?;
+            act(d, log, Action::ClickContaining("Note #1 ".into()))?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "Approve Reliable")?;
+            click(d, log, "Save Revision")?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            // Four sung passes through the transport give the repeated evidence
+            // a pitch trend needs (Plan 10).
+            for pass in 1..=4 {
+                click(d, log, "▶ Play (Space)")?;
+                act(d, log, Action::Sing)?;
+                click(d, log, "⏸ Pause (Space)")?;
+                d.wait_visible(&format!("#{pass}: Overall"))?;
+                if pass < 4 {
+                    d.wait_visible("Pitch trend: needs 4 comparable attempts")?;
+                }
+            }
+            d.wait_visible("Pitch trend: steady")?;
+            d.wait_visible("Timing trend:")?;
+            d.wait_visible("Tempo reached: 100%")?;
+            let e = d.evidence()?;
+            check(e.attempts == 4, "expected four persisted attempts")?;
+            checkpoints.push(("four scored attempts".into(), e));
         }
         Scenario::Recovery => {
             open_fixture(d, log)?;

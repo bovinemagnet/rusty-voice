@@ -6,8 +6,9 @@ use rusty_voice_analysis::{AnalysisInputMode, AnalysisJobState};
 use rusty_voice_audio::MicStatus;
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::{
-    ConfidenceClass, Difficulty, REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC,
-    history_timing_suffix, midi_to_note_name, timing_readout,
+    ConfidenceClass, Difficulty, REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC, TempoLadder,
+    history_timing_suffix, midi_to_note_name, pitch_trend_readout, tempo_reached_readout,
+    timing_readout, timing_trend_readout,
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -2177,6 +2178,20 @@ fn render_attempt_history_panel(
             14.0,
             true,
         ));
+
+    // Progress for this phrase (Plan 10): pitch and timing over like-for-like
+    // attempts, tempo over the same phrase at any speed.
+    let progress = view.ctrl.phrase_progress();
+    if progress.any_attempts {
+        let ladder = TempoLadder::default();
+        for line in [
+            pitch_trend_readout(&progress.pitch),
+            timing_trend_readout(&progress.timing),
+            tempo_reached_readout(progress.tempo_reached, &ladder),
+        ] {
+            panel = panel.child(label(&reg, line, theme.text, 12.0, false));
+        }
+    }
 
     if matching.is_empty() {
         return panel
