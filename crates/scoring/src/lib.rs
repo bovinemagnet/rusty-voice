@@ -23,8 +23,8 @@ pub use model::{
     VocalRange,
 };
 pub use onset::{
-    OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, score_onsets,
-    timing_readout,
+    OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, history_timing_suffix,
+    score_onsets, timing_readout,
 };
 pub use pitch_math::{
     cents_error, format_deviation_feedback, hz_to_midi, midi_cents_error, midi_to_hz,

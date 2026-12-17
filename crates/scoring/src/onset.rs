@@ -20,11 +20,16 @@ pub const ONSET_EARLY_WINDOW_REAL_SEC: f64 = 0.250;
 pub const ONSET_LATE_WINDOW_REAL_SEC: f64 = 0.400;
 /// Shortest voiced run, in real seconds, that counts as the singer entering.
 pub const MIN_VOICED_RUN_REAL_SEC: f64 = 0.030;
+/// When the window opens voiced (the previous phrase still ringing), the shortest
+/// silence, in real seconds, that must follow before an entry can count.
+pub const MIN_ENTRY_SILENCE_REAL_SEC: f64 = 0.030;
 
 /// Settings for judging phrase entries in one pass.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OnsetConfig {
     pub difficulty: Difficulty,
+    /// Key shift of the pass, used to name the sung target.
+    pub semitone_shift: i8,
     /// Playback speed of the pass (1.0 = original tempo).
     pub playback_speed: f64,
     /// Whether the pass ran with a calibrated latency offset.
@@ -80,8 +85,10 @@ pub struct OnsetSummary {
     pub entries: Vec<OnsetDetail>,
     /// Entries judged early, on time or late.
     pub judged: usize,
+    /// Entries the singer did not come in on within the window (`NoEntry`).
+    pub missed: usize,
     pub on_time: usize,
-    /// `on_time / judged`, or `None` when nothing was judged.
+    /// `on_time / (judged + missed)`, or `None` when neither is positive.
     pub timing_accuracy: Option<f64>,
     /// Median real-time offset of judged entries in milliseconds; positive is late.
     pub median_offset_ms: Option<f64>,
@@ -151,7 +158,7 @@ pub fn score_onsets(
         };
         entries.push(OnsetDetail {
             note_id: note.id,
-            target_name: midi_to_note_name(note.midi_center),
+            target_name: midi_to_note_name(note.shifted_midi(config.semitone_shift)),
             note_start_sec: note.start_sec,
             offset_ms,
             verdict,
@@ -163,19 +170,29 @@ pub fn score_onsets(
     }
 
     let judged = entries.iter().filter(|e| e.verdict.is_judged()).count();
+    let missed = entries
+        .iter()
+        .filter(|e| e.verdict == OnsetVerdict::NoEntry)
+        .count();
     let on_time = entries
         .iter()
         .filter(|e| e.verdict == OnsetVerdict::OnTime)
         .count();
     let mut offsets: Vec<f64> = entries.iter().filter_map(|e| e.offset_ms).collect();
     let median_offset_ms = median(&mut offsets);
-    let coaching = build_coaching(&entries, judged, median_offset_ms, tolerance_sec);
+    // Without calibration, consistent lateness is most likely device latency.
+    let coaching = if config.calibrated {
+        build_coaching(&entries, judged, median_offset_ms, tolerance_sec)
+    } else {
+        None
+    };
 
     Some(OnsetSummary {
         entries,
         judged,
+        missed,
         on_time,
-        timing_accuracy: (judged > 0).then(|| on_time as f64 / judged as f64),
+        timing_accuracy: (judged + missed > 0).then(|| on_time as f64 / (judged + missed) as f64),
         median_offset_ms,
         provisional: !config.calibrated,
         coaching,
@@ -189,15 +206,18 @@ pub fn timing_readout(timing: Option<&OnsetSummary>) -> String {
     let Some(t) = timing else {
         return "Timing: no phrase entries".into();
     };
-    if t.judged == 0 {
+    let observed = t.judged + t.missed;
+    if observed == 0 {
         return "Timing: no entries judged".into();
     }
     let mut text = format!(
-        "Timing: {} of {} {} on time",
+        "Timing: {} of {observed} {} on time",
         t.on_time,
-        t.judged,
-        if t.judged == 1 { "entry" } else { "entries" }
+        if observed == 1 { "entry" } else { "entries" }
     );
+    if t.missed > 0 {
+        text.push_str(&format!(" · {} missed", t.missed));
+    }
     if let Some(median_ms) = t.median_offset_ms {
         let rounded = (median_ms / 10.0).round() * 10.0;
         if rounded > 0.0 {
@@ -208,6 +228,31 @@ pub fn timing_readout(timing: Option<&OnsetSummary>) -> String {
             text.push_str(" · median on the beat");
         }
     }
+    let unavailable = t
+        .entries
+        .iter()
+        .filter(|e| e.verdict == OnsetVerdict::Unavailable)
+        .count();
+    if unavailable > 0 {
+        text.push_str(&format!(" · {unavailable} not judged"));
+    }
+    if t.provisional {
+        text.push_str(" (uncalibrated)");
+    }
+    text
+}
+
+/// Suffix for an attempt-history row, e.g. ` · Timing 75%` or
+/// ` · Timing 75% (uncalibrated)`; empty when the attempt has no timing.
+#[must_use]
+pub fn history_timing_suffix(timing: Option<&OnsetSummary>) -> String {
+    let Some(t) = timing else {
+        return String::new();
+    };
+    let Some(accuracy) = t.timing_accuracy else {
+        return String::new();
+    };
+    let mut text = format!(" · Timing {:.0}%", accuracy * 100.0);
     if t.provisional {
         text.push_str(" (uncalibrated)");
     }
@@ -221,8 +266,10 @@ enum EntrySearch {
 }
 
 /// Finds the start of the first voiced run of at least `MIN_VOICED_RUN_REAL_SEC`
-/// beginning in `[lower, upper)`. Samples must cover the window without gaps, and the
-/// singer must be unvoiced when it opens, otherwise the entry cannot be judged.
+/// beginning in `[lower, upper)`. Samples must cover the window without gaps. If the
+/// window opens voiced (the previous phrase still ringing), that voicing must stop for
+/// at least `MIN_ENTRY_SILENCE_REAL_SEC` before an entry counts; voicing held through
+/// the window cannot be judged.
 fn find_entry(sorted: &[&SingerSample], lower: f64, upper: f64, speed: f64) -> EntrySearch {
     const EPS: f64 = 1e-9;
     let first = sorted.partition_point(|s| s.time_sec + s.duration_sec <= lower + EPS);
@@ -232,17 +279,21 @@ fn find_entry(sorted: &[&SingerSample], lower: f64, upper: f64, speed: f64) -> E
     if !opening.input_valid || opening.time_sec > lower + opening.duration_sec + EPS {
         return EntrySearch::Unavailable;
     }
-    if opening.freq_hz.is_some() {
-        return EntrySearch::Unavailable;
-    }
 
     let min_run_song_sec = MIN_VOICED_RUN_REAL_SEC * speed;
+    let min_silence_song_sec = MIN_ENTRY_SILENCE_REAL_SEC * speed;
+    let mut held = opening.freq_hz.is_some_and(|hz| hz > 0.0);
+    let mut silence_sec = 0.0;
     let mut previous: Option<&SingerSample> = None;
     let mut run_start: Option<f64> = None;
     let mut run_sec = 0.0;
     for sample in &sorted[first..] {
         if run_start.is_none() && sample.time_sec >= upper - EPS {
-            return EntrySearch::NoEntry;
+            return if held {
+                EntrySearch::Unavailable
+            } else {
+                EntrySearch::NoEntry
+            };
         }
         let contiguous =
             previous.is_none_or(|p| sample.time_sec <= p.time_sec + 1.5 * p.duration_sec + EPS);
@@ -250,7 +301,22 @@ fn find_entry(sorted: &[&SingerSample], lower: f64, upper: f64, speed: f64) -> E
             return EntrySearch::Unavailable;
         }
         previous = Some(sample);
-        if sample.freq_hz.is_some_and(|hz| hz > 0.0) {
+        let voiced = sample.freq_hz.is_some_and(|hz| hz > 0.0);
+
+        if held {
+            if voiced {
+                // Still ringing, or a dropout too short to end the previous phrase.
+                silence_sec = 0.0;
+            } else {
+                silence_sec += sample.duration_sec;
+                if silence_sec >= min_silence_song_sec - EPS {
+                    held = false;
+                }
+            }
+            continue;
+        }
+
+        if voiced {
             let start = *run_start.get_or_insert(sample.time_sec);
             run_sec += sample.duration_sec;
             if run_sec >= min_run_song_sec - EPS {
@@ -341,6 +407,7 @@ mod tests {
     fn config(difficulty: Difficulty) -> OnsetConfig {
         OnsetConfig {
             difficulty,
+            semitone_shift: 0,
             playback_speed: 1.0,
             calibrated: true,
             phrase_window_sec: None,
@@ -620,10 +687,108 @@ mod tests {
             "Timing: 1 of 1 entry on time · median on the beat"
         );
         let silent = track(0.0, 2.2, HOP, A3_HZ, |_| false);
-        let none_judged = score_onsets(&notes, &silent, config(Difficulty::Standard)).unwrap();
+        let missed = score_onsets(&notes, &silent, config(Difficulty::Standard)).unwrap();
         assert_eq!(
-            timing_readout(Some(&none_judged)),
-            "Timing: no entries judged"
+            timing_readout(Some(&missed)),
+            "Timing: 0 of 1 entry on time · 1 missed"
         );
+        let late_capture = track(1.0, 2.2, HOP, A3_HZ, |t| t < 2.0);
+        let unjudged = score_onsets(&notes, &late_capture, config(Difficulty::Standard)).unwrap();
+        assert_eq!(timing_readout(Some(&unjudged)), "Timing: no entries judged");
+    }
+
+    #[test]
+    fn uncalibrated_pass_gives_no_coaching() {
+        // Without calibration, consistent lateness is most likely device latency.
+        let notes: Vec<NoteEvent> = (0..4)
+            .map(|i| note(i as u64 + 1, 1.0 + i as f64, 1.6 + i as f64))
+            .collect();
+        let samples = track(0.0, 5.0, HOP, A3_HZ, |t| {
+            (0..4).any(|i| (1.15 + i as f64 - 1e-9..1.6 + i as f64).contains(&t))
+        });
+        let cfg = OnsetConfig {
+            calibrated: false,
+            ..config(Difficulty::Standard)
+        };
+        let s = score_onsets(&notes, &samples, cfg).unwrap();
+        assert_eq!(s.judged, 4);
+        assert!(s.provisional);
+        assert_eq!(s.coaching, None);
+    }
+
+    #[test]
+    fn entry_far_too_late_counts_as_missed() {
+        let s = four_entries([0.45, 0.0, 0.0, 0.0]);
+        assert_eq!(s.entries[0].verdict, OnsetVerdict::NoEntry);
+        assert_eq!((s.judged, s.missed, s.on_time), (3, 1, 3));
+        assert_eq!(s.timing_accuracy, Some(0.75));
+        assert_eq!(
+            timing_readout(Some(&s)),
+            "Timing: 3 of 4 entries on time · 1 missed · median on the beat"
+        );
+    }
+
+    #[test]
+    fn timing_readout_counts_entries_that_could_not_be_judged() {
+        let mut s = four_entries([0.0, 0.0, 0.0, 0.0]);
+        s.entries[3].verdict = OnsetVerdict::Unavailable;
+        s.entries[3].offset_ms = None;
+        s.judged = 3;
+        s.on_time = 3;
+        assert_eq!(
+            timing_readout(Some(&s)),
+            "Timing: 3 of 3 entries on time · median on the beat · 1 not judged"
+        );
+    }
+
+    #[test]
+    fn history_suffix_marks_uncalibrated_timing() {
+        assert_eq!(history_timing_suffix(None), "");
+        let mut s = four_entries([0.45, 0.0, 0.0, 0.0]);
+        assert_eq!(history_timing_suffix(Some(&s)), " · Timing 75%");
+        s.provisional = true;
+        assert_eq!(
+            history_timing_suffix(Some(&s)),
+            " · Timing 75% (uncalibrated)"
+        );
+        s.timing_accuracy = None;
+        assert_eq!(history_timing_suffix(Some(&s)), "");
+    }
+
+    #[test]
+    fn voicing_tail_into_short_rest_still_judges_entry() {
+        // The previous phrase rings 50 ms into a 200 ms rest; the singer then
+        // stops and enters on time.
+        let notes = vec![note(1, 0.0, 0.8), note(2, 1.0, 2.0)];
+        let samples = track(0.0, 2.2, HOP, A3_HZ, |t| {
+            (0.0..0.85).contains(&t) || (1.0 - 1e-9..2.0).contains(&t)
+        });
+        let s = score_onsets(&notes, &samples, config(Difficulty::Standard)).unwrap();
+        let second = s.entries.iter().find(|e| e.note_id == 2).unwrap();
+        assert_eq!(second.verdict, OnsetVerdict::OnTime, "{second:?}");
+        assert!(second.offset_ms.unwrap().abs() < 1.0);
+    }
+
+    #[test]
+    fn dropout_inside_held_voicing_is_not_an_entry() {
+        // Voicing held through the rest with one 10 ms tracker dropout.
+        let notes = vec![note(1, 0.0, 0.7), note(2, 1.0, 2.0)];
+        let samples = track(0.0, 2.2, HOP, A3_HZ, |t| {
+            t < 2.0 && !(0.95 - 1e-9..0.96 - 1e-9).contains(&t)
+        });
+        let s = score_onsets(&notes, &samples, config(Difficulty::Standard)).unwrap();
+        let second = s.entries.iter().find(|e| e.note_id == 2).unwrap();
+        assert_eq!(second.verdict, OnsetVerdict::Unavailable, "{second:?}");
+    }
+
+    #[test]
+    fn shifted_key_names_the_sung_target() {
+        let (notes, samples) = single_entry(1.0);
+        let cfg = OnsetConfig {
+            semitone_shift: 2,
+            ..config(Difficulty::Standard)
+        };
+        let s = score_onsets(&notes, &samples, cfg).unwrap();
+        assert_eq!(only_entry(&s).target_name, "B3");
     }
 }

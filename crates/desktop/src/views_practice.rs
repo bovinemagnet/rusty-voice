@@ -3,7 +3,7 @@
 
 use egui::Ui;
 use rusty_voice_audio::MicStatus;
-use rusty_voice_scoring::{Difficulty, midi_to_note_name, timing_readout};
+use rusty_voice_scoring::{Difficulty, history_timing_suffix, midi_to_note_name, timing_readout};
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
 use crate::controller::{ActiveTab, AppController};
@@ -591,12 +591,7 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
                     .summary
                     .coverage
                     .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
-                let timing = att
-                    .summary
-                    .timing
-                    .as_ref()
-                    .and_then(|t| t.timing_accuracy)
-                    .map_or_else(String::new, |v| format!(" · Timing {:.0}%", v * 100.0));
+                let timing = history_timing_suffix(att.summary.timing.as_ref());
                 let rev_short = &att.melody_revision_id[..att.melody_revision_id.len().min(6)];
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(

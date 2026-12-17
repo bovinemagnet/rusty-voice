@@ -491,6 +491,7 @@ fn late_entry_timing() -> OnsetSummary {
             verdict: OnsetVerdict::Late,
         }],
         judged: 1,
+        missed: 0,
         on_time: 0,
         timing_accuracy: Some(0.0),
         median_offset_ms: Some(150.0),

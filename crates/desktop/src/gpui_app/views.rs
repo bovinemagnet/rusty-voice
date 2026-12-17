@@ -7,7 +7,7 @@ use rusty_voice_audio::MicStatus;
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::{
     ConfidenceClass, Difficulty, REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC,
-    midi_to_note_name, timing_readout,
+    history_timing_suffix, midi_to_note_name, timing_readout,
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -2208,12 +2208,7 @@ fn render_attempt_history_panel(
             .summary
             .coverage
             .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
-        let timing = att
-            .summary
-            .timing
-            .as_ref()
-            .and_then(|t| t.timing_accuracy)
-            .map_or_else(String::new, |v| format!(" · Timing {:.0}%", v * 100.0));
+        let timing = history_timing_suffix(att.summary.timing.as_ref());
         let rev_short = &att.melody_revision_id[..att.melody_revision_id.len().min(6)];
         let id_reopen = att.id.clone();
         let id_delete = att.id.clone();

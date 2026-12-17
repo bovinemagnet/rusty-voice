@@ -1212,6 +1212,7 @@ impl AppController {
                 &self.pass_samples,
                 OnsetConfig {
                     difficulty: self.difficulty,
+                    semitone_shift: self.telemetry.semitone_shift,
                     playback_speed: self.telemetry.playback_speed,
                     calibrated: self.telemetry.calibrated,
                     phrase_window_sec,

@@ -41,7 +41,7 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 ## Validation record
 
-17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-onset-scoring` (after Plan 9 Tasks 1–4, on top of Plan 8): `cargo test --workspace --locked` passed **219 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3e42470` (the PR #2 merge) passed on Linux, macOS and Windows.
+17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-onset-scoring` (after Plan 9 Tasks 1–4, on top of Plan 8): `cargo test --workspace --locked` passed **227 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3e42470` (the PR #2 merge) passed on Linux, macOS and Windows.
 
 15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
 
