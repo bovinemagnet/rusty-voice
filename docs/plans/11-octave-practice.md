@@ -53,8 +53,8 @@ Status (18 December 2026): planned on `feature/p1-octave-practice`. Requirements
 
 **Files:** `crates/library/src/db.rs`; test `crates/library/tests/db_contracts.rs`.
 
-- [ ] Red: `legacy_attempt_without_octave_loads_as_written` (remove the `octave_shift` key from the stored snapshot through `rusqlite`; loads as 0); `attempts_at_different_octaves_are_not_comparable` (`is_comparable_to`, `matches_context` and `matches_phrase_context` all separate octave 0 from −1).
-- [ ] Green: add `octave_shift: i8` to `AttemptSettingsSnapshot` (`#[serde(default)]`) and an `octave_shift` parameter to `matches_context` and `matches_phrase_context`. Commit "Record the practised octave in attempt history (Plan 11 Task 2)".
+- [x] Red: `legacy_attempt_without_octave_loads_as_written` (remove the `octave_shift` key from the stored snapshot through `rusqlite`; loads as 0); `attempts_at_different_octaves_are_not_comparable` (`is_comparable_to`, `matches_context` and `matches_phrase_context` all separate octave 0 from −1).
+- [x] Green: add `octave_shift: i8` to `AttemptSettingsSnapshot` (`#[serde(default)]`) and an `octave_shift` parameter to `matches_context` and `matches_phrase_context`. Commit "Record the practised octave in attempt history (Plan 11 Task 2)".
 
 ### Task 3: Controller
 

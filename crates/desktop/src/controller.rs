@@ -111,6 +111,9 @@ pub struct AppController {
     pub playback_speed: f64,
     /// Progressive tempo: step the speed up after each successful loop pass (PRD P1).
     pub progressive_tempo: bool,
+    /// Octave the singer practises relative to the written melody (−1, 0, +1).
+    /// Moves targets only; the engine keeps the key shift (Plan 11).
+    pub octave_shift: i8,
     pub loop_preset_name: String,
     pub saved_presets: Vec<PracticePreset>,
     pub track_attempts: Vec<AttemptRecord>,
@@ -330,6 +333,7 @@ impl AppController {
             count_in_enabled: true,
             playback_speed: 1.0,
             progressive_tempo: false,
+            octave_shift: 0,
             loop_preset_name: "Chorus Loop".into(),
             saved_presets: Vec::new(),
             track_attempts: Vec::new(),
@@ -1253,6 +1257,7 @@ impl AppController {
                     measured_offset_ms: self.telemetry.measured_offset_ms,
                     manual_offset_ms: self.telemetry.manual_offset_ms,
                     playback_speed: self.telemetry.playback_speed,
+                    octave_shift: self.octave_shift,
                 },
                 created_at_utc: self.clock.now_utc_rfc3339(),
             };
@@ -1286,6 +1291,7 @@ impl AppController {
                     &track.id,
                     &rev.id,
                     self.telemetry.semitone_shift,
+                    self.octave_shift,
                     self.difficulty,
                     phrase_window,
                     self.telemetry.playback_speed,
@@ -1324,6 +1330,7 @@ impl AppController {
                             &track.id,
                             &rev.id,
                             self.telemetry.semitone_shift,
+                            self.octave_shift,
                             self.difficulty,
                             self.phrase_window(),
                         )

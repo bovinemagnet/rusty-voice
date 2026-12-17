@@ -126,6 +126,10 @@ pub struct AttemptSettingsSnapshot {
     /// Playback speed of the pass; attempts saved before speed control load as 1.0.
     #[serde(default = "full_speed")]
     pub playback_speed: f64,
+    /// Octave the singer practised relative to the written melody (−1, 0, +1);
+    /// attempts saved before octave practice load as 0 (Plan 11).
+    #[serde(default)]
+    pub octave_shift: i8,
 }
 
 const fn full_speed() -> f64 {
@@ -143,6 +147,7 @@ impl Default for AttemptSettingsSnapshot {
             measured_offset_ms: 0.0,
             manual_offset_ms: 0.0,
             playback_speed: full_speed(),
+            octave_shift: 0,
         }
     }
 }
@@ -168,14 +173,16 @@ pub struct AttemptRecord {
 
 impl AttemptRecord {
     /// Returns `true` if two attempts were recorded under like-for-like conditions
-    /// (same profile, track, melody revision, phrase window, key shift, difficulty,
-    /// scoring tolerance and playback speed) per HIS-01, Plan 2 and Plan 8.
+    /// (same profile, track, melody revision, phrase window, key shift, practised
+    /// octave, difficulty, scoring tolerance and playback speed) per HIS-01 and
+    /// Plans 2, 8 and 11.
     #[must_use]
     pub fn is_comparable_to(&self, other: &Self) -> bool {
         self.profile_id == other.profile_id
             && self.track_id == other.track_id
             && self.melody_revision_id == other.melody_revision_id
             && self.semitone_shift == other.semitone_shift
+            && self.settings_snapshot.octave_shift == other.settings_snapshot.octave_shift
             && self.difficulty == other.difficulty
             && (self.settings_snapshot.scoring_tolerance_cents
                 - other.settings_snapshot.scoring_tolerance_cents)
@@ -199,6 +206,7 @@ impl AttemptRecord {
         track_id: &str,
         melody_revision_id: &str,
         semitone_shift: i8,
+        octave_shift: i8,
         difficulty: Difficulty,
         phrase_window_sec: Option<(f64, f64)>,
         playback_speed: f64,
@@ -208,6 +216,7 @@ impl AttemptRecord {
             track_id,
             melody_revision_id,
             semitone_shift,
+            octave_shift,
             difficulty,
             phrase_window_sec,
         ) && (self.settings_snapshot.playback_speed - playback_speed).abs() < 1e-6
@@ -216,12 +225,14 @@ impl AttemptRecord {
     /// Like [`Self::matches_context`] at any playback speed: the same phrase
     /// practised under the same conditions, for tempo progress (Plan 10).
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn matches_phrase_context(
         &self,
         profile_id: &str,
         track_id: &str,
         melody_revision_id: &str,
         semitone_shift: i8,
+        octave_shift: i8,
         difficulty: Difficulty,
         phrase_window_sec: Option<(f64, f64)>,
     ) -> bool {
@@ -229,6 +240,7 @@ impl AttemptRecord {
             && self.track_id == track_id
             && self.melody_revision_id == melody_revision_id
             && self.semitone_shift == semitone_shift
+            && self.settings_snapshot.octave_shift == octave_shift
             && self.difficulty == difficulty
             && (self.settings_snapshot.scoring_tolerance_cents - difficulty.tolerance_cents()).abs()
                 < 1e-6
