@@ -1,0 +1,141 @@
+# Plan 8 — P1 speed control and progressive tempo practice
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+Status (17 December 2026): proposed; Tasks 1–2 in progress on `feature/p1-speed-control`. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
+
+**Goal:** Let a singer slow playback without changing pitch or key, and optionally run a loop that starts at 70% speed and steps up to full tempo as passes succeed. Targets, live trace, scoring and history must stay correct at every speed.
+
+**Architecture:** Speed is varispeed with pitch compensation. The transport reads the source `speed` times faster or slower, which also changes pitch by a factor of `speed`. The existing phase-vocoder shifter then applies a fractional ratio of `2^(key/12) / speed`, so key shift and speed compensation go through one shifter. The song timeline stays in source frames. Loops, targets and analysis never move. Only the mapping from output and capture time to song time gains a speed factor.
+
+**Tech Stack:** Rust 1.100.1 (edition 2024), existing `rustfft` phase vocoder in `transport`, no new dependencies.
+
+**Spec:** [`docs/prd/RustyVoice-PRD.md`](../prd/RustyVoice-PRD.md) sections 4 (P1), 6 and 7.
+
+## Places that assume one output second is one song second
+
+| Location | Assumption | Task |
+| --- | --- | --- |
+| `transport/src/engine.rs` `render_block` | `step = src_sr / out_sr` | 2 |
+| `transport/src/pitch_shift.rs` | integer `i8` semitones only; bypass and latency keyed on `semitones == 0` | 1 |
+| `transport/src/clock.rs` `capture_frame_to_song_sec`, `observe_clock_pair` | elapsed capture seconds added 1:1; drift ratio clamped to 0.995–1.005 would absorb 0.7 as drift | 3 |
+| `audio/src/engine.rs` output loop (`frame_dt = 1 / out_sr`) | per-frame song time advances at real time | 4 |
+| `audio/src/engine.rs` `LivePitchPoint { duration_sec: 0.010 }` | capture duration used as song duration in `scoring/src/session.rs` (`s_end = time_sec + duration_sec`), which would inflate coverage at slow speed | 4 |
+| `library/src/db.rs` `AttemptRecord::is_comparable_to`, `matches_context` | attempts compared without speed | 6 |
+
+## Decisions to confirm
+
+Defaults below are used until the maintainer changes them. Task 1 depends only on the speed range.
+
+1. **Range:** 50%–100% in 5% steps. Faster than the original is out of scope (`MIN_PLAYBACK_SPEED = 0.5`, `MAX_PLAYBACK_SPEED = 1.0`).
+2. **Progressive rule:** start at 70%. After each completed (not interrupted) loop pass with an overall pitch score ≥ 80, step up by 10 percentage points, capped at 100%. Incomplete or lower-scoring passes repeat at the same speed.
+3. **Count-in** stays two seconds of real time at every speed.
+4. **Changing speed** is treated like a seek: new transport generation, flushed shifter, re-anchored timing. A pass never mixes speeds.
+5. **History:** attempts at different speeds are not comparable. Old attempts load as 100%.
+6. **Algorithm:** phase-vocoder compensation is the first implementation. If listening tests reject it on vocals, replace it behind the same transport API (for example with WSOLA) without changing Tasks 3–7.
+
+## Global Constraints
+
+- Audio-callback rules from `AGENTS.md`: no allocation, locks, logging or file access in callbacks. Speed reaches the worker as an `AudioCommand`.
+- Speed 1.0 with key 0 must stay a bit-exact bypass (`zero_shift_is_bit_exact_bypass`), and loop frame boundaries never change with speed or key.
+- Store positions in source frames with an explicit sample rate. Speed is a dimensionless `f64` ratio named `playback_speed`.
+- Shared UI controls use identical accessible names in egui and GPUI: `Playback speed` and `Progressive tempo`.
+
+## Review Focus
+
+1. Changing speed mid-pass must not let pre-change pitch frames score against post-change targets (Task 4 replay test).
+2. Pitch frames at 70% must cover 7 ms of song per 10 ms of capture, otherwise coverage exceeds 100% (Task 4).
+3. Key +6 at 50% gives a shifter ratio of about 2.83. The shifter must accept it without clamping to ±12 semitones (Task 1).
+4. Old attempt JSON without `playback_speed` must still load (Task 6).
+5. Count-in and reference tones must stay unscored and unaffected by speed (Task 2).
+
+---
+
+### Task 1: Fractional pitch ratio in `PitchShifter`
+
+**Files:** Modify `crates/transport/src/pitch_shift.rs`.
+
+**Interfaces:** Produces `PitchShifter::set_ratio(&mut self, ratio: f64)` (clamped to `[MIN_PITCH_RATIO, MAX_PITCH_RATIO]` = `[0.25, 4.0]`; resets only when changed), `PitchShifter::ratio(&self) -> f64`, and `PitchShifter::is_bypassed(&self) -> bool` (ratio exactly 1.0). `set_semitones(s)` keeps its clamp to ±12 and sets the ratio to `2^(s/12)`; `semitones()` still reports the key. `latency_samples()` is 0 only when bypassed.
+
+- [ ] Red: `ratio_matching_semitones_produces_identical_output` (`set_ratio(2^(2/12))` output equals `set_semitones(2)` output, sample for sample); `ratio_of_one_over_seventy_percent_restores_a3` (154 Hz sine, ratio `1/0.7`, tail measures 220 Hz ± 6 Hz with the existing zero-crossing method); `ratio_one_is_bypass_with_zero_latency`; `extreme_ratio_is_clamped_not_rejected` (`set_ratio(10.0)` gives `ratio() == 4.0`).
+- [ ] Run `cargo test -p rusty-voice-transport pitch_shift` and see the new tests fail to compile or fail.
+- [ ] Green: store `ratio: f64`; `process` uses it as `pitch_factor`.
+- [ ] Run the transport tests, including `zero_shift_is_bit_exact_bypass`. Commit.
+
+### Task 2: Playback speed in `TransportEngine`
+
+**Files:** Modify `crates/transport/src/engine.rs` and `crates/transport/src/lib.rs`.
+
+**Interfaces:** Consumes Task 1. Produces `pub const MIN_PLAYBACK_SPEED: f64 = 0.5`, `pub const MAX_PLAYBACK_SPEED: f64 = 1.0`, `TransportEngine::set_playback_speed(&mut self, speed: f64)` (clamped; non-finite values ignored; a change bumps the generation), `TransportEngine::playback_speed(&self) -> f64`, and `TransportBlockMeta::playback_speed: f64`. The shifter ratio is `2^(key/12) / speed`. `pitch_shifter_delay_sec` follows bypass, not `semitones == 0`.
+
+- [ ] Characterise first: `unit_speed_zero_key_renders_source_samples_exactly` (rendered output equals the source × master volume, unclamped range) passes before any change.
+- [ ] Red: `seventy_percent_speed_advances_song_by_point_seven_per_output_second` (N output frames advance `position_sec` by `0.7 × N / sr` within 1e-9); `seventy_percent_speed_preserves_pitch` (A3 source renders 220 Hz ± 6 Hz); `speed_composes_with_key_shift` (0.7 speed with +2 key renders 246.9 Hz ± 6 Hz); `speed_change_keeps_loop_frames_and_bumps_generation`; `count_in_lasts_two_real_seconds_at_any_speed`.
+- [ ] Green: `step = src_sr / out_sr × speed`; recompute the shifter ratio in `set_semitone_shift` and `set_playback_speed`; report `playback_speed` in every meta.
+- [ ] Run `cargo test -p rusty-voice-transport` and the workspace checks. Commit.
+
+### Task 3: Speed-aware `DeviceTimingModel`
+
+**Files:** Modify `crates/transport/src/clock.rs`.
+
+**Interfaces:** Produces `DeviceTimingModel::set_playback_speed(&mut self, speed: f64)` and `playback_speed(&self) -> f64` (default 1.0), plus `LatencyComponents::real_time_sec(&self) -> f64` (`analysis_window_center_sec + pitch_shifter_delay_sec`) and `LatencyComponents::song_time_sec(&self) -> f64` (`decoder_padding_sec + separation_alignment_sec + resampler_delay_sec`). Mapping: `song = anchor_song + speed × (drift_corrected_real_elapsed − measured − manual − real_time_sec) − song_time_sec`. `observe_clock_pair` compares capture seconds with `elapsed_song_sec / speed`.
+
+- [ ] Red: `seventy_percent_speed_maps_ten_capture_seconds_to_seven_song_seconds`; `real_time_offsets_scale_with_speed_song_offsets_do_not`; `drift_estimate_is_unaffected_by_slow_playback` (0.7 speed with +100 ppm drift over 600 s stays within 5 ms, the bound of the existing drift test). Existing `drift_tracking_keeps_ten_minute_session_within_bounds` must pass unchanged.
+- [ ] Green, run `cargo test -p rusty-voice-transport` and `cargo test -p rusty-voice-fixtures --test prd_acceptance`, then commit.
+
+### Task 4: Audio worker, telemetry and slowed replay
+
+**Files:** Modify `crates/audio/src/engine.rs`; Test `crates/fixtures/tests/prd_acceptance.rs`.
+
+**Interfaces:** Produces `AudioCommand::SetPlaybackSpeed(f64)` and `AudioTelemetry::playback_speed: f64`. The handler sets the transport and timing-model speed and updates `pitch_shifter_delay_sec`, as `SetSemitoneShift` already does. Per-frame song time uses `frame_dt × meta.playback_speed`. `LivePitchPoint.duration_sec` is `0.010 × playback_speed`.
+
+- [ ] Red, in `prd_acceptance.rs`: `slowed_replay_scores_sung_target_at_seventy_percent` (simulated delayed capture of an in-tune A3 at 0.7 speed scores coverage and accuracy ≥ 0.9 and coverage ≤ 1.0); `speed_change_mid_pass_discards_old_generation_frames`. Add worker-level tests beside the existing deterministic `AudioWorkerCore` tests if that seam allows it without hardware.
+- [ ] Green, run `cargo test -p rusty-voice-audio` and the fixtures tests, then commit.
+
+### Task 5: Progressive tempo ladder (pure)
+
+**Files:** Create `crates/scoring/src/tempo.rs`; modify `crates/scoring/src/lib.rs`.
+
+**Interfaces:** Produces `TempoLadder { start_speed: f64, step: f64, max_speed: f64, advance_min_score: f64 }` with `Default` = `{0.70, 0.10, 1.0, 80.0}` (decision 2), and `TempoLadder::next_speed(&self, current: f64, pass_completed: bool, overall_score: Option<f64>) -> f64`.
+
+- [ ] Red: `completed_pass_at_threshold_steps_up_ten_points`, `incomplete_pass_repeats_speed`, `unavailable_score_repeats_speed`, `below_threshold_repeats_speed`, `ladder_never_exceeds_full_tempo` (0.95 → 1.0, 1.0 → 1.0), `ladder_steps_land_on_exact_values` (0.7 → 0.8 → 0.9 → 1.0 with no float drift, by rounding to 0.05).
+- [ ] Green, `cargo test -p rusty-voice-scoring`, commit.
+
+### Task 6: Speed in attempt history
+
+**Files:** Modify `crates/library/src/db.rs`; Test `crates/library/tests/db_contracts.rs`.
+
+**Interfaces:** `AttemptSettingsSnapshot::playback_speed: f64` with field-level `#[serde(default = "full_speed")]`. `is_comparable_to` and `matches_context` require equal speed (within 1e-6). `matches_context` gains a `playback_speed: f64` parameter; update callers.
+
+- [ ] Red: `legacy_attempt_without_speed_loads_at_full_speed` (insert a row whose `settings_snapshot_json` lacks the field); `attempts_at_different_speeds_are_not_comparable`.
+- [ ] Green, `cargo test -p rusty-voice-library`, commit.
+
+### Task 7: Controller and both frontends
+
+**Files:** Modify `crates/desktop/src/controller.rs`, `ports.rs` (`FakeAudioPort` position advances at the set speed), `views_*.rs`, `gpui_app/views.rs`; Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
+
+**Interfaces:** `AppController::set_playback_speed(&mut self, speed: f64)`, `AppController::set_progressive_tempo(&mut self, enabled: bool)`. When progressive tempo is on, enabling it sets `TempoLadder::default().start_speed`, and each `LoopPassCompleted` applies `next_speed` from the finalised pass. Attempts save the pass's speed.
+
+- [ ] Red controller contracts: `speed_command_reaches_audio_port`, `progressive_tempo_steps_after_successful_pass`, `progressive_tempo_holds_after_interrupted_pass`, `saved_attempt_records_pass_speed`.
+- [ ] Red UI: `ui_buttons` covers `Playback speed` and `Progressive tempo` on egui and GPUI.
+- [ ] Green; run the UI commands below; commit.
+
+## Commands
+
+```bash
+cargo test -p rusty-voice-transport
+cargo test -p rusty-voice-scoring
+cargo test -p rusty-voice-library --test db_contracts
+cargo test -p rusty-voice-audio
+cargo test -p rusty-voice-fixtures --test prd_acceptance
+cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked
+cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_buttons --locked
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
+```
+
+## Remaining hardware and listening validation
+
+Sine-tone tests establish arithmetic, pitch accuracy of the compensation, and timing maths only. They do not establish:
+
+- listening quality of slowed vocals and transient-rich mixes at 50–90% (phasing and smearing are expected from a phase vocoder);
+- calibrated timing error at reduced speed on reference hardware (PRD section 9 synchronisation gate, repeated at 70%);
+- CPU cost of the always-on shifter at speeds below 100% during a 30-minute session.
