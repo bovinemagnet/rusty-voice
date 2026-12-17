@@ -4,7 +4,8 @@
 use egui::Ui;
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::{
-    Difficulty, TempoLadder, history_timing_suffix, midi_to_note_name, pitch_trend_readout,
+    Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, TempoLadder, history_timing_suffix,
+    midi_to_note_name, octave_readout, pitch_trend_readout, range_fit_readout,
     tempo_reached_readout, timing_readout, timing_trend_readout,
 };
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
@@ -81,11 +82,13 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
     // Update auto-fit vertical range during rests (kept stable during active phrases).
     let comfortable_range = ctrl.active_profile().and_then(|p| p.comfortable_range);
     let notes_snapshot = ctrl.active_notes().to_vec();
+    // Targets follow the key and the practised octave; playback follows the key only (Plan 11).
+    let target_shift = ctrl.target_shift();
     update_vertical_scale_for_rest(
         &mut ctrl.piano_roll,
         &notes_snapshot,
         ctrl.telemetry.position_sec,
-        ctrl.telemetry.semitone_shift,
+        target_shift,
     );
 
     // Main Horizontal Scrolling Piano Roll (Section 3)
@@ -97,7 +100,7 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         &ctrl.loaded_raw_contour,
         &ctrl.live_trace,
         ctrl.telemetry.position_sec,
-        ctrl.telemetry.semitone_shift,
+        target_shift,
         ctrl.difficulty,
         comfortable_range,
         ctrl.active_loop,
@@ -107,7 +110,7 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
     if let Some(note_id) = roll_actions.clicked_note_id
         && let Some(note) = notes_snapshot.iter().find(|n| n.id == note_id)
     {
-        let shifted = note.shifted_midi(ctrl.telemetry.semitone_shift);
+        let shifted = note.shifted_midi(target_shift);
         ctrl.trigger_reference_tone(shifted, 0.75);
     }
 
@@ -119,7 +122,7 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         &notes_snapshot,
         ctrl.telemetry.duration_sec,
         ctrl.telemetry.position_sec,
-        ctrl.telemetry.semitone_shift,
+        target_shift,
         comfortable_range,
         ctrl.active_loop,
         ctrl.piano_roll.high_contrast,
@@ -186,6 +189,33 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         }
         if ctrl.telemetry.semitone_shift != 0 && ui.small_button("0").clicked() {
             ctrl.set_semitone_shift(0);
+        }
+
+        ui.separator();
+
+        // Practised octave (PRD P1, Plan 11): moves the targets, never the playback.
+        let octave = ctrl.octave_shift;
+        if ui
+            .add_enabled(
+                octave > MIN_OCTAVE_SHIFT,
+                egui::Button::new("Octave Down").small(),
+            )
+            .clicked()
+        {
+            ctrl.set_octave_shift(octave - 1);
+        }
+        ui.strong(octave_readout(ctrl.octave_shift));
+        if ui
+            .add_enabled(
+                octave < MAX_OCTAVE_SHIFT,
+                egui::Button::new("Octave Up").small(),
+            )
+            .clicked()
+        {
+            ctrl.set_octave_shift(octave + 1);
+        }
+        if let Some(fit) = ctrl.practice_range_fit() {
+            ui.label(range_fit_readout(&fit));
         }
 
         ui.separator();
@@ -331,7 +361,7 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.strong("Target Notes:");
             for note in notes_snapshot.iter().take(16) {
-                let shifted = note.shifted_midi(ctrl.telemetry.semitone_shift);
+                let shifted = note.shifted_midi(target_shift);
                 let name = midi_to_note_name(shifted);
                 let status_suffix = if note.excluded {
                     " (excluded)"

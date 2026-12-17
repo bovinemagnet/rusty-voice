@@ -6,9 +6,10 @@ use rusty_voice_analysis::{AnalysisInputMode, AnalysisJobState};
 use rusty_voice_audio::MicStatus;
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::{
-    ConfidenceClass, Difficulty, REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC, TempoLadder,
-    history_timing_suffix, midi_to_note_name, pitch_trend_readout, tempo_reached_readout,
-    timing_readout, timing_trend_readout,
+    ConfidenceClass, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, REQUIRED_STABLE_ATTEMPTS,
+    REQUIRED_STABLE_HOLD_SEC, TempoLadder, history_timing_suffix, midi_to_note_name,
+    octave_readout, pitch_trend_readout, range_fit_readout, tempo_reached_readout, timing_readout,
+    timing_trend_readout,
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -1129,11 +1130,13 @@ pub fn render_practice_view(
     // Update vertical scale during rests
     let comfortable_range = view.ctrl.active_profile().and_then(|p| p.comfortable_range);
     let notes_snapshot = view.ctrl.active_notes().to_vec();
+    // Targets follow the key and the practised octave; playback follows the key only (Plan 11).
+    let target_shift = view.ctrl.target_shift();
     update_vertical_scale_for_rest(
         &mut view.ctrl.piano_roll,
         &notes_snapshot,
         view.ctrl.telemetry.position_sec,
-        view.ctrl.telemetry.semitone_shift,
+        target_shift,
     );
 
     // Main Piano Roll canvas
@@ -1145,7 +1148,7 @@ pub fn render_practice_view(
         view.ctrl.loaded_raw_contour.clone(),
         view.ctrl.live_trace.clone(),
         view.ctrl.telemetry.position_sec,
-        view.ctrl.telemetry.semitone_shift,
+        target_shift,
         view.ctrl.difficulty,
         comfortable_range,
         view.ctrl.active_loop,
@@ -1166,7 +1169,7 @@ pub fn render_practice_view(
         notes_snapshot.clone(),
         overview_duration_sec,
         view.ctrl.telemetry.position_sec,
-        view.ctrl.telemetry.semitone_shift,
+        target_shift,
         comfortable_range,
         view.ctrl.active_loop,
         track.sample_rate_hz,
@@ -1319,6 +1322,45 @@ pub fn render_practice_view(
                 this.ctrl.set_semitone_shift(0);
                 cx.notify();
             },
+        ));
+    }
+
+    // Practised octave (PRD P1, Plan 11): moves the targets, never the playback.
+    let octave = view.ctrl.octave_shift;
+    transport_bar = transport_bar
+        .child(vsep(theme))
+        .child(button(
+            &reg,
+            theme,
+            "prac-octave-down",
+            "Octave Down",
+            octave > MIN_OCTAVE_SHIFT,
+            cx,
+            move |this, _, _, cx| {
+                this.ctrl.set_octave_shift(octave - 1);
+                cx.notify();
+            },
+        ))
+        .child(label(&reg, octave_readout(octave), theme.text, 12.0, true))
+        .child(button(
+            &reg,
+            theme,
+            "prac-octave-up",
+            "Octave Up",
+            octave < MAX_OCTAVE_SHIFT,
+            cx,
+            move |this, _, _, cx| {
+                this.ctrl.set_octave_shift(octave + 1);
+                cx.notify();
+            },
+        ));
+    if let Some(fit) = view.ctrl.practice_range_fit() {
+        transport_bar = transport_bar.child(label(
+            &reg,
+            range_fit_readout(&fit),
+            theme.text,
+            12.0,
+            false,
         ));
     }
 
@@ -1615,7 +1657,7 @@ pub fn render_practice_view(
             .gap(px(4.0))
             .child(label(&reg, "Target Notes:", theme.text, 12.0, true));
         for (idx, note) in notes_snapshot.iter().take(16).enumerate() {
-            let shifted = note.shifted_midi(shift);
+            let shifted = note.shifted_midi(target_shift);
             let name = midi_to_note_name(shifted);
             let status_suffix = if note.excluded {
                 " (excluded)"

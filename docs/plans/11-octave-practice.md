@@ -75,8 +75,8 @@ Status (18 December 2026): planned on `feature/p1-octave-practice`. Requirements
 
 **Files:** `views_practice.rs`, `gpui_app/views.rs`, `piano_roll.rs` (unit test only), `crates/ui-test/src/lib.rs` (`Timeline` journey).
 
-- [ ] Red: the `Timeline` journey clicks `Octave Down`, waits for `Sing: 1 octave lower` and for the note list entry `Note #1 A2`, then changes key with ArrowUp and waits for `Note #1 A#2`; saving the loop still keeps its boundaries. A piano-roll unit test checks that `update_vertical_scale_for_rest` brings an octave-lowered target into view.
-- [ ] Green on egui and GPUI; `ui_compare compare` matches. Commit "Show octave practice in both frontends (Plan 11 Task 4)".
+- [x] Red: the `Timeline` journey clicks `Octave Down`, waits for `Sing: 1 octave lower` and for the note list entry `Note #1 A2`, then changes key with ArrowUp and waits for `Note #1 A#2`; saving the loop still keeps its boundaries. A piano-roll unit test checks that `update_vertical_scale_for_rest` brings an octave-lowered target into view.
+- [x] Green on egui and GPUI; `ui_compare compare` matches. Commit "Show octave practice in both frontends (Plan 11 Task 4)".
 
 ### Task 5: Documentation and validation record
 
