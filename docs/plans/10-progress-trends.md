@@ -15,12 +15,12 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-progress-trend
 ## Decisions (agent defaults, awaiting maintainer confirmation)
 
 1. **Scope is the phrase being practised.** Trends use the like-for-like group that HIS-01 already defines (`comparable_attempts`: profile, track, melody revision, phrase window, key shift, difficulty, tolerance and speed). Scores are never blended across speeds, keys, difficulties or revisions. A cross-song or calendar dashboard is out of scope.
-2. **Eligible attempts:** a pitch point is an attempt whose summary is neither `incomplete` nor `unscored` and has an `overall_score`.
-3. **Repeated evidence:** a trend needs `MIN_TREND_ATTEMPTS = 4` eligible attempts. It compares the median of the earliest half with the median of the latest half (each half `n / 2` attempts, capped at `TREND_WINDOW = 5`). With fewer attempts the readout says how many are needed and never gives a direction.
-4. **Noise band:** a pitch change under `PITCH_STEADY_BAND_POINTS = 5.0` overall points reads as steady; a larger rise is improving, a larger fall is declining.
-5. **Timing has its own trend,** never folded into the pitch trend. Timing points are completed attempts whose timing was calibrated (not `provisional`) and observed at least one entry (`judged + missed > 0`). It uses `timing_accuracy` in percentage points with `TIMING_STEADY_BAND_POINTS = 10.0` and the same minimum and windows. Attempts saved before Plan 9 have no timing and are skipped.
+2. **Eligible attempts:** a pitch point is a saved attempt whose summary is neither `incomplete` nor `unscored` and has an `overall_score`, which is the same rule the tempo ladder uses (`!incomplete`). A pass ended with Pause is saved as completed and scored over the whole phrase, so a partly sung pass counts as a low score, as it already does in the attempt history (pinned by `paused_partial_pass_counts_as_a_low_scoring_attempt`).
+3. **Repeated evidence:** a trend needs `MIN_TREND_ATTEMPTS = 4` eligible attempts. It compares the median of the earliest half with the median of the latest half (each half `n / 2` attempts, capped at `TREND_WINDOW = 5`). The earlier half stays anchored at the first attempts ever saved for the phrase: a singer who went from 60 to 95 and has since slipped to 85 still reads as improving. With fewer attempts the readout says how many are needed and never gives a direction.
+4. **Noise band:** a pitch change smaller than `PITCH_STEADY_BAND_POINTS = 5.0` overall points reads as steady; a rise of 5.0 or more is improving and a fall of 5.0 or more is declining.
+5. **Timing has its own trend,** never folded into the pitch trend. Timing points are completed attempts whose timing was calibrated (not `provisional`) and observed at least one entry (`judged + missed > 0`). It uses `timing_accuracy` in percentage points with `TIMING_STEADY_BAND_POINTS = 10.0` and the same minimum and windows. Attempts saved before Plan 9 have no timing and are skipped. A loop that starts on its first note never has a judged entry (Plan 9: no scorable samples during count-in), and an uncalibrated singer never has calibrated timing; in both cases the line stays at "needs 4 … (0 so far)".
 6. **Calibration and pitch:** the pitch trend mixes calibrated and uncalibrated attempts, as HIS-01 comparison already does (`is_comparable_to` ignores calibration). Only timing is limited to calibrated attempts, because uncalibrated timing is provisional (Plan 9 decision 7).
-7. **Tempo reached:** because each ladder step changes the comparable group, speed gets its own line. It reports the fastest speed at which a completed pass reached the ladder's `advance_min_score` (80), over attempts that match the phrase context at any speed. With no such pass it says so.
+7. **Tempo reached:** because each ladder step changes the comparable group, speed gets its own line. It reports the fastest speed at which a completed pass reached the ladder's `advance_min_score` (80), over attempts that match the phrase context at any speed. With no such pass it says so. Unlike the ladder, which steps only at the end of a loop or track, it also counts a pass ended with Pause if that pass scored 80 or more over the whole phrase.
 8. **Ordering by attempt, not date:** trends count attempts and show no dates, so no date parsing is added. `list_attempts` returns newest first; the controller reverses it to chronological order.
 9. **Copy** (each line starts with a unique accessible prefix):
    - `Pitch trend: improving, overall 62 → 78 across 6 attempts` (steady and declining likewise; figures are the two half-medians, rounded).
@@ -41,7 +41,7 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-progress-trend
 1. **The ladder empties the comparable group.** After a step-up the pitch trend restarts at "needs 4"; the tempo line must still show progress. Covered by a controller test with passes at two speeds.
 2. **Deleting an attempt** changes the trend immediately (HIS-01 deletion controls). Covered by a controller test.
 3. **Interrupted or unscored passes** never count towards a trend or the tempo line. Covered by scoring tests.
-4. **Uncalibrated timing** never enters the timing trend. Covered by a scoring test.
+4. **Uncalibrated timing** never enters the timing trend. Covered by a scoring test; `calibrated_entry_timing_gives_a_timing_trend` covers a calibrated trend through the controller.
 5. **A real trend in the UI**, not only the empty state: a shared journey sings four passes through rendered controls and waits for a pitch trend with a direction.
 
 ---
@@ -116,7 +116,7 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-progress-trend
 - [x] Update this plan's status, `docs/plans/README.md` (P1 row; remove progress trends from the unplanned list; validation record with measured test counts).
 - [x] Commit "Record Plan 10 validation".
 
-Red steps seen: 15 of 16 `progress` tests failed against stubs (the label-collision guard passes on empty strings by design); the library and controller tests failed to compile before `matches_phrase_context` and `phrase_progress` existed; the `ProgressTrend` journey timed out waiting for `Pitch trend:` on egui and then on GPUI before each view change.
+After review, characterisation tests were added for a paused partial pass, a calibrated timing trend through the controller and the exact band boundary; they passed on first run, and changing `>=` to `>` in the band check makes the boundary test fail. Red steps seen: 15 of 16 `progress` tests failed against stubs (the label-collision guard passes on empty strings by design); the library and controller tests failed to compile before `matches_phrase_context` and `phrase_progress` existed; the `ProgressTrend` journey timed out waiting for `Pitch trend:` on egui and then on GPUI before each view change.
 
 The journey reaches a steady trend (four passes of 100/100), not an improving one: the simulated singer sings the same take each time, so direction changes are covered by the `scoring` and controller tests only.
 

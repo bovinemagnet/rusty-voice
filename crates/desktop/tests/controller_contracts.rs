@@ -992,3 +992,65 @@ fn tempo_reached_survives_a_ladder_step() {
     assert_eq!(progress.tempo_reached, Some(0.7));
     assert!(progress.any_attempts);
 }
+
+#[test]
+fn calibrated_entry_timing_gives_a_timing_trend() {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, 1.0, 2.6);
+    h.ctrl.play();
+    // Two entries 150 ms late (outside the 80 ms Standard tolerance), then two on time.
+    for (i, entry_sec) in [1.15, 1.15, 1.0, 1.0].into_iter().enumerate() {
+        let generation_id = 2 + i as u64;
+        let mut tel = h.base_telemetry();
+        tel.playing = true;
+        tel.generation_id = generation_id;
+        tel.duration_sec = 3.0;
+        tel.playback_speed = 1.0;
+        tel.mode = PracticeMode::SingAlong;
+        tel.calibrated = true;
+        tel.mic_status = MicStatus::Active {
+            device_name: "Fake Mic".into(),
+            channel: 0,
+            sample_rate_hz: 48_000,
+        };
+        h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+        push_frames(&h, generation_id, 1.0, 0.5, entry_sec, None);
+        push_sung_frames(&h, generation_id, 1.0, entry_sec, 2.6);
+        h.ctrl.poll_background_events();
+        h.audio.push_event(AudioEvent::LoopPassCompleted {
+            completed_generation_id: generation_id,
+            new_generation_id: generation_id + 1,
+        });
+        h.ctrl.poll_background_events();
+    }
+    assert_eq!(h.ctrl.track_attempts.len(), 4);
+
+    let TrendStatus::Trend(timing) = h.ctrl.phrase_progress().timing else {
+        panic!("expected a timing trend: {:?}", h.ctrl.phrase_progress());
+    };
+    assert_eq!(timing.direction, TrendDirection::Improving, "{timing:?}");
+    assert!(timing.earlier < 1.0 && timing.recent > 99.0, "{timing:?}");
+    assert_eq!(timing.attempts, 4);
+}
+
+#[test]
+fn paused_partial_pass_counts_as_a_low_scoring_attempt() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    // A quarter of the note, then Pause: saved as completed and scored over the
+    // whole phrase, as in the attempt history (HIS-01).
+    push_sung_frames(&h, 2, 1.0, 0.2, 0.8);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.track_attempts[0].completion_status, "completed");
+    let overall = h.ctrl.track_attempts[0].summary.overall_score.unwrap();
+    assert!(overall < 40.0, "{overall}");
+    let progress = h.ctrl.phrase_progress();
+    assert_eq!(progress.pitch, TrendStatus::NotEnough { have: 1 });
+    // Below the ladder's 80, so it does not count as tempo reached.
+    assert_eq!(progress.tempo_reached, None);
+}

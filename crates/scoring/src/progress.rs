@@ -271,6 +271,24 @@ mod tests {
     }
 
     #[test]
+    fn change_equal_to_the_band_is_a_direction() {
+        let up = scored(&[60.0, 60.0, 65.0, 65.0]);
+        assert_eq!(
+            trend(pitch_trend(&refs(&up))).direction,
+            TrendDirection::Improving
+        );
+        let down = scored(&[65.0, 65.0, 60.0, 60.0]);
+        assert_eq!(
+            trend(pitch_trend(&refs(&down))).direction,
+            TrendDirection::Declining
+        );
+        let timing = trend_of(&[50.0, 50.0, 60.0, 60.0], TIMING_STEADY_BAND_POINTS);
+        assert_eq!(trend(timing).direction, TrendDirection::Improving);
+        let just_inside = trend_of(&[50.0, 50.0, 59.5, 59.5], TIMING_STEADY_BAND_POINTS);
+        assert_eq!(trend(just_inside).direction, TrendDirection::Steady);
+    }
+
+    #[test]
     fn falling_scores_read_as_declining() {
         let v = scored(&[85.0, 88.0, 70.0, 72.0, 71.0]);
         let t = trend(pitch_trend(&refs(&v)));
