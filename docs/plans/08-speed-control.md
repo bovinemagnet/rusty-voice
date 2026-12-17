@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (17 December 2026): Tasks 1–5 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations; tempo ladder); Tasks 6–7 not started. The desktop controller and UI do not send a speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
+Status (17 December 2026): Tasks 1–6 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations; tempo ladder; speed in attempt history); Task 7 not started. The desktop controller and UI do not send a speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
 
 **Goal:** Let a singer slow playback without changing pitch or key, and optionally run a loop that starts at 70% speed and steps up to full tempo as passes succeed. Targets, live trace, scoring and history must stay correct at every speed.
 
@@ -105,10 +105,10 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Files:** Modify `crates/library/src/db.rs`; Test `crates/library/tests/db_contracts.rs`.
 
-**Interfaces:** `AttemptSettingsSnapshot::playback_speed: f64` with field-level `#[serde(default = "full_speed")]`. `is_comparable_to` and `matches_context` require equal speed (within 1e-6). `matches_context` gains a `playback_speed: f64` parameter; update callers.
+**Interfaces:** `AttemptSettingsSnapshot::playback_speed: f64` with field-level `#[serde(default = "full_speed")]`. `is_comparable_to` and `matches_context` require equal speed (within 1e-6). `matches_context` gains a `playback_speed: f64` parameter (eighth argument, so it carries `#[allow(clippy::too_many_arguments)]` like other wide functions in the repo); update callers. Until Task 7 adds controller speed state, the controller passes `telemetry.playback_speed`.
 
-- [ ] Red: `legacy_attempt_without_speed_loads_at_full_speed` (insert a row whose `settings_snapshot_json` lacks the field); `attempts_at_different_speeds_are_not_comparable`.
-- [ ] Green, `cargo test -p rusty-voice-library`, commit.
+- [x] Red: `legacy_attempt_without_speed_loads_at_full_speed` (rewrites a saved row's `settings_snapshot_json` without the key through `rusqlite`); `attempts_at_different_speeds_are_not_comparable`. The existing snapshot round-trip test now saves 0.8 and checks it survives reopening.
+- [x] Green, `cargo test -p rusty-voice-library`, commit.
 
 ### Task 7: Controller and both frontends
 

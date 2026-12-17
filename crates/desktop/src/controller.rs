@@ -1186,6 +1186,7 @@ impl AppController {
                     calibration_signature: self.telemetry.route_signature.clone(),
                     measured_offset_ms: self.telemetry.measured_offset_ms,
                     manual_offset_ms: self.telemetry.manual_offset_ms,
+                    playback_speed: self.telemetry.playback_speed,
                 },
                 created_at_utc: self.clock.now_utc_rfc3339(),
             };
@@ -1223,6 +1224,7 @@ impl AppController {
                     self.telemetry.semitone_shift,
                     self.difficulty,
                     phrase_window,
+                    self.telemetry.playback_speed,
                 )
             })
             .collect()

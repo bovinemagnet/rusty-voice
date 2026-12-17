@@ -123,6 +123,13 @@ pub struct AttemptSettingsSnapshot {
     pub calibration_signature: Option<DeviceRouteSignature>,
     pub measured_offset_ms: f64,
     pub manual_offset_ms: f64,
+    /// Playback speed of the pass; attempts saved before speed control load as 1.0.
+    #[serde(default = "full_speed")]
+    pub playback_speed: f64,
+}
+
+const fn full_speed() -> f64 {
+    1.0
 }
 
 impl Default for AttemptSettingsSnapshot {
@@ -135,6 +142,7 @@ impl Default for AttemptSettingsSnapshot {
             calibration_signature: None,
             measured_offset_ms: 0.0,
             manual_offset_ms: 0.0,
+            playback_speed: full_speed(),
         }
     }
 }
@@ -161,7 +169,7 @@ pub struct AttemptRecord {
 impl AttemptRecord {
     /// Returns `true` if two attempts were recorded under like-for-like conditions
     /// (same profile, track, melody revision, phrase window, key shift, difficulty,
-    /// and scoring tolerance) per HIS-01 and Plan 2.
+    /// scoring tolerance and playback speed) per HIS-01, Plan 2 and Plan 8.
     #[must_use]
     pub fn is_comparable_to(&self, other: &Self) -> bool {
         self.profile_id == other.profile_id
@@ -173,6 +181,9 @@ impl AttemptRecord {
                 - other.settings_snapshot.scoring_tolerance_cents)
                 .abs()
                 < 1e-6
+            && (self.settings_snapshot.playback_speed - other.settings_snapshot.playback_speed)
+                .abs()
+                < 1e-6
             && phrase_windows_match(
                 self.phrase_start_sec.zip(self.phrase_end_sec),
                 other.phrase_start_sec.zip(other.phrase_end_sec),
@@ -181,6 +192,7 @@ impl AttemptRecord {
 
     /// Returns `true` if this attempt is comparable with the active practice context.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn matches_context(
         &self,
         profile_id: &str,
@@ -189,6 +201,7 @@ impl AttemptRecord {
         semitone_shift: i8,
         difficulty: Difficulty,
         phrase_window_sec: Option<(f64, f64)>,
+        playback_speed: f64,
     ) -> bool {
         self.profile_id == profile_id
             && self.track_id == track_id
@@ -197,6 +210,7 @@ impl AttemptRecord {
             && self.difficulty == difficulty
             && (self.settings_snapshot.scoring_tolerance_cents - difficulty.tolerance_cents()).abs()
                 < 1e-6
+            && (self.settings_snapshot.playback_speed - playback_speed).abs() < 1e-6
             && phrase_windows_match(
                 self.phrase_start_sec.zip(self.phrase_end_sec),
                 phrase_window_sec,
