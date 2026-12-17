@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (17 December 2026): Tasks 1–6 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations; tempo ladder; speed in attempt history); Task 7 not started. The desktop controller and UI do not send a speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
+Status (17 December 2026): Tasks 1–7 implemented on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations; tempo ladder; speed in attempt history; controller, egui and GPUI controls). Verified by headless and fake-backend tests only: no listening test, hardware timing or native-window check has been run (see the last section). Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
 
 **Goal:** Let a singer slow playback without changing pitch or key, and optionally run a loop that starts at 70% speed and steps up to full tempo as passes succeed. Targets, live trace, scoring and history must stay correct at every speed.
 
@@ -32,7 +32,8 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 3. **Count-in** stays two seconds of real time at every speed.
 4. **Changing speed** is treated like a seek: new transport generation, flushed shifter, re-anchored timing. A pass never mixes speeds.
 5. **History:** attempts at different speeds are not comparable. Old attempts load as 100%.
-6. **Algorithm:** phase-vocoder compensation is the first implementation. If listening tests reject it on vocals, replace it behind the same transport API (for example with WSOLA) without changing Tasks 3–7.
+6. **Controller behaviour (Task 7):** a ladder step during loop playback sends the new speed and then restarts the phrase, so the faster pass is scored from its start; enabling progressive tempo while playing does the same. At the end of a track (no loop) the step applies to the next play without a restart. Turning progressive tempo off keeps the current speed. A manual speed change while progressive tempo is on keeps it on, and the ladder continues from the chosen speed. The ladder reads only the summary that the just-finished pass produced, never an earlier one.
+7. **Algorithm:** phase-vocoder compensation is the first implementation. If listening tests reject it on vocals, replace it behind the same transport API (for example with WSOLA) without changing Tasks 3–7.
 
 ## Global Constraints
 
@@ -112,13 +113,13 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 ### Task 7: Controller and both frontends
 
-**Files:** Modify `crates/desktop/src/controller.rs`, `ports.rs` (`FakeAudioPort` position advances at the set speed), `views_*.rs`, `gpui_app/views.rs`; Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
+**Files:** Modify `crates/desktop/src/controller.rs`, `ui_testing.rs` (simulated audio echoes `SetPlaybackSpeed` into telemetry with a new generation; `FakeAudioPort` in `ports.rs` only records commands), `views_practice.rs`, `gpui_app/views.rs`, `crates/ui-test/src/lib.rs` (ImportTransport journey); Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
 
-**Interfaces:** `AppController::set_playback_speed(&mut self, speed: f64)`, `AppController::set_progressive_tempo(&mut self, enabled: bool)`. When progressive tempo is on, enabling it sets `TempoLadder::default().start_speed`, and each `LoopPassCompleted` applies `next_speed` from the finalised pass. Attempts save the pass's speed. Scoring samples use `song_duration_sec`; `ex.feed_pitch` keeps `duration_sec`.
+**Interfaces:** `AppController::playback_speed` (requested speed, snapped to 5% steps within 50–100%) and `progressive_tempo`; `set_playback_speed(&mut self, speed: f64)`, `set_progressive_tempo(&mut self, enabled: bool)`. Enabling progressive tempo sets `TempoLadder::default().start_speed`. `finalize_pass_score` now returns `Option<PhraseScoreSummary>` (the summary this call produced), and `LoopPassCompleted` and end of track feed that to the ladder. Attempts record the engine-reported `telemetry.playback_speed`, so a pass is saved at the speed it ran. `reopen_attempt` restores the attempt's speed. Scoring and leakage samples use `song_duration_sec`; `ex.feed_pitch` keeps `duration_sec`. Controls, with the same accessible names on both frontends: header label `Speed: 70%`, buttons `Slower` and `Faster`, checkbox `Progressive Tempo` (bare percentages already appear in score panels, so the readout carries its prefix).
 
-- [ ] Red controller contracts: `speed_command_reaches_audio_port`, `guided_range_stability_uses_real_time_at_slow_speed`, `progressive_tempo_steps_after_successful_pass`, `progressive_tempo_holds_after_interrupted_pass`, `saved_attempt_records_pass_speed`.
-- [ ] Red UI: `ui_buttons` covers `Playback speed` and `Progressive tempo` on egui and GPUI.
-- [ ] Green; run the UI commands below; commit.
+- [x] Red controller contracts: `speed_command_reaches_audio_port`, `slowed_pass_scores_coverage_in_song_time` (half-sung note at 70% covers ~0.5; it read 0.713 with real-time durations), `progressive_tempo_steps_after_successful_pass` (speed command before `RestartPhrase`; the attempt records 0.7), `progressive_tempo_holds_after_interrupted_pass`, `progressive_tempo_holds_after_pass_with_no_samples` (fails if the ladder reads `last_score_summary`, checked by mutation), `reopening_attempt_restores_its_speed`, `guided_range_stability_uses_real_time_at_slow_speed` (passes before and after; it guards the real-time hold).
+- [x] Red UI: `ui_buttons` practice scenario steps `Slower`/`Faster` and toggles `Progressive Tempo` on egui and GPUI; the shared ImportTransport journey steps the speed, so `ui_compare` covers it.
+- [x] Green; run the UI commands below; commit.
 
 ## Commands
 
@@ -130,6 +131,7 @@ cargo test -p rusty-voice-audio
 cargo test -p rusty-voice-fixtures --test prd_acceptance
 cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked
 cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_buttons --locked
+cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_journeys --locked
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
 ```
 

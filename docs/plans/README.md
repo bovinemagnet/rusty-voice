@@ -15,7 +15,7 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out under load; performance and native measurements not run; egui stays default |
 | Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
 | With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | Merged (PR #1); evidence gates blocked on corpus, model and licence |
-| P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | In progress on `feature/p1-speed-control` |
+| P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | Tasks 1–7 implemented on `feature/p1-speed-control` (PR #2), headless-tested only; listening and hardware timing checks not run |
 
 M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured. Recordings, MIDI, onset scoring, octave practice, range-based warm-ups and progress trends are still unplanned.
 
@@ -40,7 +40,7 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 ## Validation record
 
-17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-speed-control` (after Plan 8 Tasks 1–2): `cargo test --workspace --locked` passed **167 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: with `--features "gpui,ui-test"`, `ui_journeys` passed 17 and `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3c0cfe8` passed on Linux, macOS and Windows.
+17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-speed-control` (after Plan 8 Tasks 1–7): `cargo test --workspace --locked` passed **194 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3c0cfe8` passed on Linux, macOS and Windows.
 
 15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
 

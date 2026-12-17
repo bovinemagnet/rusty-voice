@@ -540,3 +540,290 @@ fn headless_egui_semantic_accessibility_keyboard_and_retry_actions() {
 
     let _ = midi_to_hz(57.0);
 }
+
+// ---- Plan 8 Task 7: playback speed and progressive tempo in the controller ----
+
+/// Imports, analyses (A3 note 0.2..2.6 s) and opens a 3 s track for practice.
+fn open_practice_track(h: &mut TestHarness) {
+    let wav = h.make_wav("speed_a3.wav", 220.0, 3.0);
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let import_reqs = h.worker.take_import_requests();
+    let batch = scan_and_probe_paths(&import_reqs[0].paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: import_reqs[0].request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    let track_id = h.ctrl.track_items[0].track.id.clone();
+    let analysis_reqs = h.worker.take_analysis_requests();
+    let notes = vec![NoteEvent::new(
+        1,
+        0.2,
+        2.6,
+        44_100,
+        57.0,
+        ConfidenceClass::Reliable,
+        0.95,
+    )];
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: analysis_reqs[0].job_id,
+        track_id: track_id.clone(),
+        result: Box::new(synthetic_analysis_for(notes, 44_100, 3.0)),
+        stem_cache_path: None,
+    });
+    h.ctrl.poll_background_events();
+    h.ctrl.open_track_for_practice(&track_id, None);
+    let decode_reqs = h.worker.take_decode_requests();
+    let decoded = decode_audio_file(&decode_reqs[0].source_path).unwrap();
+    h.worker.push_event(WorkerEvent::DecodeCompleted {
+        request_id: decode_reqs[0].request_id,
+        track_id,
+        decoded: Box::new(decoded),
+        seek_sec: None,
+    });
+    h.ctrl.poll_background_events();
+    assert!(h.ctrl.loaded_track.is_some());
+}
+
+/// Engine telemetry for an active scored pass on `generation_id` at `speed`.
+fn push_playing_telemetry(h: &TestHarness, generation_id: u64, speed: f64) {
+    let mut tel = h.base_telemetry();
+    tel.playing = true;
+    tel.generation_id = generation_id;
+    tel.duration_sec = 3.0;
+    tel.playback_speed = speed;
+    tel.mode = PracticeMode::SingAlong;
+    tel.mic_status = MicStatus::Active {
+        device_name: "Fake Mic".into(),
+        channel: 0,
+        sample_rate_hz: 48_000,
+    };
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+}
+
+/// In-tune A3 frames from `from_sec` to `to_sec` of song time, 10 ms real each.
+fn push_sung_frames(h: &TestHarness, generation_id: u64, speed: f64, from_sec: f64, to_sec: f64) {
+    let song_step = 0.010 * speed;
+    let count = ((to_sec - from_sec) / song_step).round() as usize;
+    for i in 0..count {
+        h.audio.push_event(AudioEvent::PitchFrame(LivePitchPoint {
+            generation_id,
+            song_sec: from_sec + i as f64 * song_step,
+            duration_sec: 0.010,
+            song_duration_sec: song_step,
+            estimate: PitchEstimate {
+                freq_hz: Some(220.0),
+                midi: Some(57.0),
+                confidence: 0.95,
+                rms: 0.2,
+                peak: 0.3,
+                clipped: false,
+            },
+            scorable: true,
+        }));
+    }
+}
+
+fn sent_speeds(commands: &[AudioCommand]) -> Vec<f64> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::SetPlaybackSpeed(s) => Some(*s),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn speed_command_reaches_audio_port() {
+    let mut h = TestHarness::new();
+    assert!((h.ctrl.playback_speed - 1.0).abs() < f64::EPSILON);
+    h.ctrl.set_playback_speed(0.73);
+    h.ctrl.set_playback_speed(0.2);
+    h.ctrl.set_playback_speed(1.7);
+    assert_eq!(sent_speeds(&h.audio.take_commands()), vec![0.75, 0.5, 1.0]);
+    assert!((h.ctrl.playback_speed - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn slowed_pass_scores_coverage_in_song_time() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_playback_speed(0.7);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    // Half of the 2.4 s note, sung in real time at 70%.
+    push_sung_frames(&h, 2, 0.7, 0.2, 1.4);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+
+    let coverage = h
+        .ctrl
+        .last_score_summary
+        .as_ref()
+        .unwrap()
+        .coverage
+        .unwrap();
+    assert!(
+        (0.45..=0.55).contains(&coverage),
+        "half-sung note at 70% should cover ~0.5, got {coverage}"
+    );
+}
+
+#[test]
+fn progressive_tempo_steps_after_successful_pass() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_progressive_tempo(true);
+    assert!(h.ctrl.progressive_tempo);
+    assert_eq!(sent_speeds(&h.audio.take_commands()), vec![0.7]);
+
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    push_sung_frames(&h, 2, 0.7, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    let _ = h.audio.take_commands();
+
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+
+    let summary = h.ctrl.last_score_summary.as_ref().unwrap();
+    assert!(summary.overall_score.unwrap() >= 80.0, "{summary:?}");
+    let commands = h.audio.take_commands();
+    let speed_at = commands
+        .iter()
+        .position(|c| matches!(c, AudioCommand::SetPlaybackSpeed(s) if (*s - 0.8).abs() < 1e-12))
+        .expect("ladder steps to 80%");
+    let restart_at = commands
+        .iter()
+        .position(|c| matches!(c, AudioCommand::RestartPhrase))
+        .expect("new tempo restarts the phrase");
+    assert!(
+        speed_at < restart_at,
+        "speed must change before the restart"
+    );
+    assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
+
+    // The finished pass is saved at the speed it ran.
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert!((h.ctrl.track_attempts[0].settings_snapshot.playback_speed - 0.7).abs() < 1e-12);
+}
+
+#[test]
+fn progressive_tempo_holds_after_interrupted_pass() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_progressive_tempo(true);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    push_sung_frames(&h, 2, 0.7, 0.2, 2.6);
+    h.audio.push_event(AudioEvent::StreamDiscontinuity {
+        reason: "Input overrun".into(),
+        generation_id: 2,
+    });
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+    let _ = h.audio.take_commands();
+    assert!((h.ctrl.playback_speed - 0.7).abs() < 1e-12);
+}
+
+#[test]
+fn progressive_tempo_holds_after_pass_with_no_samples() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_progressive_tempo(true);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    push_sung_frames(&h, 2, 0.7, 0.2, 2.6);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+    assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
+
+    // A silent pass leaves the earlier 80+ summary in place; it must not step again.
+    push_playing_telemetry(&h, 4, 0.8);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 4,
+        new_generation_id: 5,
+    });
+    h.ctrl.poll_background_events();
+    assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
+}
+
+#[test]
+fn reopening_attempt_restores_its_speed() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_playback_speed(0.7);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    push_sung_frames(&h, 2, 0.7, 0.2, 2.6);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+    let attempt_id = h.ctrl.track_attempts[0].id.clone();
+
+    h.ctrl.set_playback_speed(1.0);
+    let _ = h.audio.take_commands();
+    h.ctrl.reopen_attempt(&attempt_id);
+    assert!((h.ctrl.playback_speed - 0.7).abs() < 1e-12);
+    assert_eq!(sent_speeds(&h.audio.take_commands()), vec![0.7]);
+}
+
+#[test]
+fn guided_range_stability_uses_real_time_at_slow_speed() {
+    let mut h = TestHarness::new();
+    h.ctrl.set_playback_speed(0.7);
+    h.ctrl.start_range_exercise();
+    let mut tel = h.base_telemetry();
+    tel.playback_speed = 0.7;
+    tel.mic_status = MicStatus::Active {
+        device_name: "Fake Mic".into(),
+        channel: 0,
+        sample_rate_hz: 48_000,
+    };
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    let target_hz = midi_to_hz(h.ctrl.range_exercise.as_ref().unwrap().current_target_midi);
+
+    // 1.01 s of real time held in tune; as song time it would be only 0.707 s.
+    for i in 0..101 {
+        h.audio.push_event(AudioEvent::PitchFrame(LivePitchPoint {
+            generation_id: 1,
+            song_sec: i as f64 * 0.007,
+            duration_sec: 0.010,
+            song_duration_sec: 0.007,
+            estimate: PitchEstimate {
+                freq_hz: Some(target_hz),
+                midi: None,
+                confidence: 0.95,
+                rms: 0.2,
+                peak: 0.3,
+                clipped: false,
+            },
+            scorable: false,
+        }));
+    }
+    h.ctrl.poll_background_events();
+    assert_eq!(
+        h.ctrl
+            .range_exercise
+            .as_ref()
+            .unwrap()
+            .stable_attempts_on_current,
+        1,
+        "one second of real time completes a stable hold"
+    );
+}

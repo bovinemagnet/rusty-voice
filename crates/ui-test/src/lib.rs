@@ -171,6 +171,10 @@ fn journey(
             d.wait_visible("▶ Play (Space)")?;
             act(d, log, Action::Key("ArrowUp".into()))?;
             d.wait_visible("Key: +1 st")?;
+            click(d, log, "Slower")?;
+            d.wait_visible("Speed: 95%")?;
+            click(d, log, "Faster")?;
+            d.wait_visible("Speed: 100%")?;
             click(d, log, "Save Loop / Key")?;
             check(d.evidence()?.presets == 1, "UI did not save preset")?;
             check(
