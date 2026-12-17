@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (18 December 2026): planned on `feature/p1-progress-trends`. Requirements: PRD section 10 P1 line ("longitudinal progress") and section 6 ("Require repeated evidence for a trend", "Keep timing feedback separate from pitch"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contract that progress must not break: HIS-01 (local summaries, deletion controls, like-for-like comparison). Depends on Plan 8 (playback speed in attempt settings; tempo ladder) and Plan 9 (timing in pass summaries). The maintainer chose progress trends as the next P1 slice on 18 December 2026.
+Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-progress-trends` (pure trends and readouts in `scoring`; phrase-context matching in `library`; `phrase_progress` in the controller; egui and GPUI history panels; a shared `ProgressTrend` journey). Verified by headless and fake-backend tests only: no usability, real-voice or native-window check has been run (see the last section). Requirements: PRD section 10 P1 line ("longitudinal progress") and section 6 ("Require repeated evidence for a trend", "Keep timing feedback separate from pitch"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contract that progress must not break: HIS-01 (local summaries, deletion controls, like-for-like comparison). Depends on Plan 8 (playback speed in attempt settings; tempo ladder) and Plan 9 (timing in pass summaries). The maintainer chose progress trends as the next P1 slice on 18 December 2026.
 
 **Goal:** Show a singer, for the phrase they are practising, whether their pitch and entry timing are improving across saved attempts, and how far up the tempo ladder they have got.
 
@@ -105,16 +105,20 @@ Status (18 December 2026): planned on `feature/p1-progress-trends`. Requirements
 - Modify: `crates/ui-test/src/lib.rs` (new `Scenario::ProgressTrend`, added to `ALL`)
 - Modify: `crates/desktop/tests/ui_journeys.rs` (egui and GPUI test functions)
 
-- [ ] **Step 1: Write the failing journey:** `ProgressTrend` opens the fixture, approves and saves the melody (as `ScoredHistory`), then four times clicks Play, sings, clicks Pause and waits for `Overall:`. It then waits for `Pitch trend: steady` and checks that evidence reports four attempts. It reads no SQLite to seed anything.
-- [ ] **Step 2:** `cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys progress_trend` → fails (no `Pitch trend:` text).
-- [ ] **Step 3:** Render the three readout lines as labels in both history panels.
-- [ ] **Step 4:** Journeys pass for `ui-test` and `gpui,ui-test`; `ui_compare compare` reports matching outcomes.
-- [ ] **Step 5:** Commit "Show phrase progress in both frontends (Plan 10 Task 3)".
+- [x] **Step 1: Write the failing journey:** `ProgressTrend` opens the fixture, approves and saves the melody (as `ScoredHistory`), then four times clicks Play, sings, clicks Pause and waits for the new history row (`#n: Overall`); before the fourth pass it expects `Pitch trend: needs 4 comparable attempts`. It then waits for `Pitch trend: steady`, `Timing trend:` and `Tempo reached: 100%`, and checks that evidence reports four attempts. It reads no SQLite to seed anything.
+- [x] **Step 2:** `cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys progress_trend` → fails (no `Pitch trend:` text).
+- [x] **Step 3:** Render the three readout lines as labels in both history panels.
+- [x] **Step 4:** Journeys pass for `ui-test` and `gpui,ui-test`; `ui_compare compare` reports matching outcomes.
+- [x] **Step 5:** Commit "Show phrase progress in both frontends (Plan 10 Task 3)".
 
 ### Task 4: Documentation and validation record
 
-- [ ] Update this plan's status, `docs/plans/README.md` (P1 row; remove progress trends from the unplanned list; validation record with measured test counts).
-- [ ] Commit "Record Plan 10 validation".
+- [x] Update this plan's status, `docs/plans/README.md` (P1 row; remove progress trends from the unplanned list; validation record with measured test counts).
+- [x] Commit "Record Plan 10 validation".
+
+Red steps seen: 15 of 16 `progress` tests failed against stubs (the label-collision guard passes on empty strings by design); the library and controller tests failed to compile before `matches_phrase_context` and `phrase_progress` existed; the `ProgressTrend` journey timed out waiting for `Pitch trend:` on egui and then on GPUI before each view change.
+
+The journey reaches a steady trend (four passes of 100/100), not an improving one: the simulated singer sings the same take each time, so direction changes are covered by the `scoring` and controller tests only.
 
 ## Commands
 
@@ -133,3 +137,4 @@ cargo run -p rusty-voice-desktop --features ui-test --example ui_compare -- comp
 - Whether four attempts and a five-point band match how singers feel progress needs usability sessions with real singers.
 - Real-voice score spread between passes (the noise band) has not been measured.
 - No native-window screenshot or screen-reader check of the new lines.
+- With two or more saved attempts, each history row has its own `Reopen` and `Delete` buttons with the same accessible names. This predates Plan 10; the new journey does not act on those buttons, but a screen reader cannot tell the rows' buttons apart.

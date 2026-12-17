@@ -1,6 +1,6 @@
 # UI automation and frontend comparison
 
-The shared suite drives rendered controls and can be reused by a GPUI frontend. It does not require microphones, a display server, network access, or a personal library. Seven user journeys cover import/transport, profile/preferences/restart, scored history, device recovery, disabled controls and text focus, overview dragging/key changes, and reanalysis/restart/review.
+The shared suite drives rendered controls and can be reused by a GPUI frontend. It does not require microphones, a display server, network access, or a personal library. Eight user journeys cover import/transport, profile/preferences/restart, scored history, device recovery, disabled controls and text focus, overview dragging/key changes, reanalysis/restart/review, and phrase progress over four sung passes.
 
 ## Run the egui baseline
 
