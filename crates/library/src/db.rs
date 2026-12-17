@@ -203,6 +203,28 @@ impl AttemptRecord {
         phrase_window_sec: Option<(f64, f64)>,
         playback_speed: f64,
     ) -> bool {
+        self.matches_phrase_context(
+            profile_id,
+            track_id,
+            melody_revision_id,
+            semitone_shift,
+            difficulty,
+            phrase_window_sec,
+        ) && (self.settings_snapshot.playback_speed - playback_speed).abs() < 1e-6
+    }
+
+    /// Like [`Self::matches_context`] at any playback speed: the same phrase
+    /// practised under the same conditions, for tempo progress (Plan 10).
+    #[must_use]
+    pub fn matches_phrase_context(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+        melody_revision_id: &str,
+        semitone_shift: i8,
+        difficulty: Difficulty,
+        phrase_window_sec: Option<(f64, f64)>,
+    ) -> bool {
         self.profile_id == profile_id
             && self.track_id == track_id
             && self.melody_revision_id == melody_revision_id
@@ -210,7 +232,6 @@ impl AttemptRecord {
             && self.difficulty == difficulty
             && (self.settings_snapshot.scoring_tolerance_cents - difficulty.tolerance_cents()).abs()
                 < 1e-6
-            && (self.settings_snapshot.playback_speed - playback_speed).abs() < 1e-6
             && phrase_windows_match(
                 self.phrase_start_sec.zip(self.phrase_end_sec),
                 phrase_window_sec,

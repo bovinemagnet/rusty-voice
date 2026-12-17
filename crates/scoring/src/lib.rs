@@ -10,6 +10,7 @@ pub mod model;
 pub mod onset;
 pub mod pitch_math;
 pub mod profile;
+pub mod progress;
 pub mod session;
 pub mod tempo;
 pub mod time;
@@ -33,6 +34,10 @@ pub use pitch_math::{
 pub use profile::{
     REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC, RangeExerciseDirection, RangeExerciseEvent,
     RangeExerciseState,
+};
+pub use progress::{
+    PhraseProgress, Trend, TrendDirection, TrendStatus, fastest_passing_speed, pitch_trend,
+    pitch_trend_readout, tempo_reached_readout, timing_trend, timing_trend_readout,
 };
 pub use session::{
     CoachingPrompt, NoteScoreDetail, PhraseScoreSummary, ScoringConfig, SingerSample,
