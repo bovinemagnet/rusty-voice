@@ -20,7 +20,7 @@ Status (17 December 2026): Tasks 1–2 done on `feature/p1-speed-control` (fract
 | `transport/src/pitch_shift.rs` | integer `i8` semitones only; bypass and latency keyed on `semitones == 0` | 1 |
 | `transport/src/clock.rs` `capture_frame_to_song_sec`, `observe_clock_pair` | elapsed capture seconds added 1:1; drift ratio clamped to 0.995–1.005 would absorb 0.7 as drift | 3 |
 | `audio/src/engine.rs` output loop (`frame_dt = 1 / out_sr`) | per-frame song time advances at real time | 4 |
-| `audio/src/engine.rs` `LivePitchPoint { duration_sec: 0.010 }` | capture duration used as song duration in `scoring/src/session.rs` (`s_end = time_sec + duration_sec`), which would inflate coverage at slow speed | 4 |
+| `audio/src/engine.rs` `LivePitchPoint { duration_sec: 0.010 }` | one field serves two clocks: the guided range exercise needs real time (`ex.feed_pitch` in `controller.rs`, one-second stability under PRO-02), while scoring needs song time (`SingerSample.duration_sec`, `s_end = time_sec + duration_sec` in `scoring/src/session.rs`) | 4, 7 |
 | `library/src/db.rs` `AttemptRecord::is_comparable_to`, `matches_context` | attempts compared without speed | 6 |
 
 ## Decisions to confirm
@@ -86,9 +86,9 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Files:** Modify `crates/audio/src/engine.rs`; Test `crates/fixtures/tests/prd_acceptance.rs`.
 
-**Interfaces:** Produces `AudioCommand::SetPlaybackSpeed(f64)` and `AudioTelemetry::playback_speed: f64`. The handler sets the transport and timing-model speed and updates `pitch_shifter_delay_sec`, as `SetSemitoneShift` already does. Per-frame song time uses `frame_dt × meta.playback_speed`. `LivePitchPoint.duration_sec` is `0.010 × playback_speed`.
+**Interfaces:** Produces `AudioCommand::SetPlaybackSpeed(f64)`, `AudioTelemetry::playback_speed: f64` and `LivePitchPoint::song_duration_sec: f64` (`duration_sec × playback_speed`). `duration_sec` stays in real time for the guided range exercise. The handler follows the `SeekSeconds` handler, not `SetSemitoneShift`, because a speed change starts a new generation: set the transport speed, flush stale output with `flush_below_generation`, re-anchor, and set the timing-model speed and `pitch_shifter_delay_sec`. Per-frame song time uses `frame_dt × meta.playback_speed`.
 
-- [ ] Red, in `prd_acceptance.rs`: `slowed_replay_scores_sung_target_at_seventy_percent` (simulated delayed capture of an in-tune A3 at 0.7 speed scores coverage and accuracy ≥ 0.9 and coverage ≤ 1.0); `speed_change_mid_pass_discards_old_generation_frames`. Add worker-level tests beside the existing deterministic `AudioWorkerCore` tests if that seam allows it without hardware.
+- [ ] Red, in `prd_acceptance.rs`: `pitch_point_song_duration_scales_with_speed_real_duration_does_not`; `slowed_replay_scores_sung_target_at_seventy_percent` (simulated delayed capture of an in-tune A3 at 0.7 speed scores coverage and accuracy ≥ 0.9 and coverage ≤ 1.0); `speed_change_mid_pass_discards_old_generation_frames`. Add worker-level tests beside the existing deterministic `AudioWorkerCore` tests if that seam allows it without hardware.
 - [ ] Green, run `cargo test -p rusty-voice-audio` and the fixtures tests, then commit.
 
 ### Task 5: Progressive tempo ladder (pure)
