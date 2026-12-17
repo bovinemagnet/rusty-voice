@@ -23,9 +23,9 @@ Status (17 December 2026): Tasks 1–7 implemented on `feature/p1-speed-control`
 | `audio/src/engine.rs` `LivePitchPoint { duration_sec: 0.010 }` | one field serves two clocks: the guided range exercise needs real time (`ex.feed_pitch` in `controller.rs`, one-second stability under PRO-02), while scoring needs song time (`SingerSample.duration_sec`, `s_end = time_sec + duration_sec` in `scoring/src/session.rs`) | 4, 7 |
 | `library/src/db.rs` `AttemptRecord::is_comparable_to`, `matches_context` | attempts compared without speed | 6 |
 
-## Decisions to confirm
+## Decisions
 
-Defaults below are used until the maintainer changes them. Task 1 depends only on the speed range.
+Confirmed by the maintainer on 17 December 2026 after reviewing the Task 1–7 implementation. Item 7 (the algorithm) stays open until listening tests on real vocals.
 
 1. **Range:** 50%–100% in 5% steps. Faster than the original is out of scope (`MIN_PLAYBACK_SPEED = 0.5`, `MAX_PLAYBACK_SPEED = 1.0`).
 2. **Progressive rule:** start at 70%. After each completed (not interrupted) loop pass with an overall pitch score ≥ 80, step up by 10 percentage points, capped at 100%. Incomplete or lower-scoring passes repeat at the same speed.
