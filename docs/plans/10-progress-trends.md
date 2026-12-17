@@ -90,13 +90,13 @@ Status (18 December 2026): planned on `feature/p1-progress-trends`. Requirements
 **Interfaces:**
 - Produces: `AttemptRecord::matches_phrase_context(&self, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_window_sec) -> bool`; `pub struct PhraseProgress { pub pitch: TrendStatus, pub timing: TrendStatus, pub tempo_reached: Option<f64>, pub any_attempts: bool }` in `scoring::progress`; `AppController::phrase_progress(&self) -> PhraseProgress`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `db_contracts`: `phrase_context_match_ignores_speed_only` (same phrase at 0.7 matches the phrase context but not the 1.0 context; a different key does not match either).
   - `controller_contracts`: `four_sung_passes_give_a_pitch_trend`, `deleting_an_attempt_drops_the_trend_below_the_minimum`, `tempo_reached_survives_a_ladder_step` (a passing pass at 0.7 then the ladder at 0.8: pitch trend `NotEnough { have: 0 }`, tempo reached 0.7).
-- [ ] **Step 2:** Run them → fail to compile or fail.
-- [ ] **Step 3:** Implement. `phrase_progress` reverses `track_attempts` to chronological order, uses `comparable_attempts` for pitch and timing, and `matches_phrase_context` for the tempo line.
-- [ ] **Step 4:** `cargo test -p rusty-voice-library --test db_contracts` and `cargo test -p rusty-voice-desktop --test controller_contracts` pass.
-- [ ] **Step 5:** Commit "Select phrase attempts for progress trends (Plan 10 Task 2)".
+- [x] **Step 2:** Run them → fail to compile or fail.
+- [x] **Step 3:** Implement. `phrase_progress` reverses `track_attempts` to chronological order, uses `comparable_attempts` for pitch and timing, and `matches_phrase_context` for the tempo line.
+- [x] **Step 4:** `cargo test -p rusty-voice-library --test db_contracts` and `cargo test -p rusty-voice-desktop --test controller_contracts` pass.
+- [x] **Step 5:** Commit "Select phrase attempts for progress trends (Plan 10 Task 2)".
 
 ### Task 3: Show progress in both frontends
 

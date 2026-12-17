@@ -19,7 +19,8 @@ use rusty_voice_library::{
 };
 use rusty_voice_pitch::PitchEstimate;
 use rusty_voice_scoring::{
-    ConfidenceClass, NoteEvent, OnsetVerdict, compute_range_summary, hz_to_midi, midi_to_hz,
+    ConfidenceClass, NoteEvent, OnsetVerdict, TrendDirection, TrendStatus, compute_range_summary,
+    hz_to_midi, midi_to_hz,
 };
 use rusty_voice_transport::PracticeMode;
 use tempfile::TempDir;
@@ -906,4 +907,88 @@ fn late_but_in_tune_pass_still_steps_the_tempo_ladder() {
     assert!(summary.overall_score.unwrap() >= 80.0, "{summary:?}");
     // Timing never feeds the ladder: the in-tune pass still steps up.
     assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
+}
+
+// ---- Plan 10 Task 2: phrase progress ----
+
+/// Sings one completed loop pass on `generation_id` at `speed`: the A3 note
+/// from 0.2 s, sung in tune until `sung_to_sec` of song time.
+fn sing_loop_pass(h: &mut TestHarness, generation_id: u64, speed: f64, sung_to_sec: f64) {
+    push_playing_telemetry(h, generation_id, speed);
+    push_sung_frames(h, generation_id, speed, 0.2, sung_to_sec);
+    h.ctrl.poll_background_events();
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: generation_id,
+        new_generation_id: generation_id + 1,
+    });
+    h.ctrl.poll_background_events();
+}
+
+#[test]
+fn four_sung_passes_give_a_pitch_trend() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    // Two half-sung passes, then two full ones.
+    for (i, sung_to) in [1.4, 1.4, 2.6, 2.6].into_iter().enumerate() {
+        sing_loop_pass(&mut h, 2 + i as u64, 1.0, sung_to);
+    }
+    assert_eq!(h.ctrl.track_attempts.len(), 4);
+
+    let progress = h.ctrl.phrase_progress();
+    let TrendStatus::Trend(trend) = progress.pitch else {
+        panic!("expected a pitch trend: {progress:?}");
+    };
+    assert_eq!(trend.direction, TrendDirection::Improving, "{trend:?}");
+    assert_eq!(trend.attempts, 4);
+    assert!(trend.earlier < 60.0 && trend.recent > 90.0, "{trend:?}");
+    // The harness is uncalibrated, so no timing trend.
+    assert_eq!(progress.timing, TrendStatus::NotEnough { have: 0 });
+    assert_eq!(progress.tempo_reached, Some(1.0));
+    assert!(progress.any_attempts);
+}
+
+#[test]
+fn deleting_an_attempt_drops_the_trend_below_the_minimum() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    for i in 0..4 {
+        sing_loop_pass(&mut h, 2 + i, 1.0, 2.6);
+    }
+    assert!(matches!(
+        h.ctrl.phrase_progress().pitch,
+        TrendStatus::Trend(_)
+    ));
+
+    let newest = h.ctrl.track_attempts[0].id.clone();
+    h.ctrl.delete_attempt(&newest);
+    assert_eq!(
+        h.ctrl.phrase_progress().pitch,
+        TrendStatus::NotEnough { have: 3 }
+    );
+}
+
+#[test]
+fn tempo_reached_survives_a_ladder_step() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let fresh = h.ctrl.phrase_progress();
+    assert!(!fresh.any_attempts);
+    assert_eq!(fresh.tempo_reached, None);
+
+    h.ctrl.set_progressive_tempo(true);
+    h.ctrl.play();
+    sing_loop_pass(&mut h, 2, 0.7, 2.6);
+    assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
+    // The engine now reports the faster pass.
+    push_playing_telemetry(&h, 3, 0.8);
+    h.ctrl.poll_background_events();
+
+    let progress = h.ctrl.phrase_progress();
+    // No attempt at 80% yet, so the comparable group is empty...
+    assert_eq!(progress.pitch, TrendStatus::NotEnough { have: 0 });
+    // ...but the tempo line keeps the 70% pass.
+    assert_eq!(progress.tempo_reached, Some(0.7));
+    assert!(progress.any_attempts);
 }

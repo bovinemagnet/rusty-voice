@@ -18,10 +18,11 @@ use rusty_voice_library::{
     commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
-    AttemptFault, Difficulty, NoteEvent, OnsetConfig, PhraseScoreSummary, PitchFrame,
-    RangeExerciseState, ScoringConfig, SingerProfile, SingerSample, TempoLadder, VocalRange,
-    compute_fit_summary, compute_range_summary, detect_playback_leakage, midi_to_note_name,
-    parse_note_name, score_onsets, score_phrase,
+    AttemptFault, Difficulty, NoteEvent, OnsetConfig, PhraseProgress, PhraseScoreSummary,
+    PitchFrame, RangeExerciseState, ScoringConfig, SingerProfile, SingerSample, TempoLadder,
+    VocalRange, compute_fit_summary, compute_range_summary, detect_playback_leakage,
+    fastest_passing_speed, midi_to_note_name, parse_note_name, pitch_trend, score_onsets,
+    score_phrase, timing_trend,
 };
 use rusty_voice_transport::{
     AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
@@ -1276,10 +1277,7 @@ impl AppController {
         let (Some(track), Some(rev)) = (&self.loaded_track, &self.loaded_revision) else {
             return Vec::new();
         };
-        let phrase_window = self
-            .active_loop
-            .filter(|l| l.enabled)
-            .map(|l| (l.start_sec(), l.end_sec()));
+        let phrase_window = self.phrase_window();
         self.track_attempts
             .iter()
             .filter(|a| {
@@ -1294,6 +1292,52 @@ impl AppController {
                 )
             })
             .collect()
+    }
+
+    /// The enabled loop window, which identifies the practised phrase (HIS-01).
+    fn phrase_window(&self) -> Option<(f64, f64)> {
+        self.active_loop
+            .filter(|l| l.enabled)
+            .map(|l| (l.start_sec(), l.end_sec()))
+    }
+
+    /// Pitch, timing and tempo progress for the phrase being practised (Plan 10).
+    /// Pitch and timing trends use the like-for-like group; tempo reached uses the
+    /// same phrase at any speed, so a ladder step does not hide earlier passes.
+    #[must_use]
+    pub fn phrase_progress(&self) -> PhraseProgress {
+        // `track_attempts` is newest first; trends read oldest first.
+        let comparable: Vec<&PhraseScoreSummary> = self
+            .comparable_attempts()
+            .into_iter()
+            .rev()
+            .map(|a| &a.summary)
+            .collect();
+        let any_speed: Vec<(f64, &PhraseScoreSummary)> =
+            match (&self.loaded_track, &self.loaded_revision) {
+                (Some(track), Some(rev)) => self
+                    .track_attempts
+                    .iter()
+                    .filter(|a| {
+                        a.matches_phrase_context(
+                            &self.active_profile_id,
+                            &track.id,
+                            &rev.id,
+                            self.telemetry.semitone_shift,
+                            self.difficulty,
+                            self.phrase_window(),
+                        )
+                    })
+                    .map(|a| (a.settings_snapshot.playback_speed, &a.summary))
+                    .collect(),
+                _ => Vec::new(),
+            };
+        PhraseProgress {
+            pitch: pitch_trend(&comparable),
+            timing: timing_trend(&comparable),
+            tempo_reached: fastest_passing_speed(&any_speed, &TempoLadder::default()),
+            any_attempts: !any_speed.is_empty(),
+        }
     }
 
     /// Reopens a saved attempt's exact phrase window, key shift, difficulty, guide

@@ -553,3 +553,24 @@ fn legacy_attempt_without_timing_loads_with_no_timing() {
     let loaded = db.get_attempt("timed").unwrap().expect("attempt exists");
     assert_eq!(loaded.summary.timing, None);
 }
+
+// ---- Plan 10 Task 2: phrase context across speeds ----
+
+#[test]
+fn phrase_context_match_ignores_speed_only() {
+    let slow = speed_attempt("a1", "rev", 0.7);
+    assert!(slow.matches_phrase_context("p1", "t1", "rev", 0, Difficulty::Standard, None));
+    assert!(!slow.matches_context("p1", "t1", "rev", 0, Difficulty::Standard, None, 1.0));
+    // Key, difficulty, revision and phrase window still separate attempts.
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 2, Difficulty::Standard, None));
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 0, Difficulty::Advanced, None));
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev2", 0, Difficulty::Standard, None));
+    assert!(!slow.matches_phrase_context(
+        "p1",
+        "t1",
+        "rev",
+        0,
+        Difficulty::Standard,
+        Some((1.0, 2.0))
+    ));
+}
