@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (17 December 2026): Tasks 1–4 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations); Tasks 5–7 not started. The desktop controller and UI do not send a speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
+Status (17 December 2026): Tasks 1–5 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed; speed-aware timing model; audio worker command, telemetry and song-time pitch durations; tempo ladder); Tasks 6–7 not started. The desktop controller and UI do not send a speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
 
 **Goal:** Let a singer slow playback without changing pitch or key, and optionally run a loop that starts at 70% speed and steps up to full tempo as passes succeed. Targets, live trace, scoring and history must stay correct at every speed.
 
@@ -98,8 +98,8 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Interfaces:** Produces `TempoLadder { start_speed: f64, step: f64, max_speed: f64, advance_min_score: f64 }` with `Default` = `{0.70, 0.10, 1.0, 80.0}` (decision 2), and `TempoLadder::next_speed(&self, current: f64, pass_completed: bool, overall_score: Option<f64>) -> f64`.
 
-- [ ] Red: `completed_pass_at_threshold_steps_up_ten_points`, `incomplete_pass_repeats_speed`, `unavailable_score_repeats_speed`, `below_threshold_repeats_speed`, `ladder_never_exceeds_full_tempo` (0.95 → 1.0, 1.0 → 1.0), `ladder_steps_land_on_exact_values` (0.7 → 0.8 → 0.9 → 1.0 with no float drift, by rounding to 0.05).
-- [ ] Green, `cargo test -p rusty-voice-scoring`, commit.
+- [x] Red: `default_ladder_starts_at_seventy_percent`, `completed_pass_at_threshold_steps_up_ten_points`, `incomplete_pass_repeats_speed`, `unavailable_score_repeats_speed`, `below_threshold_repeats_speed`, `ladder_never_exceeds_full_tempo` (0.95 → 1.0, 1.0 → 1.0), `ladder_steps_land_on_exact_values` (0.7 → 0.8 → 0.9 → 1.0 with no float drift, by rounding to 0.05).
+- [x] Green, `cargo test -p rusty-voice-scoring`, commit.
 
 ### Task 6: Speed in attempt history
 
