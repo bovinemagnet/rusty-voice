@@ -16,7 +16,7 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
 | With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | Merged (PR #1); evidence gates blocked on corpus, model and licence |
 | P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | Merged (PR #2), headless-tested only; listening and hardware timing checks not run |
-| P1 | [Phrase onset scoring](09-onset-scoring.md) | Entry timing after rests, reported separately from pitch | Tasks 1–4 implemented on `feature/p1-onset-scoring`, headless and synthetic-replay tested only; defaults await confirmation; real-voice and hardware timing checks not run |
+| P1 | [Phrase onset scoring](09-onset-scoring.md) | Entry timing after rests, reported separately from pitch | Merged (PR #3), headless and synthetic-replay tested only; defaults await confirmation; real-voice and hardware timing checks not run |
 
 M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9). Recordings, MIDI, octave practice, range-based warm-ups and progress trends are still unplanned.
 
