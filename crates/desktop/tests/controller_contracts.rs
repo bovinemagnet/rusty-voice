@@ -18,7 +18,9 @@ use rusty_voice_library::{
     LibraryDb, StemCache, TrackAnalysisStatus, decode_audio_file, scan_and_probe_paths,
 };
 use rusty_voice_pitch::PitchEstimate;
-use rusty_voice_scoring::{ConfidenceClass, NoteEvent, compute_range_summary, midi_to_hz};
+use rusty_voice_scoring::{
+    ConfidenceClass, NoteEvent, OnsetVerdict, compute_range_summary, hz_to_midi, midi_to_hz,
+};
 use rusty_voice_transport::PracticeMode;
 use tempfile::TempDir;
 
@@ -545,6 +547,11 @@ fn headless_egui_semantic_accessibility_keyboard_and_retry_actions() {
 
 /// Imports, analyses (A3 note 0.2..2.6 s) and opens a 3 s track for practice.
 fn open_practice_track(h: &mut TestHarness) {
+    open_practice_track_with_note(h, 0.2, 2.6);
+}
+
+/// Imports, analyses (one A3 note from `start_sec` to `end_sec`) and opens a 3 s track.
+fn open_practice_track_with_note(h: &mut TestHarness, start_sec: f64, end_sec: f64) {
     let wav = h.make_wav("speed_a3.wav", 220.0, 3.0);
     h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
     let import_reqs = h.worker.take_import_requests();
@@ -558,8 +565,8 @@ fn open_practice_track(h: &mut TestHarness) {
     let analysis_reqs = h.worker.take_analysis_requests();
     let notes = vec![NoteEvent::new(
         1,
-        0.2,
-        2.6,
+        start_sec,
+        end_sec,
         44_100,
         57.0,
         ConfidenceClass::Reliable,
@@ -603,6 +610,19 @@ fn push_playing_telemetry(h: &TestHarness, generation_id: u64, speed: f64) {
 
 /// In-tune A3 frames from `from_sec` to `to_sec` of song time, 10 ms real each.
 fn push_sung_frames(h: &TestHarness, generation_id: u64, speed: f64, from_sec: f64, to_sec: f64) {
+    push_frames(h, generation_id, speed, from_sec, to_sec, Some(220.0));
+}
+
+/// Frames from `from_sec` to `to_sec` of song time, 10 ms real each, at `freq_hz`
+/// (`None` for silence).
+fn push_frames(
+    h: &TestHarness,
+    generation_id: u64,
+    speed: f64,
+    from_sec: f64,
+    to_sec: f64,
+    freq_hz: Option<f64>,
+) {
     let song_step = 0.010 * speed;
     let count = ((to_sec - from_sec) / song_step).round() as usize;
     for i in 0..count {
@@ -612,8 +632,8 @@ fn push_sung_frames(h: &TestHarness, generation_id: u64, speed: f64, from_sec: f
             duration_sec: 0.010,
             song_duration_sec: song_step,
             estimate: PitchEstimate {
-                freq_hz: Some(220.0),
-                midi: Some(57.0),
+                freq_hz,
+                midi: freq_hz.and_then(hz_to_midi),
                 confidence: 0.95,
                 rms: 0.2,
                 peak: 0.3,
@@ -826,4 +846,64 @@ fn guided_range_stability_uses_real_time_at_slow_speed() {
         1,
         "one second of real time completes a stable hold"
     );
+}
+
+// ---- Plan 9 Task 3: phrase-entry timing in the controller ----
+
+#[test]
+fn finished_pass_reports_late_entry_timing() {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, 1.0, 2.6);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    // Silence from 0.5 s, then the singer enters 150 ms after the 1.0 s target.
+    push_frames(&h, 2, 1.0, 0.5, 1.15, None);
+    push_sung_frames(&h, 2, 1.0, 1.15, 2.6);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+
+    let timing = h
+        .ctrl
+        .last_score_summary
+        .as_ref()
+        .and_then(|s| s.timing.clone())
+        .expect("finished pass carries entry timing");
+    assert_eq!(timing.entries.len(), 1, "{timing:?}");
+    assert_eq!(timing.entries[0].verdict, OnsetVerdict::Late);
+    let offset = timing.entries[0].offset_ms.unwrap();
+    assert!((offset - 150.0).abs() < 1.0, "offset {offset}");
+    assert_eq!(timing.provisional, !h.ctrl.telemetry.calibrated);
+
+    // The saved attempt keeps the same timing.
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.track_attempts[0].summary.timing, Some(timing));
+}
+
+#[test]
+fn late_but_in_tune_pass_still_steps_the_tempo_ladder() {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, 1.0, 2.6);
+    h.ctrl.set_progressive_tempo(true);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    // 150 ms real late at 70% is 105 ms of song after the target.
+    push_frames(&h, 2, 0.7, 0.5, 1.105, None);
+    push_sung_frames(&h, 2, 0.7, 1.105, 2.6);
+    h.ctrl.poll_background_events();
+    let _ = h.audio.take_commands();
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+
+    let summary = h.ctrl.last_score_summary.as_ref().unwrap();
+    let timing = summary.timing.as_ref().expect("entry timing");
+    assert_eq!(timing.entries[0].verdict, OnsetVerdict::Late, "{timing:?}");
+    assert!(summary.overall_score.unwrap() >= 80.0, "{summary:?}");
+    // Timing never feeds the ladder: the in-tune pass still steps up.
+    assert!((h.ctrl.playback_speed - 0.8).abs() < 1e-12);
 }

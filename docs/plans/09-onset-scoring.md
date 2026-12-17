@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (17 December 2026): planned on `feature/p1-onset-scoring`; no task implemented. Requirements: PRD section 4 P1 line ("phrase onset scoring") and section 6 ("Keep timing feedback separate from pitch", "Require repeated evidence for a trend"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that onset scoring must not break: SCO-01 (eligible, voiced and hit time; the overall pitch score), AUD-03 (calibrated timing), PRA-01 (generation flushing through seek and loop), HIS-01 (attempt history and like-for-like comparison). Depends on Plan 8 (song-time sample durations at reduced speed). The maintainer chose onset scoring as the next P1 slice on 17 December 2026 and asked for implementation without a design discussion.
+Status (17 December 2026): Tasks 1–4 implemented on `feature/p1-onset-scoring` (pure onset scoring and shared readout in `scoring`; timing stored in pass summaries and attempt history; controller, egui and GPUI display). Verified by headless, fake-backend and synthetic replay tests only: no real-voice, hardware timing or native-window check has been run (see the last section). Requirements: PRD section 4 P1 line ("phrase onset scoring") and section 6 ("Keep timing feedback separate from pitch", "Require repeated evidence for a trend"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that onset scoring must not break: SCO-01 (eligible, voiced and hit time; the overall pitch score), AUD-03 (calibrated timing), PRA-01 (generation flushing through seek and loop), HIS-01 (attempt history and like-for-like comparison). Depends on Plan 8 (song-time sample durations at reduced speed). The maintainer chose onset scoring as the next P1 slice on 17 December 2026 and asked for implementation without a design discussion.
 
 **Goal:** Tell the singer whether they came in on time at the start of each sung phrase entry, as separate timing feedback that never changes the pitch score.
 
@@ -96,15 +96,16 @@ Samples are sorted by `time_sec` inside the function; it must not assume order. 
 
 **Files:** Modify `crates/desktop/src/controller.rs` (`finalize_pass_score`), `views_practice.rs`, `gpui_app/views.rs`; Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
 
-**Interfaces:** `finalize_pass_score` calls `score_onsets` with the pass's difficulty, `telemetry.playback_speed`, `telemetry.calibrated` and loop window, and stores the result in `summary.timing` before saving. Score panel line: `Timing: 3 of 4 entries on time · median 40 ms late` (or `Timing: no entries judged`), with ` (uncalibrated)` appended when provisional; the timing coaching message below it when present. The attempt-history row appends `· Timing 75%` when available. Labels are identical on egui and GPUI.
+**Interfaces:** `finalize_pass_score` calls `score_onsets` with the pass's difficulty, `telemetry.playback_speed`, `telemetry.calibrated` and loop window, and stores the result in `summary.timing` before saving (not for unscored passes). Score panel line from `timing_readout(Option<&OnsetSummary>) -> String` in `scoring` (shared so both frontends print the same text): `Timing: 3 of 4 entries on time · median 40 ms late`, `Timing: no entries judged`, or `Timing: no phrase entries`, with ` (uncalibrated)` appended when provisional; the timing coaching message below it when present. The attempt-history row appends `· Timing 75%` when available. Labels are identical on egui and GPUI.
 
-- [ ] Red controller contracts: `finished_pass_reports_late_entry_timing` (a pass sung 150 ms late saves an attempt whose `summary.timing` judges the entries `Late`); `late_but_in_tune_pass_still_steps_the_tempo_ladder` (Review Focus 4: overall ≥ 80, ladder steps 0.7 → 0.8).
-- [ ] Red UI: `ui_buttons` practice scenario waits for a label starting `Timing:` after a scored pass, on egui and GPUI.
-- [ ] Green; run the UI commands below; commit.
+- [x] Red controller contracts: `finished_pass_reports_late_entry_timing` (a pass sung 150 ms late saves an attempt whose `summary.timing` judges the entry `Late` at 150 ms); `late_but_in_tune_pass_still_steps_the_tempo_ladder` (Review Focus 4: overall ≥ 80, ladder steps 0.7 → 0.8). Both failed before `finalize_pass_score` filled the field.
+- [x] `timing_readout_names_counts_median_and_calibration` (`scoring`) was written together with the formatter, not before it.
+- [x] Red UI: the `ui_buttons` practice scenario and the shared `ScoredHistory` journey wait for a label starting `Timing:` after a scored pass. Seen failing on egui, then on GPUI with only the GPUI view change reverted. The simulated singing in these journeys starts at song time 0, so the visible line is `Timing: no entries judged` on both frontends; the judged path is covered by the controller contracts, not by the UI journeys.
+- [x] Green: `ui_buttons` 12 passed (`gpui,ui-test`, two test threads); `ui_journeys` 8 passed (`ui-test`) and 17 passed (`gpui,ui-test`); `ui_compare compare` reported matching outcomes. Commit.
 
 ### Task 4: Documentation
 
-- [ ] Update this plan's status and checkboxes, the [plans index](README.md) row and validation record, with the actual test counts.
+- [x] Update this plan's status and checkboxes, the [plans index](README.md) row and validation record, with the actual test counts. `cargo test --workspace --locked`: 219 passed, 0 failed, 1 ignored; fmt and clippy clean for the default and `gpui,ui-test` features.
 
 ## Commands
 

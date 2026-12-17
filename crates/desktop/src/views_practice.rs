@@ -3,7 +3,7 @@
 
 use egui::Ui;
 use rusty_voice_audio::MicStatus;
-use rusty_voice_scoring::{Difficulty, midi_to_note_name};
+use rusty_voice_scoring::{Difficulty, midi_to_note_name, timing_readout};
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
 use crate::controller::{ActiveTab, AppController};
@@ -521,6 +521,11 @@ fn show_phrase_summary_panel(ctrl: &mut AppController, ui: &mut Ui) {
             ui.separator();
             ui.label(format!("Bias: {bias}"));
         });
+        // Entry timing stays a separate line from the pitch figures (Plan 9).
+        ui.label(timing_readout(sum.timing.as_ref()));
+        if let Some(coach) = sum.timing.as_ref().and_then(|t| t.coaching.as_ref()) {
+            ui.label(&coach.message);
+        }
 
         if let Some((s, e)) = sum.strongest_phrase_sec {
             ui.label(format!(
@@ -586,14 +591,21 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
                     .summary
                     .coverage
                     .map_or_else(|| "—".into(), |v| format!("{:.0}%", v * 100.0));
+                let timing = att
+                    .summary
+                    .timing
+                    .as_ref()
+                    .and_then(|t| t.timing_accuracy)
+                    .map_or_else(String::new, |v| format!(" · Timing {:.0}%", v * 100.0));
                 let rev_short = &att.melody_revision_id[..att.melody_revision_id.len().min(6)];
                 ui.horizontal_wrapped(|ui| {
                     ui.label(format!(
-                        "#{}: Overall {} · Acc {} · Cov {} · {} · rev {}",
+                        "#{}: Overall {} · Acc {} · Cov {}{} · {} · rev {}",
                         matching.len() - idx,
                         overall,
                         acc,
                         cov,
+                        timing,
                         att.completion_status,
                         rev_short
                     ));

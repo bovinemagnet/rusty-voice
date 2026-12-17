@@ -182,6 +182,38 @@ pub fn score_onsets(
     })
 }
 
+/// One-line timing readout shared by every frontend, e.g.
+/// `Timing: 3 of 4 entries on time · median 40 ms late (uncalibrated)`.
+#[must_use]
+pub fn timing_readout(timing: Option<&OnsetSummary>) -> String {
+    let Some(t) = timing else {
+        return "Timing: no phrase entries".into();
+    };
+    if t.judged == 0 {
+        return "Timing: no entries judged".into();
+    }
+    let mut text = format!(
+        "Timing: {} of {} {} on time",
+        t.on_time,
+        t.judged,
+        if t.judged == 1 { "entry" } else { "entries" }
+    );
+    if let Some(median_ms) = t.median_offset_ms {
+        let rounded = (median_ms / 10.0).round() * 10.0;
+        if rounded > 0.0 {
+            text.push_str(&format!(" · median {rounded:.0} ms late"));
+        } else if rounded < 0.0 {
+            text.push_str(&format!(" · median {:.0} ms early", rounded.abs()));
+        } else {
+            text.push_str(" · median on the beat");
+        }
+    }
+    if t.provisional {
+        text.push_str(" (uncalibrated)");
+    }
+    text
+}
+
 enum EntrySearch {
     Found(f64),
     NoEntry,
@@ -561,6 +593,37 @@ mod tests {
         assert_eq!(
             score_onsets(&notes, &samples, config(Difficulty::Standard)),
             sorted
+        );
+    }
+
+    #[test]
+    fn timing_readout_names_counts_median_and_calibration() {
+        assert_eq!(timing_readout(None), "Timing: no phrase entries");
+        let mut s = four_entries([0.15, 0.0, 0.15, 0.20]);
+        assert_eq!(
+            timing_readout(Some(&s)),
+            "Timing: 1 of 4 entries on time · median 150 ms late"
+        );
+        s.provisional = true;
+        s.median_offset_ms = Some(-36.0);
+        assert_eq!(
+            timing_readout(Some(&s)),
+            "Timing: 1 of 4 entries on time · median 40 ms early (uncalibrated)"
+        );
+        s.median_offset_ms = Some(4.0);
+        s.provisional = false;
+        assert!(timing_readout(Some(&s)).ends_with("median on the beat"));
+        let (notes, samples) = single_entry(1.0);
+        let one = score_onsets(&notes, &samples, config(Difficulty::Standard)).unwrap();
+        assert_eq!(
+            timing_readout(Some(&one)),
+            "Timing: 1 of 1 entry on time · median on the beat"
+        );
+        let silent = track(0.0, 2.2, HOP, A3_HZ, |_| false);
+        let none_judged = score_onsets(&notes, &silent, config(Difficulty::Standard)).unwrap();
+        assert_eq!(
+            timing_readout(Some(&none_judged)),
+            "Timing: no entries judged"
         );
     }
 }

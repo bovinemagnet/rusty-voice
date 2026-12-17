@@ -24,6 +24,7 @@ pub use model::{
 };
 pub use onset::{
     OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, score_onsets,
+    timing_readout,
 };
 pub use pitch_math::{
     cents_error, format_deviation_feedback, hz_to_midi, midi_cents_error, midi_to_hz,
