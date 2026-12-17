@@ -682,3 +682,251 @@ fn mic_started_after_playback_aligns_on_shared_host_clock_without_origin_offset(
         "expected +15 ms cross-stream delta on shared host clock, got {delta_ms:.2} ms"
     );
 }
+
+// ---- Plan 8 Task 4: playback speed through the audio worker ----
+
+struct OnsetReplay {
+    first_voiced_song_sec: f64,
+    pitch_points: Vec<rusty_voice_audio::LivePitchPoint>,
+    shifter_delay_sec: f64,
+}
+
+/// Plays a silent track at `speed` while the singer starts a 220 Hz tone at real
+/// time 0.50 s (zero loopback delay), stepping the worker every block.
+fn run_onset_replay_at_speed(speed: f64) -> OnsetReplay {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 1024);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize * 3]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::SetPlaybackSpeed(speed), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+
+    let block = 256usize;
+    let total_blocks = (1.2 * f64::from(sr)) as usize / block;
+    let onset_sample = (0.50 * f64::from(sr)) as usize;
+    let mut pitch_points = Vec::new();
+    for b in 0..total_blocks {
+        let now_samples = b * block;
+        let now_ns = (now_samples as f64 / f64::from(sr) * 1e9).round() as i64;
+        let _ = ctrl.run_output_callback(block, Some(now_ns), Some(now_ns));
+        let cap: Vec<f32> = (0..block)
+            .map(|i| {
+                let s_idx = now_samples + i;
+                if s_idx >= onset_sample {
+                    let t = (s_idx - onset_sample) as f64 / f64::from(sr);
+                    (2.0 * std::f64::consts::PI * 220.0 * t).sin() as f32 * 0.45
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        ctrl.run_input_callback(&cap, Some(now_ns));
+        events.clear();
+        core.step(&mut events, false);
+        pitch_points.extend(events.iter().filter_map(|ev| match ev {
+            AudioEvent::PitchFrame(pt) => Some(*pt),
+            _ => None,
+        }));
+    }
+
+    let first_voiced_song_sec = pitch_points
+        .iter()
+        .find(|pt| pt.estimate.freq_hz.is_some())
+        .map(|pt| pt.song_sec)
+        .expect("expected detected voiced pitch frame");
+    let shifter_delay_sec = core
+        .timing_model()
+        .expect("timing model")
+        .components
+        .pitch_shifter_delay_sec;
+    OnsetReplay {
+        first_voiced_song_sec,
+        pitch_points,
+        shifter_delay_sec,
+    }
+}
+
+#[test]
+fn slowed_voice_onset_maps_to_song_time_at_seventy_percent() {
+    let full = run_onset_replay_at_speed(1.0);
+    let slow = run_onset_replay_at_speed(0.7);
+    assert!(full.shifter_delay_sec.abs() < f64::EPSILON);
+    assert!(
+        slow.shifter_delay_sec > 0.0,
+        "0.7 speed engages the shifter"
+    );
+
+    // Same real onset; song time elapses at 0.7 and the shifter delay is real time.
+    let expected = 0.7 * (full.first_voiced_song_sec - slow.shifter_delay_sec);
+    let err_ms = (slow.first_voiced_song_sec - expected).abs() * 1_000.0;
+    assert!(
+        err_ms < 8.0,
+        "slow onset {:.4}s, expected {expected:.4}s (full {:.4}s), err {err_ms:.2} ms",
+        slow.first_voiced_song_sec,
+        full.first_voiced_song_sec
+    );
+}
+
+#[test]
+fn pitch_points_carry_real_and_song_durations_at_speed() {
+    let slow = run_onset_replay_at_speed(0.7);
+    assert!(!slow.pitch_points.is_empty());
+    for pt in &slow.pitch_points {
+        assert!((pt.duration_sec - 0.010).abs() < 1e-12, "real duration");
+        assert!(
+            (pt.song_duration_sec - 0.007).abs() < 1e-12,
+            "song duration {}",
+            pt.song_duration_sec
+        );
+    }
+}
+
+fn latest_telemetry(events: &[AudioEvent]) -> Option<rusty_voice_audio::AudioTelemetry> {
+    events.iter().rev().find_map(|ev| match ev {
+        AudioEvent::Telemetry(t) => Some((**t).clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn slowed_playback_presents_seven_tenths_of_a_song_second_per_real_second() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 1024);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize * 5]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.7), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+
+    let block = 256usize;
+    let blocks = sr as usize / block; // one real second
+    for b in 0..blocks {
+        let ns = (b as i64 * block as i64) * 1_000_000_000 / i64::from(sr);
+        let _ = ctrl.run_output_callback(block, Some(ns), Some(ns));
+        events.clear();
+        core.step(&mut events, false);
+    }
+    events.clear();
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!((t.playback_speed - 0.7).abs() < 1e-12);
+    assert!(
+        (t.position_sec - 0.7).abs() < 0.02,
+        "one real second at 0.7 should present ~0.7 song seconds, got {}",
+        t.position_sec
+    );
+}
+
+#[test]
+fn speed_change_mid_pass_flushes_stale_frames_like_a_seek() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 9600);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize * 3]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+    let gen_before = core
+        .shared()
+        .presented_generation_id
+        .load(Ordering::Acquire);
+
+    // Old-generation capture waiting in the input ring.
+    ctrl.run_input_callback(&sine(440.0, sr, 0, 2048), Some(0));
+
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.7), &mut events);
+    let gen_after = core.shared().flush_below_generation.load(Ordering::Acquire);
+    assert!(
+        gen_after > gen_before,
+        "speed change must start a new generation"
+    );
+
+    events.clear();
+    core.step(&mut events, true);
+    for ev in &events {
+        if let AudioEvent::PitchFrame(pt) = ev {
+            assert!(
+                pt.generation_id >= gen_after,
+                "stale generation {} leaked after speed change to {gen_after}",
+                pt.generation_id
+            );
+        }
+    }
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!((t.playback_speed - 0.7).abs() < 1e-12);
+
+    // The deep ring had rendered ~0.2 s ahead; playback must resume from what was
+    // presented (0 s), not skip forward to the render-ahead position.
+    let _ = ctrl.run_output_callback(256, Some(5_000_000), Some(5_000_000));
+    events.clear();
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!(
+        t.position_sec < 0.01,
+        "speed change must not skip ahead, presented {}",
+        t.position_sec
+    );
+}
+
+#[test]
+fn timing_rebuild_keeps_playback_speed_and_shifter_delay() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 1024);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.7), &mut events);
+    // Opening the microphone rebuilds the timing model.
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    let m = core.timing_model().expect("timing model");
+    assert!((m.playback_speed() - 0.7).abs() < 1e-12);
+    assert!(m.components.pitch_shifter_delay_sec > 0.0);
+
+    core.handle_command(AudioCommand::SetPlaybackSpeed(1.0), &mut events);
+    let m = core.timing_model().expect("timing model");
+    assert!((m.playback_speed() - 1.0).abs() < 1e-12);
+    assert!(m.components.pitch_shifter_delay_sec.abs() < f64::EPSILON);
+}
+
+#[test]
+fn presented_song_time_within_a_render_block_advances_at_speed() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+
+    let src = AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.7), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+
+    // A 128-frame callback ends mid-way through the worker's first render block.
+    let _ = ctrl.run_output_callback(128, Some(0), Some(0));
+    events.clear();
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    let expected = 127.0 * 0.7 / f64::from(sr);
+    assert!(
+        (t.position_sec - expected).abs() < 1e-9,
+        "frame 127 at 0.7 speed is song {expected}, got {}",
+        t.position_sec
+    );
+}

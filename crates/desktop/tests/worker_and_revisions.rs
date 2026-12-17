@@ -161,6 +161,7 @@ fn slow_import_and_track_switch_during_decode_stay_responsive_and_ignore_stale_d
         count_in_active: false,
         reference_tone_active: false,
         semitone_shift: 0,
+        playback_speed: 1.0,
         mode: rusty_voice_transport::PracticeMode::SingAlong,
         guide_vocal_level: 1.0,
         master_volume: 0.85,

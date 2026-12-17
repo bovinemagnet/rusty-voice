@@ -158,6 +158,7 @@ impl UiTestEnvironment {
                             generation_id: self.telemetry.generation_id,
                             song_sec: f.center_frame as f64 / 44_100.0,
                             duration_sec: 0.01,
+                            song_duration_sec: 0.01,
                             estimate: f.estimate,
                             scorable: true,
                         }))

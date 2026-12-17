@@ -229,6 +229,7 @@ impl AppController {
             count_in_active: false,
             reference_tone_active: false,
             semitone_shift: 0,
+            playback_speed: 1.0,
             mode: PracticeMode::SingAlong,
             guide_vocal_level: 1.0,
             master_volume: 0.85,

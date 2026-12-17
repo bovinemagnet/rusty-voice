@@ -168,6 +168,7 @@ fn headless_import_ready_open_play_loop_saves_summary_and_ignores_stale_generati
         generation_id: 1,
         song_sec: 1.0,
         duration_sec: 0.5,
+        song_duration_sec: 0.5,
         estimate: PitchEstimate {
             freq_hz: Some(440.0),
             midi: Some(69.0),
@@ -185,6 +186,7 @@ fn headless_import_ready_open_play_loop_saves_summary_and_ignores_stale_generati
             generation_id: 2,
             song_sec: 0.3 + i as f64 * 0.01,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(220.0),
                 midi: Some(57.0),
@@ -275,6 +277,7 @@ fn listen_only_mode_never_persists_scored_attempts() {
             generation_id: 5,
             song_sec: 0.1 + i as f64 * 0.01,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(220.0),
                 midi: Some(57.0),
