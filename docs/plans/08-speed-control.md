@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (17 December 2026): proposed; Tasks 1–2 in progress on `feature/p1-speed-control`. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
+Status (17 December 2026): Tasks 1–2 done on `feature/p1-speed-control` (fractional shifter ratio; pitch-preserving transport speed); Tasks 3–7 not started. Nothing outside `transport` uses speed yet, so the app still plays at 100%. Requirements: PRD section 4 P1 line ("Independent speed control, progressive practice from 70% to full tempo"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that speed must not break: PRA-01 (synchronisation through seek and loop), PRA-03 (duration and loop boundaries under transposition), PRA-04 (loops, count-in), AUD-03 (calibrated timing), SCO-01 (eligible, voiced and hit time), HIS-01 (like-for-like comparison) and section 7.3 (each delay counted exactly once). Depends on Plans 1–2 (controller ports, generation-tagged timing). P1 was started by the maintainer's decision on 17 December 2026, while the P0 release gates were still unmeasured.
 
 **Goal:** Let a singer slow playback without changing pitch or key, and optionally run a loop that starts at 70% speed and steps up to full tempo as passes succeed. Targets, live trace, scoring and history must stay correct at every speed.
 
@@ -57,10 +57,10 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Interfaces:** Produces `PitchShifter::set_ratio(&mut self, ratio: f64)` (clamped to `[MIN_PITCH_RATIO, MAX_PITCH_RATIO]` = `[0.25, 4.0]`; resets only when changed), `PitchShifter::ratio(&self) -> f64`, and `PitchShifter::is_bypassed(&self) -> bool` (ratio exactly 1.0). `set_semitones(s)` keeps its clamp to ±12 and sets the ratio to `2^(s/12)`; `semitones()` still reports the key. `latency_samples()` is 0 only when bypassed.
 
-- [ ] Red: `ratio_matching_semitones_produces_identical_output` (`set_ratio(2^(2/12))` output equals `set_semitones(2)` output, sample for sample); `ratio_of_one_over_seventy_percent_restores_a3` (154 Hz sine, ratio `1/0.7`, tail measures 220 Hz ± 6 Hz with the existing zero-crossing method); `ratio_one_is_bypass_with_zero_latency`; `extreme_ratio_is_clamped_not_rejected` (`set_ratio(10.0)` gives `ratio() == 4.0`).
-- [ ] Run `cargo test -p rusty-voice-transport pitch_shift` and see the new tests fail to compile or fail.
-- [ ] Green: store `ratio: f64`; `process` uses it as `pitch_factor`.
-- [ ] Run the transport tests, including `zero_shift_is_bit_exact_bypass`. Commit.
+- [x] Red: `ratio_matching_semitones_produces_identical_output` (`set_ratio(2^(2/12))` output equals `set_semitones(2)` output, sample for sample); `ratio_of_one_over_seventy_percent_restores_a3` (154 Hz sine, ratio `1/0.7`, tail measures 220 Hz ± 6 Hz with the existing zero-crossing method); `ratio_one_is_bypass_with_zero_latency`; `extreme_ratio_is_clamped_not_rejected` (`set_ratio(10.0)` gives `ratio() == 4.0`).
+- [x] Run `cargo test -p rusty-voice-transport pitch_shift` and see the new tests fail to compile or fail.
+- [x] Green: store `ratio: f64`; `process` uses it as `pitch_factor`.
+- [x] Run the transport tests, including `zero_shift_is_bit_exact_bypass`. Commit.
 
 ### Task 2: Playback speed in `TransportEngine`
 
@@ -68,10 +68,10 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Interfaces:** Consumes Task 1. Produces `pub const MIN_PLAYBACK_SPEED: f64 = 0.5`, `pub const MAX_PLAYBACK_SPEED: f64 = 1.0`, `TransportEngine::set_playback_speed(&mut self, speed: f64)` (clamped; non-finite values ignored; a change bumps the generation), `TransportEngine::playback_speed(&self) -> f64`, and `TransportBlockMeta::playback_speed: f64`. The shifter ratio is `2^(key/12) / speed`. `pitch_shifter_delay_sec` follows bypass, not `semitones == 0`.
 
-- [ ] Characterise first: `unit_speed_zero_key_renders_source_samples_exactly` (rendered output equals the source × master volume, unclamped range) passes before any change.
-- [ ] Red: `seventy_percent_speed_advances_song_by_point_seven_per_output_second` (N output frames advance `position_sec` by `0.7 × N / sr` within 1e-9); `seventy_percent_speed_preserves_pitch` (A3 source renders 220 Hz ± 6 Hz); `speed_composes_with_key_shift` (0.7 speed with +2 key renders 246.9 Hz ± 6 Hz); `speed_change_keeps_loop_frames_and_bumps_generation`; `count_in_lasts_two_real_seconds_at_any_speed`.
-- [ ] Green: `step = src_sr / out_sr × speed`; recompute the shifter ratio in `set_semitone_shift` and `set_playback_speed`; report `playback_speed` in every meta.
-- [ ] Run `cargo test -p rusty-voice-transport` and the workspace checks. Commit.
+- [x] Characterise first: `unit_speed_zero_key_renders_source_samples_exactly` (rendered output equals the source × master volume, unclamped range) passes before any change.
+- [x] Red: `seventy_percent_speed_advances_song_by_point_seven_per_output_second` (N output frames advance `position_sec` by `0.7 × N / sr` within 1e-9); `seventy_percent_speed_preserves_pitch` (A3 source renders 220 Hz ± 6 Hz); `speed_composes_with_key_shift` (0.7 speed with +2 key renders 246.9 Hz ± 6 Hz); `speed_change_keeps_loop_frames_and_bumps_generation`; `count_in_lasts_two_real_seconds_at_any_speed`.
+- [x] Green: `step = src_sr / out_sr × speed`; recompute the shifter ratio in `set_semitone_shift` and `set_playback_speed`; report `playback_speed` in every meta.
+- [x] Run `cargo test -p rusty-voice-transport` and the workspace checks. Commit.
 
 ### Task 3: Speed-aware `DeviceTimingModel`
 
