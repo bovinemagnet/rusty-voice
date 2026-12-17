@@ -62,14 +62,14 @@ Status (18 December 2026): planned on `feature/p1-octave-practice`. Requirements
 
 **Interfaces (produces):** `pub octave_shift: i8`; `pub fn set_octave_shift(&mut self, octave: i8)` (clamped); `pub fn target_shift(&self) -> i8`; `pub fn practice_range_fit(&self) -> Option<ShiftEvaluation>`.
 
-- [ ] Red:
+- [x] Red:
   - `octave_down_scores_a_sung_octave_below` (A2 sung at octave −1 scores ≥ 90 and the attempt's snapshot records −1).
   - `changing_octave_sends_nothing_to_the_engine`.
   - `changing_octave_mid_pass_discards_the_mixed_pass` (frames at octave 0, octave change during playback, then Pause: no attempt saved; a `RestartPhrase` was sent).
   - `reopening_attempt_restores_its_octave`; `applying_a_preset_keeps_the_octave`.
   - `progress_does_not_mix_octaves` (four passes at octave 0, then octave −1: `phrase_progress().pitch == NotEnough { have: 0 }` and no tempo reached).
   - `practice_range_fit_follows_the_octave` (an A2–C4 range: A3 note fits at octave 0 and at −1, not at +1).
-- [ ] Green, then commit "Practise at a chosen octave in the controller (Plan 11 Task 3)".
+- [x] Green, then commit "Practise at a chosen octave in the controller (Plan 11 Task 3)".
 
 ### Task 4: Both frontends and journey
 

@@ -1054,3 +1054,143 @@ fn paused_partial_pass_counts_as_a_low_scoring_attempt() {
     // Below the ladder's 80, so it does not count as tempo reached.
     assert_eq!(progress.tempo_reached, None);
 }
+
+// ---- Plan 11 Task 3: octave practice ----
+
+#[test]
+fn octave_down_scores_a_sung_octave_below() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_octave_shift(-1);
+    assert_eq!(h.ctrl.target_shift(), -12);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    // A2 against the written A3, sung an octave down on purpose.
+    push_frames(&h, 2, 1.0, 0.2, 2.6, Some(110.0));
+    h.ctrl.poll_background_events();
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+
+    let summary = h.ctrl.last_score_summary.as_ref().unwrap();
+    assert!(summary.overall_score.unwrap() >= 90.0, "{summary:?}");
+    let timing = summary.timing.as_ref().expect("entry in scope");
+    assert_eq!(timing.entries[0].target_name, "A2");
+    let attempt = &h.ctrl.track_attempts[0];
+    assert_eq!(attempt.settings_snapshot.octave_shift, -1);
+    // The saved key is still the playback key.
+    assert_eq!(attempt.semitone_shift, 0);
+}
+
+#[test]
+fn changing_octave_sends_nothing_to_the_engine() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let _ = h.audio.take_commands();
+    h.ctrl.set_octave_shift(1);
+    assert!(h.audio.take_commands().is_empty());
+    assert_eq!(h.ctrl.telemetry.semitone_shift, 0);
+    assert_eq!(h.ctrl.target_shift(), 12);
+    // Clamped to one octave either way.
+    h.ctrl.set_octave_shift(3);
+    assert_eq!(h.ctrl.octave_shift, 1);
+    h.ctrl.set_octave_shift(-3);
+    assert_eq!(h.ctrl.octave_shift, -1);
+}
+
+#[test]
+fn changing_octave_mid_pass_discards_the_mixed_pass() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    let _ = h.audio.take_commands();
+
+    h.ctrl.set_octave_shift(-1);
+    let commands = h.audio.take_commands();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::RestartPhrase)),
+        "an octave change during playback restarts the phrase"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::SetSemitoneShift(_))),
+        "the octave never reaches the engine"
+    );
+    // Samples sung for the written octave are not saved as an octave-down pass.
+    h.ctrl.pause();
+    assert!(h.ctrl.track_attempts.is_empty());
+}
+
+#[test]
+fn reopening_attempt_restores_its_octave() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_octave_shift(-1);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_frames(&h, 2, 1.0, 0.2, 2.6, Some(110.0));
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let attempt_id = h.ctrl.track_attempts[0].id.clone();
+
+    h.ctrl.set_octave_shift(0);
+    h.ctrl.reopen_attempt(&attempt_id);
+    assert_eq!(h.ctrl.octave_shift, -1);
+}
+
+#[test]
+fn applying_a_preset_keeps_the_octave() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.save_current_preset();
+    let preset = h.ctrl.saved_presets[0].clone();
+    h.ctrl.set_octave_shift(1);
+    h.ctrl.apply_preset(&preset);
+    assert_eq!(h.ctrl.octave_shift, 1);
+}
+
+#[test]
+fn progress_does_not_mix_octaves() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    for i in 0..4 {
+        sing_loop_pass(&mut h, 2 + i, 1.0, 2.6);
+    }
+    assert!(matches!(
+        h.ctrl.phrase_progress().pitch,
+        TrendStatus::Trend(_)
+    ));
+
+    h.ctrl.set_octave_shift(-1);
+    let progress = h.ctrl.phrase_progress();
+    assert_eq!(progress.pitch, TrendStatus::NotEnough { have: 0 });
+    assert_eq!(progress.tempo_reached, None);
+    assert!(!progress.any_attempts);
+}
+
+#[test]
+fn practice_range_fit_follows_the_octave() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    assert!(h.ctrl.practice_range_fit().is_none(), "no range saved yet");
+    h.ctrl.manual_low_text = "A2".into();
+    h.ctrl.manual_high_text = "C4".into();
+    h.ctrl.save_manual_range();
+
+    let fit_at = |h: &mut TestHarness, octave: i8| {
+        h.ctrl.set_octave_shift(octave);
+        h.ctrl.practice_range_fit().expect("range saved").fit_ratio
+    };
+    assert!((fit_at(&mut h, 0) - 1.0).abs() < 1e-9);
+    assert!((fit_at(&mut h, -1) - 1.0).abs() < 1e-9);
+    assert!(fit_at(&mut h, 1).abs() < 1e-9);
+}

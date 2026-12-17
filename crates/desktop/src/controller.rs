@@ -18,11 +18,11 @@ use rusty_voice_library::{
     commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
-    AttemptFault, Difficulty, NoteEvent, OnsetConfig, PhraseProgress, PhraseScoreSummary,
-    PitchFrame, RangeExerciseState, ScoringConfig, SingerProfile, SingerSample, TempoLadder,
-    VocalRange, compute_fit_summary, compute_range_summary, detect_playback_leakage,
-    fastest_passing_speed, midi_to_note_name, parse_note_name, pitch_trend, score_onsets,
-    score_phrase, timing_trend,
+    AttemptFault, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, NoteEvent, OnsetConfig,
+    PhraseProgress, PhraseScoreSummary, PitchFrame, RangeExerciseState, ScoringConfig,
+    ShiftEvaluation, SingerProfile, SingerSample, TempoLadder, VocalRange, compute_fit_summary,
+    compute_range_summary, detect_playback_leakage, evaluate_shift, fastest_passing_speed,
+    midi_to_note_name, parse_note_name, pitch_trend, score_onsets, score_phrase, timing_trend,
 };
 use rusty_voice_transport::{
     AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
@@ -1056,6 +1056,41 @@ impl AppController {
         }
     }
 
+    /// Sets the practised octave (−1, 0, +1) relative to the written melody.
+    /// Only targets move, so nothing is sent to the engine. A change discards the
+    /// samples of the pass in progress and, during playback, restarts the phrase,
+    /// so a saved pass never mixes octaves (Plan 11).
+    pub fn set_octave_shift(&mut self, octave: i8) {
+        let clamped = octave.clamp(MIN_OCTAVE_SHIFT, MAX_OCTAVE_SHIFT);
+        if clamped == self.octave_shift {
+            return;
+        }
+        self.octave_shift = clamped;
+        self.pass_samples.clear();
+        self.pass_faults.clear();
+        if self.telemetry.playing {
+            self.restart_phrase();
+        }
+    }
+
+    /// Semitone shift of the singer's targets: key shift plus the practised octave.
+    #[must_use]
+    pub fn target_shift(&self) -> i8 {
+        rusty_voice_scoring::target_shift(self.telemetry.semitone_shift, self.octave_shift)
+    }
+
+    /// Range fit of the active melody at the practised key and octave, when the
+    /// active profile has a comfortable range.
+    #[must_use]
+    pub fn practice_range_fit(&self) -> Option<ShiftEvaluation> {
+        let range = self.active_profile()?.comfortable_range?;
+        Some(evaluate_shift(
+            self.active_notes(),
+            range,
+            self.target_shift(),
+        ))
+    }
+
     pub fn set_semitone_shift(&mut self, shift: i8) {
         let clamped = shift.clamp(-6, 6);
         self.telemetry.semitone_shift = clamped;
@@ -1205,7 +1240,7 @@ impl AppController {
             &self.pass_samples,
             ScoringConfig {
                 difficulty: self.difficulty,
-                semitone_shift: self.telemetry.semitone_shift,
+                semitone_shift: self.target_shift(),
                 phrase_window_sec,
             },
             &faults,
@@ -1217,7 +1252,7 @@ impl AppController {
                 &self.pass_samples,
                 OnsetConfig {
                     difficulty: self.difficulty,
-                    semitone_shift: self.telemetry.semitone_shift,
+                    semitone_shift: self.target_shift(),
                     playback_speed: self.telemetry.playback_speed,
                     calibrated: self.telemetry.calibrated,
                     phrase_window_sec,
@@ -1383,6 +1418,7 @@ impl AppController {
 
         self.difficulty = att.difficulty;
         self.set_semitone_shift(att.semitone_shift);
+        self.set_octave_shift(att.settings_snapshot.octave_shift);
         self.set_playback_speed(att.settings_snapshot.playback_speed);
         self.set_guide_vocal_level(att.settings_snapshot.guide_vocal_level);
         self.set_count_in_enabled(att.settings_snapshot.count_in_enabled);
