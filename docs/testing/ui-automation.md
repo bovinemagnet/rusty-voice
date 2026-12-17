@@ -34,7 +34,7 @@ cargo run -p rusty-voice-desktop --features "gpui,ui-test" --example ui_compare 
 
 The comparator requires each scenario exactly once, schema version 1, successful outcomes and evidence on both sides. It compares final and intermediate business outcomes; score tolerance is 0.01 points. Missing/failed scenarios, changed loop bounds, lost preferences, changed review state or different saved scores fail. Renderer-specific pixels/roles, elapsed times and platform strings are not parity assertions. Without `--features gpui`, requesting `gpui` from `ui_compare` or `--gpui` from `rusty-voice` exits nonzero with a feature hint rather than silently falling back.
 
-CI's `gpui-frontend` job (added 17 December 2026; first run pending, and its Linux packages are untested) runs the GPUI clippy check, both test suites and the comparison above on Windows, macOS and Linux, and uploads `ui-journeys-gpui-<os>` artifacts. Run both frontends on the same revision and fixtures. Maintain separate screenshot baselines for each renderer, OS and scale; do not make egui's pixels the GPUI acceptance criterion.
+CI's `gpui-frontend` job (added 17 December 2026; first run passed on macOS and Windows, and on Linux the GPUI build and tests ran but one egui button test timed out under parallel load, so the button suite runs with `--test-threads=2`) runs the GPUI clippy check, both test suites and the comparison above on Windows, macOS and Linux, and uploads `ui-journeys-gpui-<os>` artifacts. Run both frontends on the same revision and fixtures. Maintain separate screenshot baselines for each renderer, OS and scale; do not make egui's pixels the GPUI acceptance criterion.
 
 ## Native macOS smoke
 

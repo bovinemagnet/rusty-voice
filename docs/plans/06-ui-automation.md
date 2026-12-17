@@ -1,6 +1,6 @@
 # Plan 6 — Shared UI journeys and frontend comparison
 
-Status (17 December 2026): shared contract, seven journeys on both egui and GPUI, outcome comparator, egui CI reports, a GPUI CI job (added; first run pending) and an opt-in native macOS smoke runner implemented. Native execution is blocked locally by Accessibility permission; Windows/Linux native adapters and visual/performance qualification remain open. See [runnable commands and coverage](../testing/ui-automation.md). Requirements: LIB-01/02, PRO-01, AUD-02/04, PRA-01–04, SCO-01, HIS-01, PRD section 3. Depends on Plan 1's injectable controller; provides the automated acceptance gate for Plan 5. Automatic testing is the first migration criterion.
+Status (17 December 2026): shared contract, seven journeys on both egui and GPUI, outcome comparator, egui CI reports, a GPUI CI job (first run 17 December 2026: macOS and Windows passed; Linux ran, with one egui button test timing out under load) and an opt-in native macOS smoke runner implemented. Native execution is blocked locally by Accessibility permission; Windows/Linux native adapters and visual/performance qualification remain open. See [runnable commands and coverage](../testing/ui-automation.md). Requirements: LIB-01/02, PRO-01, AUD-02/04, PRA-01–04, SCO-01, HIS-01, PRD section 3. Depends on Plan 1's injectable controller; provides the automated acceptance gate for Plan 5. Automatic testing is the first migration criterion.
 
 ## Contract
 

@@ -170,7 +170,7 @@ jobs:
         run: cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_journeys --locked
 
       - name: Run button-press suite on egui and GPUI
-        run: cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_buttons --locked
+        run: cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_buttons --locked -- --test-threads=2
 
       - name: Compare egui and GPUI journey outcomes
         if: ${{ !cancelled() }}
