@@ -877,6 +877,32 @@ mod tests {
     }
 
     #[test]
+    fn reference_tone_keeps_pitch_and_real_duration_at_slow_speed() {
+        let sr = 48_000;
+        for playing in [true, false] {
+            let mut eng = TransportEngine::new();
+            eng.load_source(AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize * 2]));
+            eng.set_count_in_enabled(false);
+            eng.set_playback_speed(0.7);
+            if playing {
+                eng.play(sr);
+            }
+            eng.trigger_reference_tone(57.0, 0.5, sr);
+
+            // 0.5 real seconds of tone; measure away from the fades.
+            let tone = render_left(&mut eng, 24_000, sr);
+            let hz = zero_crossing_hz(&tone[4_800..19_200], sr);
+            assert!(
+                (hz - 220.0).abs() < 6.0,
+                "playing={playing}: A3 tone at {hz} Hz"
+            );
+            let mut buf = vec![0.0_f32; 256 * 2];
+            let meta = eng.render_block(&mut buf, sr);
+            assert!(!meta.reference_tone_active, "tone lasts 0.5 real seconds");
+        }
+    }
+
+    #[test]
     fn seek_and_loop_increment_generation_and_preserve_loop_across_key_shift() {
         let sr = 48_000;
         let mono = vec![0.2_f32; sr as usize * 4]; // 4 seconds

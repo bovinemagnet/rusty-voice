@@ -930,3 +930,96 @@ fn presented_song_time_within_a_render_block_advances_at_speed() {
         t.position_sec
     );
 }
+
+/// Runs 256-frame real-time callbacks from `*clock_frames` for up to `blocks`, stopping at
+/// the first loop completion; returns the completed generation ids seen.
+fn run_until_loop_completion(
+    ctrl: &FakeBackendControl,
+    core: &mut AudioWorkerCore<FakeAudioBackend>,
+    clock_frames: &mut i64,
+    blocks: usize,
+) -> Vec<u64> {
+    let block = 256_usize;
+    let mut completions = Vec::new();
+    for _ in 0..blocks {
+        let ns = *clock_frames * 1_000_000_000 / i64::from(ctrl.out_sr);
+        *clock_frames += block as i64;
+        let _ = ctrl.run_output_callback(block, Some(ns), Some(ns));
+        ctrl.run_input_callback(&vec![0.0_f32; block], Some(ns));
+        let mut evs = Vec::new();
+        core.step(&mut evs, false);
+        completions.extend(evs.into_iter().filter_map(|e| match e {
+            AudioEvent::LoopPassCompleted {
+                completed_generation_id,
+                ..
+            } => Some(completed_generation_id),
+            _ => None,
+        }));
+        if !completions.is_empty() {
+            break;
+        }
+    }
+    completions
+}
+
+#[test]
+fn ladder_step_restart_replays_loop_from_its_start_at_the_new_speed() {
+    let sr = 48_000_u32;
+    let ctrl = FakeBackendControl::new(sr, sr, 4096);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    let mut clock = 0_i64;
+
+    let src = AudioSource::from_mono(sr, &vec![0.1_f32; sr as usize * 3]);
+    core.handle_command(AudioCommand::LoadSource(src), &mut events);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    core.handle_command(
+        AudioCommand::SetLoopRegion(Some(LoopRegion::from_seconds(1.0, 1.5, sr, true))),
+        &mut events,
+    );
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.7), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+
+    // First pass at 70%: 0.5 song s = 0.714 real s, plus capture latency.
+    let first = run_until_loop_completion(&ctrl, &mut core, &mut clock, 300);
+    assert_eq!(first.len(), 1, "first pass completes once");
+
+    // What the controller sends on a ladder step.
+    events.clear();
+    core.handle_command(AudioCommand::SetPlaybackSpeed(0.8), &mut events);
+    core.handle_command(AudioCommand::RestartPhrase, &mut events);
+    let restart_generation = core.shared().flush_below_generation.load(Ordering::Acquire);
+    core.step(&mut events, true);
+
+    // The ring is still full of stale frames, so the first callback after the flush only
+    // discards them; the worker then renders the restarted pass.
+    for frames in [256_usize, 128] {
+        let ns = clock * 1_000_000_000 / i64::from(sr);
+        clock += frames as i64;
+        let _ = ctrl.run_output_callback(frames, Some(ns), Some(ns));
+        events.clear();
+        core.step(&mut events, true);
+    }
+    let t = latest_telemetry(&events).expect("telemetry");
+    let expected = 1.0 + 127.0 * 0.8 / f64::from(sr);
+    assert!(
+        (t.position_sec - expected).abs() < 1e-6,
+        "restart presents the loop start at 80%: expected {expected}, got {}",
+        t.position_sec
+    );
+
+    // No stale completion from the old pass; the new pass (0.625 real s) completes once.
+    assert!(
+        run_until_loop_completion(&ctrl, &mut core, &mut clock, 50).is_empty(),
+        "no completion within 0.27 s of the restart"
+    );
+    let next = run_until_loop_completion(&ctrl, &mut core, &mut clock, 300);
+    assert_eq!(next.len(), 1);
+    assert!(
+        next[0] >= restart_generation,
+        "completion {} belongs to the restarted pass (>= {restart_generation})",
+        next[0]
+    );
+}

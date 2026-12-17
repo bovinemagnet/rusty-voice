@@ -12,7 +12,7 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronisation and reliable attempts | Largely implemented; flush, callback-allocation and device-loss tests open; hardware evidence open |
 | 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; separator cancellation, incremental import, several failure-path tests open; corpus evidence open |
 | 4 | [Practice UX and release qualification](04-practice-and-release.md) | Complete journeys, accessibility, packaging evidence | Journeys implemented; installers, screen readers, hardware matrix and usability open |
-| Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out under load; performance and native measurements not run; egui stays default |
+| Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out (passed on rerun with two test threads; cause not confirmed); performance and native measurements not run; egui stays default |
 | Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
 | With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | Merged (PR #1); evidence gates blocked on corpus, model and licence |
 | P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | Tasks 1–7 implemented on `feature/p1-speed-control` (PR #2), headless-tested only; listening and hardware timing checks not run |
@@ -40,7 +40,7 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 ## Validation record
 
-17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-speed-control` (after Plan 8 Tasks 1–7): `cargo test --workspace --locked` passed **194 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3c0cfe8` passed on Linux, macOS and Windows.
+17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-speed-control` (after Plan 8 Tasks 1–7): `cargo test --workspace --locked` passed **196 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3c0cfe8` passed on Linux, macOS and Windows.
 
 15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
 
