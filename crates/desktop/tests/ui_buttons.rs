@@ -378,6 +378,7 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     d.act(&Action::Sing).unwrap();
     click(d, "⏸ Pause (Space)");
     wait_visible(d, "Overall:");
+    wait_visible(d, "Timing:");
     assert_eq!(d.evidence().unwrap().attempts, 1);
     click(d, "Reopen");
     wait_visible(d, "Overall:");

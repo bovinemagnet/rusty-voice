@@ -18,10 +18,10 @@ use rusty_voice_library::{
     commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
-    AttemptFault, Difficulty, NoteEvent, PhraseScoreSummary, PitchFrame, RangeExerciseState,
-    ScoringConfig, SingerProfile, SingerSample, TempoLadder, VocalRange, compute_fit_summary,
-    compute_range_summary, detect_playback_leakage, midi_to_note_name, parse_note_name,
-    score_phrase,
+    AttemptFault, Difficulty, NoteEvent, OnsetConfig, PhraseScoreSummary, PitchFrame,
+    RangeExerciseState, ScoringConfig, SingerProfile, SingerSample, TempoLadder, VocalRange,
+    compute_fit_summary, compute_range_summary, detect_playback_leakage, midi_to_note_name,
+    parse_note_name, score_onsets, score_phrase,
 };
 use rusty_voice_transport::{
     AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
@@ -1195,7 +1195,7 @@ impl AppController {
             .filter(|l| l.enabled)
             .map(|l| (l.start_sec(), l.end_sec()));
 
-        let summary = score_phrase(
+        let mut summary = score_phrase(
             &notes,
             &self.pass_samples,
             ScoringConfig {
@@ -1205,6 +1205,20 @@ impl AppController {
             },
             &faults,
         );
+        // Entry timing is reported beside the pitch score and never changes it (Plan 9).
+        if !summary.unscored {
+            summary.timing = score_onsets(
+                &notes,
+                &self.pass_samples,
+                OnsetConfig {
+                    difficulty: self.difficulty,
+                    semitone_shift: self.telemetry.semitone_shift,
+                    playback_speed: self.telemetry.playback_speed,
+                    calibrated: self.telemetry.calibrated,
+                    phrase_window_sec,
+                },
+            );
+        }
 
         self.last_finalized_generation_id = Some(self.current_generation_id);
 

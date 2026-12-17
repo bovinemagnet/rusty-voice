@@ -7,6 +7,7 @@
 
 pub mod fit;
 pub mod model;
+pub mod onset;
 pub mod pitch_math;
 pub mod profile;
 pub mod session;
@@ -20,6 +21,10 @@ pub use fit::{
 pub use model::{
     AttemptFault, ConfidenceClass, Difficulty, NoteEvent, NoteSource, PitchFrame, SingerProfile,
     VocalRange,
+};
+pub use onset::{
+    OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, history_timing_suffix,
+    score_onsets, timing_readout,
 };
 pub use pitch_math::{
     cents_error, format_deviation_feedback, hz_to_midi, midi_cents_error, midi_to_hz,

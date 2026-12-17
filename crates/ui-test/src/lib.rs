@@ -196,6 +196,8 @@ fn journey(
             act(d, log, Action::Sing)?;
             click(d, log, "⏸ Pause (Space)")?;
             d.wait_visible("Overall:")?;
+            // Entry timing is shown beside the pitch score (Plan 9).
+            d.wait_visible("Timing:")?;
             let e = d.evidence()?;
             check(
                 e.attempts == 1 && e.overall_score.is_some_and(|x| x > 80.0),

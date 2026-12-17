@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AttemptFault, Difficulty, NoteEvent};
+use crate::onset::OnsetSummary;
 use crate::pitch_math::{cents_error, midi_to_hz, midi_to_note_name};
 
 /// Maximum edge trim on each end of a note (60 ms).
@@ -96,6 +97,10 @@ pub struct PhraseScoreSummary {
     pub incomplete: bool,
     pub unscored: bool,
     pub faults: Vec<AttemptFault>,
+    /// Phrase-entry timing, kept separate from the pitch figures above.
+    /// `score_phrase` leaves it `None`; callers fill it from `score_onsets`.
+    #[serde(default)]
+    pub timing: Option<OnsetSummary>,
 }
 
 /// Computes the trimmed eligible `[start, end]` window for a note:
@@ -149,6 +154,7 @@ pub fn score_phrase(
             incomplete,
             unscored: true,
             faults: faults.to_vec(),
+            timing: None,
         };
     }
 
@@ -284,6 +290,7 @@ pub fn score_phrase(
         incomplete,
         unscored: false,
         faults: faults.to_vec(),
+        timing: None,
     }
 }
 

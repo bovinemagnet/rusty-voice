@@ -17,9 +17,9 @@ use rusty_voice_library::{
 };
 use rusty_voice_pitch::YinConfig;
 use rusty_voice_scoring::{
-    AttemptFault, ConfidenceClass, Difficulty, NoteEvent, ScoringConfig, SingerProfile, VocalRange,
-    cents_error, compute_fit_summary, compute_range_summary, detect_playback_leakage, hz_to_midi,
-    midi_to_hz, parse_note_name, score_phrase,
+    AttemptFault, ConfidenceClass, Difficulty, NoteEvent, OnsetConfig, OnsetVerdict, ScoringConfig,
+    SingerProfile, VocalRange, cents_error, compute_fit_summary, compute_range_summary,
+    detect_playback_leakage, hz_to_midi, midi_to_hz, parse_note_name, score_onsets, score_phrase,
 };
 use rusty_voice_transport::{
     AudioSource, DeviceRouteSignature, DeviceTimingModel, LatencyComponents, LoopRegion,
@@ -566,4 +566,133 @@ fn slowed_replay_scores_sung_target_at_seventy_percent() {
         (0.42..=0.56).contains(&half_coverage),
         "half-sung coverage at 70% should be ~0.5, got {half_coverage}"
     );
+}
+
+/// Replays a singer entering two phrases `entry_delay_real_sec` after each target
+/// start, through delayed 44.1 → 48 kHz capture and the live tracker, at `speed`.
+fn replay_entries(
+    speed: f64,
+    entry_delay_real_sec: f64,
+    phrases: &[(f64, f64, f64, f64)],
+) -> (
+    rusty_voice_scoring::PhraseScoreSummary,
+    rusty_voice_scoring::OnsetSummary,
+) {
+    let play_sr = 44_100_u32;
+    let cap_sr = 48_000_u32;
+    let delay_sec = 0.055;
+    let sig = DeviceRouteSignature {
+        input_device_id: "usb-mic".into(),
+        input_channel: 0,
+        output_device_id: "wired-hp".into(),
+        input_sample_rate_hz: cap_sr,
+        output_sample_rate_hz: play_sr,
+        input_buffer_frames: 256,
+        output_buffer_frames: 256,
+        route_description: "wired".into(),
+    };
+    let mut timing = DeviceTimingModel::new(
+        sig.clone(),
+        LatencyComponents {
+            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
+                .window_center_delay_sec(),
+            ..Default::default()
+        },
+    );
+    assert!(timing.apply_saved_calibration(&sig, delay_sec, 0.0));
+    timing.set_playback_speed(speed);
+    timing.set_anchor(0, 0.0);
+
+    let target_notes: Vec<NoteEvent> = phrases
+        .iter()
+        .enumerate()
+        .map(|(i, &(start, end, midi, _))| {
+            NoteEvent::new(
+                i as u64 + 1,
+                start,
+                end,
+                play_sr,
+                midi,
+                ConfidenceClass::Reliable,
+                0.95,
+            )
+        })
+        .collect();
+
+    let total_frames = (4.4 / speed * f64::from(play_sr)) as usize;
+    let mut pcm = vec![0.0_f32; total_frames];
+    for &(start, end, _, hz) in phrases {
+        let real_start = start / speed + entry_delay_real_sec;
+        let real_len = end / speed - real_start;
+        let tone = synth_vocal_tone(hz, real_len, play_sr, 0.45, 0.0);
+        let onset = (real_start * f64::from(play_sr)) as usize;
+        pcm[onset..onset + tone.len()].copy_from_slice(&tone);
+    }
+    let samples = replay_simulated_capture(&pcm, play_sr, cap_sr, delay_sec, &timing);
+
+    let pitch = score_phrase(&target_notes, &samples, ScoringConfig::default(), &[]);
+    let onsets = score_onsets(
+        &target_notes,
+        &samples,
+        OnsetConfig {
+            difficulty: Difficulty::Standard,
+            semitone_shift: 0,
+            playback_speed: speed,
+            calibrated: true,
+            phrase_window_sec: None,
+        },
+    )
+    .expect("two phrase entries in scope");
+    (pitch, onsets)
+}
+
+/// Two phrase entries after a 400 ms rest: A3 (0.5..2.0 s) and C4 (2.4..3.9 s),
+/// as `(start_sec, end_sec, midi, hz)`.
+const TWO_PHRASES: [(f64, f64, f64, f64); 2] =
+    [(0.5, 2.0, 57.0, 220.0), (2.4, 3.9, 60.0, 261.6256)];
+
+#[test]
+fn delayed_capture_replay_reports_late_entries() {
+    for speed in [1.0, 0.7] {
+        let (on_time_pitch, on_time) = replay_entries(speed, 0.0, &TWO_PHRASES);
+        assert_eq!(on_time.judged, 2, "on-time entries at {speed}: {on_time:?}");
+        assert_eq!(
+            on_time.on_time, 2,
+            "on-time entries at {speed}: {on_time:?}"
+        );
+        assert!(on_time_pitch.overall_score.unwrap() > 80.0);
+
+        let (late_pitch, late) = replay_entries(speed, 0.150, &TWO_PHRASES);
+        assert_eq!(late.judged, 2, "late entries at {speed}: {late:?}");
+        for entry in &late.entries {
+            assert_eq!(entry.verdict, OnsetVerdict::Late, "at {speed}: {entry:?}");
+            let offset = entry.offset_ms.unwrap();
+            assert!(
+                (offset - 150.0).abs() <= 20.0,
+                "late entry at {speed} should read 150 ms real time, got {offset}"
+            );
+        }
+        // Timing feedback stays separate: the late but in-tune pass keeps a good pitch score.
+        assert!(
+            late_pitch.overall_score.unwrap() > 80.0,
+            "pitch score at {speed}: {:?}",
+            late_pitch.overall_score
+        );
+    }
+}
+
+#[test]
+fn entry_after_short_rest_is_judged_in_replay() {
+    // A 200 ms rest after a phrase sung to its end: the tracker's voicing tail
+    // must not make the next entry unjudgeable.
+    let phrases = [(0.5, 2.0, 57.0, 220.0), (2.2, 3.7, 60.0, 261.6256)];
+    for speed in [1.0, 0.7] {
+        let (_, timing) = replay_entries(speed, 0.0, &phrases);
+        let second = timing.entries.iter().find(|e| e.note_id == 2).unwrap();
+        assert_eq!(
+            second.verdict,
+            OnsetVerdict::OnTime,
+            "entry after a 200 ms rest at {speed}: {second:?}"
+        );
+    }
 }
