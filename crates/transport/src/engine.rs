@@ -22,6 +22,11 @@ pub enum PracticeMode {
     ReducedVocal,
 }
 
+/// Slowest supported playback speed (Plan 8).
+pub const MIN_PLAYBACK_SPEED: f64 = 0.5;
+/// Fastest supported playback speed: the original tempo (Plan 8).
+pub const MAX_PLAYBACK_SPEED: f64 = 1.0;
+
 /// Sample-accurate A–B loop boundaries (PRA-04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopRegion {
@@ -189,6 +194,8 @@ pub struct TransportBlockMeta {
     pub generation_id: u64,
     pub start_song_sec: f64,
     pub end_song_sec: f64,
+    /// Song seconds advanced per output second while this block played (Plan 8).
+    pub playback_speed: f64,
     pub rendered_frames: usize,
     /// If a loop wrapped mid-block, the output frame index where the new generation starts.
     pub loop_split_frame: Option<usize>,
@@ -215,6 +222,8 @@ pub struct TransportEngine {
     /// Audition isolated estimated vocal stem only (for melody editing / review).
     audition_vocal_only: bool,
     semitone_shift: i8,
+    /// Song seconds per output second, in `MIN_PLAYBACK_SPEED..=MAX_PLAYBACK_SPEED`.
+    playback_speed: f64,
     master_volume: f32,
     count_in_enabled: bool,
     count_in_remaining_out_samples: usize,
@@ -247,6 +256,7 @@ impl TransportEngine {
             guide_vocal_level: 1.0,
             audition_vocal_only: false,
             semitone_shift: 0,
+            playback_speed: 1.0,
             master_volume: 0.85,
             count_in_enabled: false,
             count_in_remaining_out_samples: 0,
@@ -305,6 +315,12 @@ impl TransportEngine {
     #[must_use]
     pub const fn semitone_shift(&self) -> i8 {
         self.semitone_shift
+    }
+
+    /// Song seconds advanced per output second (1.0 is the original tempo).
+    #[must_use]
+    pub const fn playback_speed(&self) -> f64 {
+        self.playback_speed
     }
 
     #[must_use]
@@ -404,9 +420,32 @@ impl TransportEngine {
         let clamped = semitones.clamp(-12, 12);
         if clamped != self.semitone_shift {
             self.semitone_shift = clamped;
-            self.shifter_left.set_semitones(clamped);
-            self.shifter_right.set_semitones(clamped);
+            self.apply_shifter_ratio();
         }
+    }
+
+    /// Sets playback speed without changing pitch or loop boundaries (Plan 8).
+    /// Clamped to `MIN_PLAYBACK_SPEED..=MAX_PLAYBACK_SPEED`; non-finite values
+    /// are ignored. A change starts a new transport generation, like a seek,
+    /// so no pass mixes speeds.
+    pub fn set_playback_speed(&mut self, speed: f64) {
+        if !speed.is_finite() {
+            return;
+        }
+        let clamped = speed.clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED);
+        if clamped.to_bits() != self.playback_speed.to_bits() {
+            self.playback_speed = clamped;
+            self.apply_shifter_ratio();
+            self.bump_generation();
+        }
+    }
+
+    /// Varispeed lowers pitch by `playback_speed`, so the shifter applies the
+    /// key shift divided by the speed. Exactly 1.0 (bypass) at key 0, full speed.
+    fn apply_shifter_ratio(&mut self) {
+        let ratio = 2.0_f64.powf(f64::from(self.semitone_shift) / 12.0) / self.playback_speed;
+        self.shifter_left.set_ratio(ratio);
+        self.shifter_right.set_ratio(ratio);
     }
 
     /// Sets or clears the A–B loop region.
@@ -519,6 +558,7 @@ impl TransportEngine {
                 generation_id: self.generation_id,
                 start_song_sec,
                 end_song_sec: start_song_sec,
+                playback_speed: self.playback_speed,
                 rendered_frames: out_frames,
                 loop_split_frame,
                 loop_end_song_sec,
@@ -560,6 +600,7 @@ impl TransportEngine {
                 generation_id: self.generation_id,
                 start_song_sec,
                 end_song_sec: start_song_sec,
+                playback_speed: self.playback_speed,
                 rendered_frames: out_frames,
                 loop_split_frame,
                 loop_end_song_sec,
@@ -581,7 +622,7 @@ impl TransportEngine {
         let src = self.source.as_ref().expect("checked above");
         let src_sr = src.sample_rate_hz;
         let total_frames = src.total_frames() as f64;
-        let step = f64::from(src_sr) / f64::from(output_sample_rate_hz);
+        let step = f64::from(src_sr) / f64::from(output_sample_rate_hz) * self.playback_speed;
         let has_stems = src.has_aligned_stems();
         let vocal_level = self.guide_vocal_level;
         let audition_vocal_only = self.audition_vocal_only;
@@ -644,6 +685,7 @@ impl TransportEngine {
             generation_id: self.generation_id,
             start_song_sec,
             end_song_sec: self.position_sec(),
+            playback_speed: self.playback_speed,
             rendered_frames: out_frames,
             loop_split_frame,
             loop_end_song_sec,
@@ -687,6 +729,152 @@ fn sample_source_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sine_source(freq_hz: f64, sr: u32, seconds: f64) -> AudioSource {
+        let n = (seconds * f64::from(sr)) as usize;
+        let mono: Vec<f32> = (0..n)
+            .map(|i| (2.0 * PI * freq_hz * i as f64 / f64::from(sr)).sin() as f32 * 0.5)
+            .collect();
+        AudioSource::from_mono(sr, &mono)
+    }
+
+    fn render_left(eng: &mut TransportEngine, frames: usize, sr: u32) -> Vec<f32> {
+        let mut buf = vec![0.0_f32; frames * 2];
+        eng.render_block(&mut buf, sr);
+        buf.iter().step_by(2).copied().collect()
+    }
+
+    fn zero_crossing_hz(samples: &[f32], sr: u32) -> f64 {
+        let crossings = samples
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
+        crossings as f64 / (samples.len() as f64 / f64::from(sr))
+    }
+
+    #[test]
+    fn unit_speed_zero_key_renders_source_samples_exactly() {
+        let sr = 48_000;
+        let src = sine_source(220.0, sr, 1.0);
+        let expected: Vec<f32> = src.original_stereo[..4_096 * 2]
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect();
+        let mut eng = TransportEngine::new();
+        eng.load_source(src);
+        eng.play(sr);
+
+        let left = render_left(&mut eng, 4_096, sr);
+        let vol = eng.master_volume();
+        for (i, (&got, &src_sample)) in left.iter().zip(&expected).enumerate() {
+            assert_eq!(got, src_sample * vol, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn seventy_percent_speed_advances_song_by_point_seven_per_output_second() {
+        let sr = 48_000;
+        let mut eng = TransportEngine::new();
+        eng.load_source(sine_source(220.0, sr, 2.0));
+        eng.set_playback_speed(0.7);
+        eng.play(sr);
+
+        let mut buf = vec![0.0_f32; 4_800 * 2];
+        let meta = eng.render_block(&mut buf, sr);
+        assert!((eng.position_sec() - 0.7 * 4_800.0 / 48_000.0).abs() < 1e-9);
+        assert!((meta.end_song_sec - meta.start_song_sec - 0.07).abs() < 1e-9);
+        assert!((meta.playback_speed - 0.7).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn seventy_percent_speed_preserves_pitch() {
+        let sr = 48_000;
+        let mut eng = TransportEngine::new();
+        eng.load_source(sine_source(220.0, sr, 2.0));
+        eng.set_playback_speed(0.7);
+        eng.play(sr);
+
+        let left = render_left(&mut eng, 24_000, sr);
+        let measured_hz = zero_crossing_hz(&left[8_000..22_000], sr);
+        assert!(
+            (measured_hz - 220.0).abs() < 6.0,
+            "expected A3 ~220 Hz at 70% speed, measured {measured_hz:.2} Hz"
+        );
+    }
+
+    #[test]
+    fn speed_composes_with_key_shift() {
+        let sr = 48_000;
+        let mut eng = TransportEngine::new();
+        eng.load_source(sine_source(220.0, sr, 2.0));
+        eng.set_semitone_shift(2);
+        eng.set_playback_speed(0.7);
+        eng.play(sr);
+
+        let left = render_left(&mut eng, 24_000, sr);
+        let expected_hz = 220.0 * 2.0_f64.powf(2.0 / 12.0);
+        let measured_hz = zero_crossing_hz(&left[8_000..22_000], sr);
+        assert!(
+            (measured_hz - expected_hz).abs() < 6.0,
+            "expected B3 ~{expected_hz:.2} Hz, measured {measured_hz:.2} Hz"
+        );
+        assert_eq!(eng.semitone_shift(), 2);
+    }
+
+    #[test]
+    fn speed_change_keeps_loop_frames_and_bumps_generation() {
+        let sr = 48_000;
+        let mut eng = TransportEngine::new();
+        eng.load_source(sine_source(220.0, sr, 4.0));
+        let region = LoopRegion::from_seconds(1.0, 2.0, sr, true);
+        eng.set_loop_region(Some(region));
+        let gen_before = eng.generation_id();
+
+        eng.set_playback_speed(0.8);
+        assert_eq!(eng.loop_region(), Some(region));
+        assert!(eng.generation_id() > gen_before);
+
+        let gen_after = eng.generation_id();
+        eng.set_playback_speed(0.8);
+        assert_eq!(
+            eng.generation_id(),
+            gen_after,
+            "unchanged speed keeps the pass"
+        );
+    }
+
+    #[test]
+    fn playback_speed_is_clamped_and_ignores_non_finite_values() {
+        let mut eng = TransportEngine::new();
+        assert!((eng.playback_speed() - 1.0).abs() < f64::EPSILON);
+        eng.set_playback_speed(0.2);
+        assert!((eng.playback_speed() - MIN_PLAYBACK_SPEED).abs() < f64::EPSILON);
+        eng.set_playback_speed(1.7);
+        assert!((eng.playback_speed() - MAX_PLAYBACK_SPEED).abs() < f64::EPSILON);
+        eng.set_playback_speed(f64::NAN);
+        assert!((eng.playback_speed() - MAX_PLAYBACK_SPEED).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn count_in_lasts_two_real_seconds_at_any_speed() {
+        let sr = 48_000;
+        let mut eng = TransportEngine::new();
+        eng.load_source(sine_source(220.0, sr, 4.0));
+        eng.set_playback_speed(0.5);
+        eng.set_count_in_enabled(true);
+        eng.play(sr);
+
+        let mut buf = vec![0.0_f32; 4_800 * 2];
+        for block in 0..20 {
+            let meta = eng.render_block(&mut buf, sr);
+            assert!(meta.count_in_active, "block {block} should be count-in");
+            assert!(meta.end_song_sec.abs() < 1e-12);
+        }
+        let meta = eng.render_block(&mut buf, sr);
+        assert!(!meta.count_in_active);
+        assert!((meta.end_song_sec - 0.05).abs() < 1e-9);
+    }
 
     #[test]
     fn seek_and_loop_increment_generation_and_preserve_loop_across_key_shift() {
