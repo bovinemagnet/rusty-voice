@@ -1,6 +1,6 @@
 # Plan 4 — Complete practice journeys and qualify a release
 
-Status: proposed. Requirements: PRO-01/02, FIT-01, PRA-01–04, HIS-01 and PRD sections 3, 8–10. Depends on Plans 1–3 for controller, timing and persistence contracts. Retain egui pending the optional Plan 5 decision.
+Status (17 December 2026): journeys implemented; release qualification open. `crates/desktop/tests/plan4_journeys.rs` covers the first-session journey, guided range gating, piano-roll geometry and contrast, the accessible note list with persisted preferences, and comparable history with reopen and delete. Packaging has templates and a staged smoke check in CI, but no installer is built, signed or notarised. Open code work: focus-preservation and large-label tests. Screen readers, the hardware matrix and the 8/10 usability gate need external evidence. Requirements: PRO-01/02, FIT-01, PRA-01–04, HIS-01 and PRD sections 3, 8–10. Depends on Plans 1–3 for controller, timing and persistence contracts. Retain egui pending the optional Plan 5 decision.
 
 ## TDD slices
 
