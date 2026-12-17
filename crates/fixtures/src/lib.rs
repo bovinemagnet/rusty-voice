@@ -115,6 +115,7 @@ pub fn write_wav_pcm24(
 /// Simulates microphone capture with a known loopback latency, sample-rate
 /// conversion (e.g. 44.1 kHz playback -> 48 kHz capture), and optional clock drift,
 /// then runs the live YIN tracker and aligns frames via `DeviceTimingModel`.
+/// `singer_signal_at_play_sr` is in real time; sample times and durations are in song time.
 #[must_use]
 pub fn replay_simulated_capture(
     singer_signal_at_play_sr: &[f32],
@@ -130,11 +131,13 @@ pub fn replay_simulated_capture(
 
     let mut tracker = StreamingPitchTracker::new(cap_sr);
     let mut samples = Vec::new();
+    // Each 10 ms capture frame covers `10 ms × playback speed` of song time.
+    let song_duration_sec = 0.010 * timing.playback_speed();
     tracker.push_samples(&captured, |frame| {
         let song_sec = timing.capture_frame_to_song_sec(frame.center_frame);
         samples.push(SingerSample {
             time_sec: song_sec,
-            duration_sec: 0.010,
+            duration_sec: song_duration_sec,
             freq_hz: frame.estimate.freq_hz,
             input_valid: true,
             clipped: frame.estimate.clipped,

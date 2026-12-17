@@ -276,6 +276,24 @@ fn scenario_practice_transport_and_mix_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "0");
     wait_visible(d, "Key: +0 st");
 
+    // 4b. Playback speed "Slower"/"Faster" and "Progressive Tempo" (Plan 8).
+    wait_visible(d, "Speed: 100%");
+    click(d, "Slower");
+    wait_visible(d, "Speed: 95%");
+    click(d, "Faster");
+    wait_visible(d, "Speed: 100%");
+    assert_eq!(is_checked(d, "Progressive Tempo"), Some(false));
+    click(d, "Progressive Tempo");
+    assert_eq!(is_checked(d, "Progressive Tempo"), Some(true));
+    wait_visible(d, "Speed: 70%");
+    click(d, "Progressive Tempo");
+    assert_eq!(is_checked(d, "Progressive Tempo"), Some(false));
+    wait_visible(d, "Speed: 70%");
+    for _ in 0..6 {
+        click(d, "Faster");
+    }
+    wait_visible(d, "Speed: 100%");
+
     // 5. Practice mode buttons: "Listen", "Reduced Vocal" (enabled with stems!), "Sing Along".
     click(d, "Listen");
     assert_eq!(is_checked(d, "Listen"), Some(true));

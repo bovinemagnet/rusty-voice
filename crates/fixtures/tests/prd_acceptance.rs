@@ -487,3 +487,83 @@ fn cross_crate_replay_with_drift_non_vocal_spans_and_separate_loop_generations()
         sum2.pitch_accuracy
     );
 }
+
+/// Plan 8 Task 4: a singer following 70% playback sings in real time; scoring
+/// must see song time, so coverage stays proportional rather than inflated.
+#[test]
+fn slowed_replay_scores_sung_target_at_seventy_percent() {
+    let speed = 0.7;
+    let play_sr = 44_100_u32;
+    let cap_sr = 48_000_u32;
+    let delay_sec = 0.055;
+    let sig = DeviceRouteSignature {
+        input_device_id: "usb-mic".into(),
+        input_channel: 0,
+        output_device_id: "wired-hp".into(),
+        input_sample_rate_hz: cap_sr,
+        output_sample_rate_hz: play_sr,
+        input_buffer_frames: 256,
+        output_buffer_frames: 256,
+        route_description: "wired".into(),
+    };
+    let mut timing = DeviceTimingModel::new(
+        sig.clone(),
+        LatencyComponents {
+            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
+                .window_center_delay_sec(),
+            ..Default::default()
+        },
+    );
+    assert!(timing.apply_saved_calibration(&sig, delay_sec, 0.0));
+    timing.set_playback_speed(speed);
+    timing.set_anchor(0, 0.0);
+
+    // Song-time targets: A3 (0.5..2.0 s) then C4 (2.2..3.7 s).
+    let target_notes = vec![
+        NoteEvent::new(1, 0.5, 2.0, play_sr, 57.0, ConfidenceClass::Reliable, 0.95),
+        NoteEvent::new(2, 2.2, 3.7, play_sr, 60.0, ConfidenceClass::Reliable, 0.95),
+    ];
+    let config = ScoringConfig {
+        difficulty: Difficulty::Standard,
+        semitone_shift: 0,
+        phrase_window_sec: None,
+    };
+
+    // The singer hears each note at real time song/speed and sings `fraction` of it.
+    let sing = |fraction: f64| {
+        let total_frames = (4.2 / speed * f64::from(play_sr)) as usize;
+        let mut pcm = vec![0.0_f32; total_frames];
+        for (start, end, hz) in [(0.5, 2.0, 220.0), (2.2, 3.7, 261.6256)] {
+            let real_len = (end - start) * fraction / speed;
+            let tone = synth_vocal_tone(hz, real_len, play_sr, 0.45, 0.0);
+            let onset = (start / speed * f64::from(play_sr)) as usize;
+            pcm[onset..onset + tone.len()].copy_from_slice(&tone);
+        }
+        let samples = replay_simulated_capture(&pcm, play_sr, cap_sr, delay_sec, &timing);
+        score_phrase(&target_notes, &samples, config, &[])
+    };
+
+    let full = sing(1.0);
+    assert!(
+        full.pitch_accuracy.unwrap() > 0.95,
+        "accuracy at 70%: {:?}",
+        full.pitch_accuracy
+    );
+    let full_coverage = full.coverage.unwrap();
+    assert!(
+        full_coverage > 0.90 && full_coverage <= 1.0,
+        "coverage at 70%: {full_coverage}"
+    );
+    assert!(
+        full.overall_score.unwrap() > 88.0,
+        "{:?}",
+        full.overall_score
+    );
+
+    // Half of each note sung: real-time sample durations would inflate this to ~0.71.
+    let half_coverage = sing(0.5).coverage.unwrap();
+    assert!(
+        (0.42..=0.56).contains(&half_coverage),
+        "half-sung coverage at 70% should be ~0.5, got {half_coverage}"
+    );
+}

@@ -218,6 +218,7 @@ fn attempt_snapshot_survives_reopen_enforces_like_for_like_comparison_and_delete
                 calibration_signature: Some(sig.clone()),
                 measured_offset_ms: 41.5,
                 manual_offset_ms: -2.0,
+                playback_speed: 0.8,
             },
             created_at_utc: "2026-12-15T01:00:00Z".into(),
         };
@@ -394,4 +395,88 @@ fn durable_pending_reanalysis_survives_restart_and_publishes_new_contour_and_ste
     };
     reopened.save_ui_preferences(&prefs).unwrap();
     assert_eq!(reopened.load_ui_preferences().unwrap(), prefs);
+}
+
+// ---- Plan 8 Task 6: playback speed in attempt history ----
+
+fn speed_attempt(id: &str, rev_id: &str, playback_speed: f64) -> AttemptRecord {
+    AttemptRecord {
+        id: id.into(),
+        profile_id: "p1".into(),
+        track_id: "t1".into(),
+        melody_revision_id: rev_id.into(),
+        semitone_shift: 0,
+        difficulty: Difficulty::Standard,
+        phrase_start_sec: None,
+        phrase_end_sec: None,
+        calibrated: false,
+        completion_status: "completed".into(),
+        summary: score_phrase(&[], &[], ScoringConfig::default(), &[]),
+        settings_snapshot: AttemptSettingsSnapshot {
+            playback_speed,
+            ..AttemptSettingsSnapshot::default()
+        },
+        created_at_utc: "2026-12-17T10:00:00Z".into(),
+    }
+}
+
+#[test]
+fn legacy_attempt_without_speed_loads_at_full_speed() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("legacy.sqlite");
+    {
+        let db = LibraryDb::open(&db_path).unwrap();
+        db.upsert_profile(&SingerProfile::new("p1", "Singer A"))
+            .unwrap();
+        db.upsert_track(&sample_track("t1", "Song 1")).unwrap();
+        let (_, rev) = db
+            .save_analysis("t1", &sample_analysis(48_000), None)
+            .unwrap();
+        db.save_attempt(&speed_attempt("slow", &rev.id, 0.7))
+            .unwrap();
+    }
+
+    // Rewrite the stored snapshot as a pre-speed build wrote it: no `playback_speed` key.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let json: String = conn
+            .query_row(
+                "SELECT settings_snapshot_json FROM attempts WHERE id = 'slow'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value
+                .as_object_mut()
+                .unwrap()
+                .remove("playback_speed")
+                .is_some()
+        );
+        conn.execute(
+            "UPDATE attempts SET settings_snapshot_json = ?1 WHERE id = 'slow'",
+            [value.to_string()],
+        )
+        .unwrap();
+    }
+
+    let db = LibraryDb::open(&db_path).unwrap();
+    let loaded = db.get_attempt("slow").unwrap().expect("attempt exists");
+    assert!((loaded.settings_snapshot.playback_speed - 1.0).abs() < f64::EPSILON);
+    assert!((AttemptSettingsSnapshot::default().playback_speed - 1.0).abs() < f64::EPSILON);
+}
+
+#[test]
+fn attempts_at_different_speeds_are_not_comparable() {
+    let slow = speed_attempt("a1", "rev", 0.7);
+    let slow_again = speed_attempt("a2", "rev", 0.7);
+    let full = speed_attempt("a3", "rev", 1.0);
+    assert!(slow.is_comparable_to(&slow_again));
+    assert!(!slow.is_comparable_to(&full));
+
+    let context =
+        |speed: f64| slow.matches_context("p1", "t1", "rev", 0, Difficulty::Standard, None, speed);
+    assert!(context(0.7));
+    assert!(!context(1.0));
 }

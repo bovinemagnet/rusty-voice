@@ -13,7 +13,8 @@ pub use calibration::{
 };
 pub use clock::{DeviceRouteSignature, DeviceTimingModel, LatencyComponents};
 pub use engine::{
-    AudioSource, LoopRegion, PracticeMode, ReferenceTone, TransportBlockMeta, TransportEngine,
+    AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode, ReferenceTone,
+    TransportBlockMeta, TransportEngine,
 };
 pub use pitch_shift::PitchShifter;
 pub use resample::{resample_linear_cubic, resample_mono};

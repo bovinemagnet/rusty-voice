@@ -34,7 +34,7 @@ cargo run -p rusty-voice-desktop --features "gpui,ui-test" --example ui_compare 
 
 The comparator requires each scenario exactly once, schema version 1, successful outcomes and evidence on both sides. It compares final and intermediate business outcomes; score tolerance is 0.01 points. Missing/failed scenarios, changed loop bounds, lost preferences, changed review state or different saved scores fail. Renderer-specific pixels/roles, elapsed times and platform strings are not parity assertions. Without `--features gpui`, requesting `gpui` from `ui_compare` or `--gpui` from `rusty-voice` exits nonzero with a feature hint rather than silently falling back.
 
-Add a required GPUI CI matrix entry when that driver exists. Run both on the same revision and fixtures. Maintain separate screenshot baselines for each renderer, OS and scale; do not make egui's pixels the GPUI acceptance criterion.
+CI's `gpui-frontend` job (added 17 December 2026; first run passed on macOS and Windows; on Linux the GPUI build and tests ran but one egui button test timed out after 30 s waiting for analysis. With `--test-threads=2` on the button suite the rerun passed; the cause, probably runner CPU contention, is not confirmed) runs the GPUI clippy check, both test suites and the comparison above on Windows, macOS and Linux, and uploads `ui-journeys-gpui-<os>` artifacts. Run both frontends on the same revision and fixtures. Maintain separate screenshot baselines for each renderer, OS and scale; do not make egui's pixels the GPUI acceptance criterion.
 
 ## Native macOS smoke
 
@@ -52,6 +52,6 @@ For inspection, create a disposable directory containing `.rusty-voice-ui-test`,
 
 ## Validation boundary
 
-On 16 December 2026, the seven headless journeys passed locally on macOS. The Swift runner compiled, but its execution was blocked by macOS Accessibility permissions. A separate native launch could not be inspected through this session's app automation surface; it is not recorded as a native pass.
+On 16 December 2026, the seven headless journeys passed locally on macOS. On 17 December 2026, with `--features "gpui,ui-test"` on macOS, `ui_journeys` (17 tests) and `ui_buttons` (12 tests) passed and `ui_compare compare` reported that all shared scenario outcomes match. The Swift runner compiled, but its execution was blocked by macOS Accessibility permissions. A separate native launch could not be inspected through this session's app automation surface; it is not recorded as a native pass.
 
-Native Windows/Linux adapters, permission-dialog automation, full file-picker coverage, image baselines, release-mode frame/input latency benchmarks and actual GPUI parity remain qualification work. Headless tests do not establish screen-reader usability, GPU rendering quality, hardware timing or installer behavior. See [Plan 6](../plans/06-ui-automation.md) and [Plan 5](../plans/05-gpui-review.md).
+Native Windows/Linux adapters, permission-dialog automation, full file-picker coverage, image baselines, release-mode frame/input latency benchmarks, GPUI runs on Windows and Linux, and native GPUI parity remain qualification work. Headless tests do not establish screen-reader usability, GPU rendering quality, hardware timing or installer behavior. See [Plan 6](../plans/06-ui-automation.md) and [Plan 5](../plans/05-gpui-review.md).

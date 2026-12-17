@@ -146,6 +146,7 @@ fn first_session_journey_import_range_sing_missed_note_reference_retry_and_saved
             generation_id: 10,
             song_sec: 0.6 + i as f64 * 0.01,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(midi_to_hz(55.0)),
                 midi: Some(55.0),
@@ -162,6 +163,7 @@ fn first_session_journey_import_range_sing_missed_note_reference_retry_and_saved
             generation_id: 10,
             song_sec: 4.9 + i as f64 * 0.01,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(midi_to_hz(58.8)),
                 midi: Some(58.8),
@@ -234,6 +236,7 @@ fn guided_range_exercise_gates_reference_tones_denied_mic_outliers_and_requires_
             generation_id: 1,
             song_sec: 0.0,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(220.0),
                 midi: Some(57.0),
@@ -263,6 +266,7 @@ fn guided_range_exercise_gates_reference_tones_denied_mic_outliers_and_requires_
             generation_id: 1,
             song_sec: 0.0,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(220.0),
                 midi: Some(57.0),
@@ -289,6 +293,7 @@ fn guided_range_exercise_gates_reference_tones_denied_mic_outliers_and_requires_
             generation_id: 1,
             song_sec: 0.0,
             duration_sec: 0.01,
+            song_duration_sec: 0.01,
             estimate: PitchEstimate {
                 freq_hz: Some(220.0),
                 midi: Some(57.0),
@@ -317,6 +322,7 @@ fn guided_range_exercise_gates_reference_tones_denied_mic_outliers_and_requires_
                 generation_id: 1,
                 song_sec: 0.0,
                 duration_sec: 0.1,
+                song_duration_sec: 0.1,
                 estimate: PitchEstimate {
                     freq_hz: None,
                     midi: None,
@@ -333,6 +339,7 @@ fn guided_range_exercise_gates_reference_tones_denied_mic_outliers_and_requires_
                 generation_id: 1,
                 song_sec: 0.0,
                 duration_sec: 0.01,
+                song_duration_sec: 0.01,
                 estimate: PitchEstimate {
                     freq_hz: Some(220.0),
                     midi: Some(57.0),
@@ -508,6 +515,7 @@ fn accessible_note_list_persists_reduced_motion_and_reopens_or_deletes_comparabl
                 generation_id: 3,
                 song_sec: 0.3 + i as f64 * 0.01,
                 duration_sec: 0.01,
+                song_duration_sec: 0.01,
                 estimate: PitchEstimate {
                     freq_hz: Some(220.0),
                     midi: Some(57.0),

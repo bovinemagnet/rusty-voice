@@ -102,6 +102,10 @@ impl UiTestEnvironment {
                     self.telemetry.generation_id += 1;
                 }
                 AudioCommand::SetSemitoneShift(s) => self.telemetry.semitone_shift = s,
+                AudioCommand::SetPlaybackSpeed(s) => {
+                    self.telemetry.playback_speed = s;
+                    self.telemetry.generation_id += 1;
+                }
                 AudioCommand::SetMode(m) => self.telemetry.mode = m,
                 AudioCommand::StartMicCapture => {
                     self.telemetry.mic_status = MicStatus::Active {
@@ -158,6 +162,7 @@ impl UiTestEnvironment {
                             generation_id: self.telemetry.generation_id,
                             song_sec: f.center_frame as f64 / 44_100.0,
                             duration_sec: 0.01,
+                            song_duration_sec: 0.01,
                             estimate: f.estimate,
                             scorable: true,
                         }))

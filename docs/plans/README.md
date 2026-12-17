@@ -1,22 +1,23 @@
 # Rusty Voice implementation plans
 
-Reviewed 15 December 2026 against [PRD v0.1](../prd/RustyVoice-PRD.md) and the implementation now recorded in commit `2ede8f1` (`Add initial Rusty Voice workspace, crates, and PRD`). These are proposed work packages, not completed implementations.
+First reviewed 15 December 2026 against [PRD v0.1](../prd/RustyVoice-PRD.md) and commit `2ede8f1`. Status updated 17 December 2026 against `main` at `3c0cfe8` and an audit of each plan's slices against the code and tests. "Implemented" below means code and automated tests exist, not that a PRD release gate has been measured.
 
 ## Findings and sequence
 
-All eight proposed crates exist, with roughly 13,000 lines of Rust. The remaining work is primarily correctness, integration, test coverage, and measured release qualification. Do not rebuild components just because their release acceptance is incomplete.
+All workspace crates exist, including the leaf `separator` crate and the toolkit-independent `ui-test` crate. Plans 1–4 are largely implemented and tested headlessly. Their remaining code work is listed in each plan's status line. P0 release still needs hardware, corpus, accessibility, installer and usability evidence that tests cannot provide. Do not rebuild components just because their release acceptance is incomplete.
 
-| Order | Plan | Main outcome | Dependencies |
+| Order | Plan | Main outcome | Status (17 December 2026) |
 | --- | --- | --- | --- |
-| 1 | [Component test foundations](01-component-testing.md) | Headless application tests and reproducible CI | None |
-| 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronization and reliable attempts | Test seams from 1 |
-| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Test seams from 1; corpus work can start immediately |
-| 4 | [Practice UX and release qualification](04-practice-and-release.md) | Complete journeys, accessibility, packaging evidence | 2 and 3 for release sign-off |
-| Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Shared controller from 1; does not block correctness fixes |
-| Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Controller/ports from 1; acceptance gate for 5 |
-| With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | None; feeds Plan 3 slice 1 backend selection |
+| 1 | [Component test foundations](01-component-testing.md) | Headless application tests and reproducible CI | Implemented; migration tests and fixture procedure open |
+| 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronisation and reliable attempts | Largely implemented; flush, callback-allocation and device-loss tests open; hardware evidence open |
+| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; separator cancellation, incremental import, several failure-path tests open; corpus evidence open |
+| 4 | [Practice UX and release qualification](04-practice-and-release.md) | Complete journeys, accessibility, packaging evidence | Journeys implemented; installers, screen readers, hardware matrix and usability open |
+| Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out (passed on rerun with two test threads; cause not confirmed); performance and native measurements not run; egui stays default |
+| Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
+| With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | Merged (PR #1); evidence gates blocked on corpus, model and licence |
+| P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | Tasks 1–7 implemented on `feature/p1-speed-control` (PR #2), headless-tested only; listening and hardware timing checks not run |
 
-M0 feasibility remains open despite broad feature coverage. M1 needs real timing integration; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. P1 speed control, recordings, MIDI, onset scoring, and progress trends remain deferred until P0 gates pass.
+M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured. Recordings, MIDI, onset scoring, octave practice, range-based warm-ups and progress trends are still unplanned.
 
 ## Requirement coverage and gaps
 
@@ -24,23 +25,25 @@ M0 feasibility remains open despite broad feature coverage. M1 needs real timing
 
 | PRD scope | Present implementation | Remaining work / evidence | Plan |
 | --- | --- | --- | --- |
-| LIB-01/02 | [scanner and relinking](../../crates/library/src/scanner.rs), Symphonia decoding, SQLite catalogue | UI performs imports and playback decoding synchronously; walker errors are flattened away; full codec matrix unverified | 3 |
-| LIB-03 | [queue](../../crates/analysis/src/queue.rs), persisted jobs, worker | Single worker versus two claimed jobs; unbounded channels; cancellation checked around whole analysis; restart/failure/deletion races need tests | 3 |
-| LIB-04, FIT-01 | Filters, range summaries, fit and key rankings, extreme-note navigation | Large-library responsiveness and UI withholding/refresh contracts need integration tests | 1, 3, 4 |
-| ANA-01/02 | [spectral center separator](../../crates/separator/src/spectral.rs), harmonic/Viterbi estimator and quality states | No held-out human vocal corpus or measured full-mix acceptance; centered instruments remain an important evaluation risk | 3 |
-| ANA-03/04 | Raw contours, segmentation, editor, revision storage | Reanalysis review loses new result metadata; transactional publication and restartable review missing | 3 |
-| PRO-01/02 | Manual profiles, observed range, guided exercise and confirmation UI | Headless lifecycle tests; verify reference tones cannot confirm the singer's boundary | 1, 4 |
-| AUD-01/02/04 | CPAL routes, capture lifecycle, monitoring defaults, loss events | Native permission/hot-plug tests; explicit stream negotiation; hardware-independent adapter tests | 2, 4 |
-| AUD-03, PRA-01 | [timing model](../../crates/transport/src/clock.rs), calibration, generation IDs | Callbacks ignore timestamps; worker render position drives timing; raw sample queues lack generation metadata and seek flushing | 2 |
-| PRA-02/03/04 | Stem controls, pitch shifter, count-in, tones, saved loops | Real audio alignment/quality, mixed-rate monitoring, score exclusion and end-to-end replay coverage | 2, 4 |
-| SCO-01 | Deterministic eligibility, accuracy, coverage, coaching | Desktop pass lifecycle, discontinuity handling, and silence versus unavailable input need tests | 2 |
-| HIS-01 | [attempt persistence](../../crates/library/src/db.rs), history panel | Full preset/calibration snapshot; comparison currently filters only shift/difficulty; reopen/delete individual attempts | 2, 4 |
-| Sections 3, 8–10 | Custom piano roll, reduced motion, contrast toggle, cache/privacy controls, synthetic fixtures | Semantic keyboard access, scalable labels, responsive I/O, migrations, release CI/installers, hardware/corpus/usability reports | 1, 3, 4 |
+| LIB-01/02 | [scanner and relinking](../../crates/library/src/scanner.rs), Symphonia decoding, SQLite catalogue, background import and decode | Imports arrive as one batch; `commit_scanned_batch` and `refresh_library` run on the UI thread; codec matrix covers about half the combinations | 3 |
+| LIB-03 | [queue](../../crates/analysis/src/queue.rs), persisted jobs, bounded worker, one analysis slot | Separator ignores cancellation inside its loop; no mid-run cancellation test | 3 |
+| LIB-04, FIT-01 | Filters, range summaries, fit and key rankings, extreme-note navigation | Large-library responsiveness not measured | 3, 4 |
+| ANA-01/02 | [spectral center separator](../../crates/separator/src/spectral.rs), opt-in ONNX backend, harmonic/Viterbi estimator and quality states | No held-out human vocal corpus or measured full-mix acceptance; centred instruments remain an evaluation risk | 3, 7 |
+| ANA-03/04 | Raw contours, segmentation, editor, revision storage, durable pending reanalysis, transactional publication | Tests for review replace and cancel, failing `save_analysis`, schema migration; settings hash in derived-data keys | 3 |
+| PRO-01/02 | Manual profiles, observed range, guided exercise with confirmation gating | Covered headlessly; native microphone permission flow untested | 4 |
+| AUD-01/02/04 | CPAL routes, pure stream negotiation, capture lifecycle, monitoring defaults, loss events | Native permission and hot-plug tests; 256-frame fallback in route signatures | 2, 4 |
+| AUD-03, PRA-01 | [timing model](../../crates/transport/src/clock.rs), callback timestamps, generation-tagged frames, seek and loop flushing | Flush tests for pause, source replacement and reconnect; callback allocation/lock harness; `separation_alignment_sec` unset; measured timing on hardware | 2 |
+| PRA-02/03/04 | Stem controls, pitch shifter, count-in, tones, saved loops, resampled monitoring | Real audio alignment and listening quality; stricter monitoring test | 2, 4 |
+| SCO-01 | Deterministic eligibility, accuracy, coverage, coaching, discontinuity pausing | Controller-level test that device loss saves an incomplete attempt | 2 |
+| HIS-01 | [attempt persistence](../../crates/library/src/db.rs) with settings snapshot, like-for-like comparison, reopen and delete | Single-attempt deletion proven only at database level | 2, 4 |
+| Sections 3, 8–10 | Custom piano roll, reduced motion, contrast, accessible note list, cache/privacy controls, packaging templates, staged smoke check | Focus-preservation and large-label tests; built, signed installers; hardware, corpus, screen-reader and usability reports | 3, 4 |
 
-## Baseline validation
+## Validation record
 
-`cargo test --workspace --locked --offline` passed: **40 tests**, no failures, on macOS 27.2.1 arm64, Rust/Cargo 1.100.1. Breakdown: analysis 6, audio 3, pitch 4, scoring 15, transport 9, cross-crate fixtures 3. Desktop and library have zero crate-local tests; library behavior is partially covered by fixture integration tests. Documentation tests contain no tests.
+17 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-speed-control` (after Plan 8 Tasks 1–7): `cargo test --workspace --locked` passed **196 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 8 with `--features ui-test` and 17 with `--features "gpui,ui-test"`, `ui_buttons` passed 12, and `ui_compare compare` reported matching outcomes. CI on `main` at `3c0cfe8` passed on Linux, macOS and Windows.
 
-This was a local automated baseline, not a hardware timing, microphone permission, GUI, real-vocal accuracy, or cross-platform certification run. Build/fmt/clippy and release measurements are prescribed below but were not all run for this documentation change.
+15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
+
+These are automated runs, not hardware timing, microphone permission, native GUI, real-vocal accuracy or installer certification.
 
 All plans use [repository TDD guidance](../../AGENTS.md): demonstrate an expected failure, implement, then refactor. Each completed slice runs its targeted tests followed by workspace test, build, formatting, and clippy checks. Record actual commands and results; never convert an unmeasured release gate into a passing claim.

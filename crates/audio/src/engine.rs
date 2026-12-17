@@ -71,6 +71,8 @@ pub struct AudioTelemetry {
     pub count_in_active: bool,
     pub reference_tone_active: bool,
     pub semitone_shift: i8,
+    /// Song seconds presented per real second (1.0 = original tempo).
+    pub playback_speed: f64,
     pub mode: PracticeMode,
     pub guide_vocal_level: f32,
     pub master_volume: f32,
@@ -97,7 +99,10 @@ pub struct AudioTelemetry {
 pub struct LivePitchPoint {
     pub generation_id: u64,
     pub song_sec: f64,
+    /// Real (capture) time covered by this frame, for real-time exercises.
     pub duration_sec: f64,
+    /// Song time covered by this frame (`duration_sec × playback speed`), for scoring.
+    pub song_duration_sec: f64,
     pub estimate: PitchEstimate,
     pub scorable: bool,
 }
@@ -144,6 +149,8 @@ pub enum AudioCommand {
     SetGuideVocalLevel(f32),
     SetAuditionVocalOnly(bool),
     SetSemitoneShift(i8),
+    /// Pitch-preserving playback speed; a change starts a new generation like a seek.
+    SetPlaybackSpeed(f64),
     SetMasterVolume(f32),
     SetCountIn(bool),
     TriggerReferenceTone {
@@ -443,6 +450,7 @@ fn rebuild_timing_model<O, I>(
     };
     let mut model = DeviceTimingModel::new(sig, components);
     model.manual_offset_sec = manual_sec;
+    model.set_playback_speed(transport.playback_speed());
     Some(model)
 }
 
@@ -675,6 +683,26 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 {
                     m.components.pitch_shifter_delay_sec =
                         self.transport.pitch_shifter_delay_sec(o.sample_rate_hz);
+                }
+            }
+            AudioCommand::SetPlaybackSpeed(speed) => {
+                let generation_before = self.transport.generation_id();
+                self.transport.set_playback_speed(speed);
+                if self.transport.generation_id() != generation_before {
+                    // Like a seek, but resume from what was presented rather than the
+                    // render-ahead position, so the flushed queue does not skip audio.
+                    if !self.transport.is_count_in_active() {
+                        self.transport.seek_seconds(self.presented_position_sec);
+                    }
+                    self.presented_position_sec = self.transport.position_sec();
+                    self.flush_for_discontinuity(self.transport.generation_id());
+                }
+                if let Some(m) = self.timing_model.as_mut() {
+                    m.set_playback_speed(self.transport.playback_speed());
+                    if let Some(o) = self.active_output.as_ref() {
+                        m.components.pitch_shifter_delay_sec =
+                            self.transport.pitch_shifter_delay_sec(o.sample_rate_hz);
+                    }
                 }
             }
             AudioCommand::SetMasterVolume(v) => {
@@ -956,9 +984,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             // Defer loop completion until captured samples covering the end of this loop
             // (plus total calibration/algorithmic latency) have been processed.
             if (ev.flags & OUTPUT_FLAG_LOOP_END) != 0 && self.pending_loop_completion.is_none() {
+                // A capture-side wait, so song-time offsets convert to real seconds.
                 let extra_latency_sec = self.timing_model.as_ref().map_or(0.05, |m| {
-                    (m.measured_offset_sec + m.manual_offset_sec + m.components.total_sec())
-                        .clamp(0.0, 0.35)
+                    (m.measured_offset_sec
+                        + m.manual_offset_sec
+                        + m.components.real_time_sec()
+                        + m.components.song_time_sec() / m.playback_speed())
+                    .clamp(0.0, 0.35)
                 });
                 let extra_frames = (extra_latency_sec * f64::from(in_sr)).ceil() as i64;
                 let pres_cap = estimate_capture_frame_at_presentation(
@@ -1014,7 +1046,8 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     0
                 };
                 let base_flags = playing_flag | count_in_flag;
-                let frame_dt = 1.0 / f64::from(out_sr.max(1));
+                // Song seconds per output frame: varispeed advances the song by `speed`.
+                let frame_dt = meta.playback_speed / f64::from(out_sr.max(1));
 
                 for f in 0..block_frames {
                     let (frame_gen, frame_sec, extra_flag) = match meta.loop_split_frame {
@@ -1216,6 +1249,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         let song_pos_fallback = self.presented_position_sec;
 
         let mut latest = self.latest_pitch;
+        let song_duration_sec = 0.010 * self.transport.playback_speed();
         let timing_ref = self.timing_model.as_ref();
         self.tracker.push_samples(slice, |frame| {
             latest = Some(frame.estimate);
@@ -1226,6 +1260,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 generation_id: active_gen_for_slice,
                 song_sec,
                 duration_sec: 0.010,
+                song_duration_sec,
                 estimate: frame.estimate,
                 scorable,
             }));
@@ -1255,6 +1290,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             count_in_active: self.transport.is_count_in_active(),
             reference_tone_active: self.transport.is_reference_tone_active(),
             semitone_shift: self.transport.semitone_shift(),
+            playback_speed: self.transport.playback_speed(),
             mode: self.transport.mode(),
             guide_vocal_level: self.transport.guide_vocal_level(),
             master_volume: self.transport.master_volume(),

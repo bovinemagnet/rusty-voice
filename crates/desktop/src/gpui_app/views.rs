@@ -9,7 +9,7 @@ use rusty_voice_scoring::{
     ConfidenceClass, Difficulty, REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC,
     midi_to_note_name,
 };
-use rusty_voice_transport::PracticeMode;
+use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
 use crate::controller::ActiveTab;
 use crate::piano_roll::update_vertical_scale_for_rest;
@@ -1030,6 +1030,14 @@ pub fn render_practice_view(
         .child(vsep(theme))
         .child(label(
             &reg,
+            format!("Speed: {:.0}%", view.ctrl.playback_speed * 100.0),
+            theme.text,
+            12.0,
+            true,
+        ))
+        .child(vsep(theme))
+        .child(label(
+            &reg,
             format!("Out: {}", view.ctrl.telemetry.output_device_name),
             theme.muted_text,
             12.0,
@@ -1173,6 +1181,8 @@ pub fn render_practice_view(
     let has_loop = view.ctrl.active_loop.is_some();
     let count_in = view.ctrl.count_in_enabled;
     let shift = view.ctrl.telemetry.semitone_shift;
+    let speed = view.ctrl.playback_speed;
+    let progressive = view.ctrl.progressive_tempo;
     let mode = view.ctrl.telemetry.mode;
     let has_stems = view.ctrl.loaded_has_stems;
     let guide_lvl = view.ctrl.telemetry.guide_vocal_level;
@@ -1310,6 +1320,47 @@ pub fn render_practice_view(
             },
         ));
     }
+
+    // Pitch-preserving playback speed, 50–100% in 5% steps (PRD P1, Plan 8)
+    transport_bar = transport_bar
+        .child(vsep(theme))
+        .child(label(&reg, "Speed:", theme.muted_text, 12.0, false))
+        .child(button(
+            &reg,
+            theme,
+            "prac-speed-down",
+            "Slower",
+            speed > MIN_PLAYBACK_SPEED + 1e-9,
+            cx,
+            move |this, _, _, cx| {
+                this.ctrl.set_playback_speed(speed - 0.05);
+                cx.notify();
+            },
+        ))
+        .child(button(
+            &reg,
+            theme,
+            "prac-speed-up",
+            "Faster",
+            speed < MAX_PLAYBACK_SPEED - 1e-9,
+            cx,
+            move |this, _, _, cx| {
+                this.ctrl.set_playback_speed(speed + 0.05);
+                cx.notify();
+            },
+        ))
+        .child(checkbox(
+            &reg,
+            theme,
+            "prac-progressive-tempo",
+            "Progressive Tempo",
+            progressive,
+            cx,
+            move |this, _, _, cx| {
+                this.ctrl.set_progressive_tempo(!progressive);
+                cx.notify();
+            },
+        ));
 
     transport_bar = transport_bar
         .child(vsep(theme))

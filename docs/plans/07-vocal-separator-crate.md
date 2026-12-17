@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: implemented on branch feature/vocal-separator; evidence gates BLOCKED (see Evidence). Requirements: ANA-01, ANA-02 (separation quality feeds evidence states), PRA-02 (reduced-vocal stems), LIB-03 (cancellation), PRD §7.3 (alignment counted once), §8 (local inference, offline model installation, privacy), §9 (file compatibility, responsiveness), §11 (licence review). Depends on nothing; it refines Plan 3 slice 1 by giving the separator its own crate and evaluation. Melody, key and note detection stay in `analysis`.
+Status: implemented and merged to `main` in PR #1 (15 December 2026); evidence gates BLOCKED (see Evidence). Requirements: ANA-01, ANA-02 (separation quality feeds evidence states), PRA-02 (reduced-vocal stems), LIB-03 (cancellation), PRD §7.3 (alignment counted once), §8 (local inference, offline model installation, privacy), §9 (file compatibility, responsiveness), §11 (licence review). Depends on nothing; it refines Plan 3 slice 1 by giving the separator its own crate and evaluation. Melody, key and note detection stay in `analysis`.
 
 **Goal:** Create `crates/separator` (`rusty-voice-separator`), a leaf crate whose only job is to separate the vocal from the accompaniment in WAV, FLAC and MP3 sources. It must run both as part of the app and later as an independent module.
 

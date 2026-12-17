@@ -19,11 +19,13 @@ use rusty_voice_library::{
 };
 use rusty_voice_scoring::{
     AttemptFault, Difficulty, NoteEvent, PhraseScoreSummary, PitchFrame, RangeExerciseState,
-    ScoringConfig, SingerProfile, SingerSample, VocalRange, compute_fit_summary,
+    ScoringConfig, SingerProfile, SingerSample, TempoLadder, VocalRange, compute_fit_summary,
     compute_range_summary, detect_playback_leakage, midi_to_note_name, parse_note_name,
     score_phrase,
 };
-use rusty_voice_transport::{AudioSource, LoopRegion, PracticeMode};
+use rusty_voice_transport::{
+    AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
+};
 
 use crate::piano_roll::{PianoRollViewState, TracePoint};
 use crate::ports::{
@@ -104,6 +106,10 @@ pub struct AppController {
     pub difficulty: Difficulty,
     pub active_loop: Option<LoopRegion>,
     pub count_in_enabled: bool,
+    /// Requested playback speed (0.5–1.0 in 5% steps); engine telemetry reports the applied one.
+    pub playback_speed: f64,
+    /// Progressive tempo: step the speed up after each successful loop pass (PRD P1).
+    pub progressive_tempo: bool,
     pub loop_preset_name: String,
     pub saved_presets: Vec<PracticePreset>,
     pub track_attempts: Vec<AttemptRecord>,
@@ -229,6 +235,7 @@ impl AppController {
             count_in_active: false,
             reference_tone_active: false,
             semitone_shift: 0,
+            playback_speed: 1.0,
             mode: PracticeMode::SingAlong,
             guide_vocal_level: 1.0,
             master_volume: 0.85,
@@ -320,6 +327,8 @@ impl AppController {
             difficulty: Difficulty::Standard,
             active_loop: None,
             count_in_enabled: true,
+            playback_speed: 1.0,
+            progressive_tempo: false,
             loop_preset_name: "Chorus Loop".into(),
             saved_presets: Vec::new(),
             track_attempts: Vec::new(),
@@ -1001,6 +1010,47 @@ impl AppController {
         self.audio.send(AudioCommand::SetCountIn(enabled));
     }
 
+    /// Requests a pitch-preserving playback speed, snapped to 5% steps within 50–100%.
+    pub fn set_playback_speed(&mut self, speed: f64) {
+        if !speed.is_finite() {
+            return;
+        }
+        let snapped = ((speed * 20.0).round() / 20.0).clamp(MIN_PLAYBACK_SPEED, MAX_PLAYBACK_SPEED);
+        self.playback_speed = snapped;
+        self.audio.send(AudioCommand::SetPlaybackSpeed(snapped));
+    }
+
+    /// Turns progressive tempo on (starting at the ladder's first speed) or off
+    /// (keeping the current speed).
+    pub fn set_progressive_tempo(&mut self, enabled: bool) {
+        self.progressive_tempo = enabled;
+        if enabled {
+            self.set_playback_speed(TempoLadder::default().start_speed);
+            if self.telemetry.playing {
+                self.restart_phrase();
+            }
+        }
+    }
+
+    /// Applies the tempo ladder to the pass just finalised. A step during playback
+    /// restarts the phrase so the faster pass is scored from its start.
+    fn advance_progressive_tempo(&mut self, finished: Option<&PhraseScoreSummary>, restart: bool) {
+        let Some(summary) = finished.filter(|_| self.progressive_tempo) else {
+            return;
+        };
+        let next = TempoLadder::default().next_speed(
+            self.playback_speed,
+            !summary.incomplete,
+            summary.overall_score,
+        );
+        if (next - self.playback_speed).abs() > 1e-9 {
+            self.set_playback_speed(next);
+            if restart {
+                self.restart_phrase();
+            }
+        }
+    }
+
     pub fn set_semitone_shift(&mut self, shift: i8) {
         let clamped = shift.clamp(-6, 6);
         self.telemetry.semitone_shift = clamped;
@@ -1111,18 +1161,20 @@ impl AppController {
     /// - Each transport generation is finalized at most once.
     /// - Denied microphone produces an unscored summary and is never saved.
     /// - Persistence errors are surfaced via `last_error` without wiping existing `track_attempts`.
-    pub fn finalize_pass_score(&mut self, persist: bool) {
+    ///
+    /// Returns the summary produced by this call, or `None` when nothing was scored.
+    pub fn finalize_pass_score(&mut self, persist: bool) -> Option<PhraseScoreSummary> {
         // Never score or persist in ListenOnly mode (PRA-02, Plan 1 & 2).
         if self.telemetry.mode == PracticeMode::ListenOnly {
-            return;
+            return None;
         }
         // Prevent duplicate finalization for the same transport generation.
         if self.last_finalized_generation_id == Some(self.current_generation_id) {
-            return;
+            return None;
         }
         let notes = self.active_notes().to_vec();
         if notes.is_empty() {
-            return;
+            return None;
         }
 
         let mut faults = self.pass_faults.clone();
@@ -1135,7 +1187,7 @@ impl AppController {
         // If neither any valid samples nor any fault were captured in this generation,
         // avoid persisting spurious empty attempts on idle Pause clicks.
         if self.pass_samples.is_empty() && faults.is_empty() {
-            return;
+            return None;
         }
 
         let phrase_window_sec = self
@@ -1185,6 +1237,7 @@ impl AppController {
                     calibration_signature: self.telemetry.route_signature.clone(),
                     measured_offset_ms: self.telemetry.measured_offset_ms,
                     manual_offset_ms: self.telemetry.manual_offset_ms,
+                    playback_speed: self.telemetry.playback_speed,
                 },
                 created_at_utc: self.clock.now_utc_rfc3339(),
             };
@@ -1198,7 +1251,8 @@ impl AppController {
             }
         }
 
-        self.last_score_summary = Some(summary);
+        self.last_score_summary = Some(summary.clone());
+        Some(summary)
     }
 
     /// Returns only like-for-like comparable attempts matching the active profile,
@@ -1222,6 +1276,7 @@ impl AppController {
                     self.telemetry.semitone_shift,
                     self.difficulty,
                     phrase_window,
+                    self.telemetry.playback_speed,
                 )
             })
             .collect()
@@ -1263,6 +1318,7 @@ impl AppController {
 
         self.difficulty = att.difficulty;
         self.set_semitone_shift(att.semitone_shift);
+        self.set_playback_speed(att.settings_snapshot.playback_speed);
         self.set_guide_vocal_level(att.settings_snapshot.guide_vocal_level);
         self.set_count_in_enabled(att.settings_snapshot.count_in_enabled);
         if let (Some(start), Some(end)) = (att.phrase_start_sec, att.phrase_end_sec) {
@@ -1906,7 +1962,8 @@ impl AppController {
                     } else if self.telemetry.playing {
                         self.session_state = SessionState::ActiveScoring;
                     } else if reached_end {
-                        self.finalize_pass_score(true);
+                        let finished = self.finalize_pass_score(true);
+                        self.advance_progressive_tempo(finished.as_ref(), false);
                         self.session_state = SessionState::Paused;
                     } else if self.session_state == SessionState::ActiveScoring {
                         self.session_state = SessionState::Paused;
@@ -1960,7 +2017,7 @@ impl AppController {
                     if pt.scorable && self.telemetry.mode != PracticeMode::ListenOnly {
                         self.pass_samples.push(SingerSample {
                             time_sec: pt.song_sec,
-                            duration_sec: pt.duration_sec,
+                            duration_sec: pt.song_duration_sec,
                             freq_hz: pt.estimate.freq_hz,
                             input_valid: true,
                             clipped: pt.estimate.clipped,
@@ -1972,7 +2029,7 @@ impl AppController {
                         // so Listen-Only frames can never contaminate or persist as scored attempts.
                         self.leakage_samples.push(SingerSample {
                             time_sec: pt.song_sec,
-                            duration_sec: pt.duration_sec,
+                            duration_sec: pt.song_duration_sec,
                             freq_hz: pt.estimate.freq_hz,
                             input_valid: true,
                             clipped: pt.estimate.clipped,
@@ -1993,15 +2050,18 @@ impl AppController {
                     completed_generation_id,
                     new_generation_id,
                 } => {
-                    if completed_generation_id == self.current_generation_id {
-                        self.finalize_pass_score(true);
-                    }
+                    let finished = if completed_generation_id == self.current_generation_id {
+                        self.finalize_pass_score(true)
+                    } else {
+                        None
+                    };
                     self.current_generation_id = new_generation_id;
                     self.last_finalized_generation_id = None;
                     self.live_trace.clear();
                     self.pass_samples.clear();
                     self.leakage_samples.clear();
                     self.pass_faults.clear();
+                    self.advance_progressive_tempo(finished.as_ref(), true);
                 }
                 AudioEvent::CalibrationCompleted(res) => {
                     self.calibration_status_msg = Some(res.reason.clone());

@@ -10,6 +10,7 @@ pub mod model;
 pub mod pitch_math;
 pub mod profile;
 pub mod session;
+pub mod tempo;
 pub mod time;
 
 pub use fit::{
@@ -32,4 +33,5 @@ pub use session::{
     CoachingPrompt, NoteScoreDetail, PhraseScoreSummary, ScoringConfig, SingerSample,
     detect_playback_leakage, score_phrase,
 };
+pub use tempo::TempoLadder;
 pub use time::SamplePosition;

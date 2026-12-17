@@ -4,7 +4,7 @@
 use egui::Ui;
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::{Difficulty, midi_to_note_name};
-use rusty_voice_transport::{LoopRegion, PracticeMode};
+use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
 use crate::controller::{ActiveTab, AppController};
 use crate::piano_roll::{draw_piano_roll, draw_song_overview, update_vertical_scale_for_rest};
@@ -35,6 +35,8 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         ));
         ui.separator();
         ui.label(format!("Key: {:+} st", ctrl.telemetry.semitone_shift));
+        ui.separator();
+        ui.label(format!("Speed: {:.0}%", ctrl.playback_speed * 100.0));
         ui.separator();
         ui.label(format!("Out: {}", ctrl.telemetry.output_device_name));
         if ctrl.telemetry.count_in_active {
@@ -181,6 +183,34 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
         }
         if ctrl.telemetry.semitone_shift != 0 && ui.small_button("0").clicked() {
             ctrl.set_semitone_shift(0);
+        }
+
+        ui.separator();
+
+        // Pitch-preserving playback speed, 50–100% in 5% steps (PRD P1, Plan 8)
+        ui.label("Speed:");
+        let speed = ctrl.playback_speed;
+        if ui
+            .add_enabled(
+                speed > MIN_PLAYBACK_SPEED + 1e-9,
+                egui::Button::new("Slower").small(),
+            )
+            .clicked()
+        {
+            ctrl.set_playback_speed(speed - 0.05);
+        }
+        if ui
+            .add_enabled(
+                speed < MAX_PLAYBACK_SPEED - 1e-9,
+                egui::Button::new("Faster").small(),
+            )
+            .clicked()
+        {
+            ctrl.set_playback_speed(speed + 0.05);
+        }
+        let mut progressive = ctrl.progressive_tempo;
+        if ui.checkbox(&mut progressive, "Progressive Tempo").changed() {
+            ctrl.set_progressive_tempo(progressive);
         }
 
         ui.separator();
