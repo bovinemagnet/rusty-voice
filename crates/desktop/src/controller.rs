@@ -18,11 +18,11 @@ use rusty_voice_library::{
     commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
-    AttemptFault, Difficulty, NoteEvent, OnsetConfig, PhraseProgress, PhraseScoreSummary,
-    PitchFrame, RangeExerciseState, ScoringConfig, SingerProfile, SingerSample, TempoLadder,
-    VocalRange, compute_fit_summary, compute_range_summary, detect_playback_leakage,
-    fastest_passing_speed, midi_to_note_name, parse_note_name, pitch_trend, score_onsets,
-    score_phrase, timing_trend,
+    AttemptFault, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, NoteEvent, OnsetConfig,
+    PhraseProgress, PhraseScoreSummary, PitchFrame, RangeExerciseState, ScoringConfig,
+    ShiftEvaluation, SingerProfile, SingerSample, TempoLadder, VocalRange, compute_fit_summary,
+    compute_range_summary, detect_playback_leakage, evaluate_shift, fastest_passing_speed,
+    midi_to_note_name, parse_note_name, pitch_trend, score_onsets, score_phrase, timing_trend,
 };
 use rusty_voice_transport::{
     AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
@@ -111,6 +111,9 @@ pub struct AppController {
     pub playback_speed: f64,
     /// Progressive tempo: step the speed up after each successful loop pass (PRD P1).
     pub progressive_tempo: bool,
+    /// Octave the singer practises relative to the written melody (−1, 0, +1).
+    /// Moves targets only; the engine keeps the key shift (Plan 11).
+    pub octave_shift: i8,
     pub loop_preset_name: String,
     pub saved_presets: Vec<PracticePreset>,
     pub track_attempts: Vec<AttemptRecord>,
@@ -330,6 +333,7 @@ impl AppController {
             count_in_enabled: true,
             playback_speed: 1.0,
             progressive_tempo: false,
+            octave_shift: 0,
             loop_preset_name: "Chorus Loop".into(),
             saved_presets: Vec::new(),
             track_attempts: Vec::new(),
@@ -1052,6 +1056,44 @@ impl AppController {
         }
     }
 
+    /// Sets the practised octave (−1, 0, +1) relative to the written melody.
+    /// Only targets move, so no key change is sent to the engine. A change
+    /// discards the samples of the pass in progress, so a saved pass never mixes
+    /// octaves, and moves the piano roll with the targets. A playing loop restarts
+    /// at the new octave; without a loop playback carries on (Plan 11).
+    pub fn set_octave_shift(&mut self, octave: i8) {
+        let clamped = octave.clamp(MIN_OCTAVE_SHIFT, MAX_OCTAVE_SHIFT);
+        let previous = self.octave_shift;
+        if clamped == previous {
+            return;
+        }
+        self.octave_shift = clamped;
+        self.pass_samples.clear();
+        let moved_semitones = 12.0 * f64::from(clamped - previous);
+        self.piano_roll.view_low_midi += moved_semitones;
+        self.piano_roll.view_high_midi += moved_semitones;
+        let looping = self.active_loop.is_some_and(|l| l.enabled);
+        if self.telemetry.playing && looping && self.telemetry.mode != PracticeMode::ListenOnly {
+            self.restart_phrase();
+        }
+    }
+
+    /// Semitone shift of the singer's targets: key shift plus the practised octave.
+    #[must_use]
+    pub fn target_shift(&self) -> i8 {
+        rusty_voice_scoring::target_shift(self.telemetry.semitone_shift, self.octave_shift)
+    }
+
+    /// Range fit of the active melody at the practised key and octave, when the
+    /// active profile has a comfortable range.
+    #[must_use]
+    pub fn practice_range_fit(&self) -> Option<ShiftEvaluation> {
+        let range = self.active_profile()?.comfortable_range?;
+        let fit = evaluate_shift(self.active_notes(), range, self.target_shift());
+        // With no scoreable target there is no fit to report, not a 0% fit.
+        (fit.eligible_duration_sec > 0.0).then_some(fit)
+    }
+
     pub fn set_semitone_shift(&mut self, shift: i8) {
         let clamped = shift.clamp(-6, 6);
         self.telemetry.semitone_shift = clamped;
@@ -1201,7 +1243,7 @@ impl AppController {
             &self.pass_samples,
             ScoringConfig {
                 difficulty: self.difficulty,
-                semitone_shift: self.telemetry.semitone_shift,
+                semitone_shift: self.target_shift(),
                 phrase_window_sec,
             },
             &faults,
@@ -1213,7 +1255,7 @@ impl AppController {
                 &self.pass_samples,
                 OnsetConfig {
                     difficulty: self.difficulty,
-                    semitone_shift: self.telemetry.semitone_shift,
+                    semitone_shift: self.target_shift(),
                     playback_speed: self.telemetry.playback_speed,
                     calibrated: self.telemetry.calibrated,
                     phrase_window_sec,
@@ -1253,6 +1295,7 @@ impl AppController {
                     measured_offset_ms: self.telemetry.measured_offset_ms,
                     manual_offset_ms: self.telemetry.manual_offset_ms,
                     playback_speed: self.telemetry.playback_speed,
+                    octave_shift: self.octave_shift,
                 },
                 created_at_utc: self.clock.now_utc_rfc3339(),
             };
@@ -1286,6 +1329,7 @@ impl AppController {
                     &track.id,
                     &rev.id,
                     self.telemetry.semitone_shift,
+                    self.octave_shift,
                     self.difficulty,
                     phrase_window,
                     self.telemetry.playback_speed,
@@ -1324,6 +1368,7 @@ impl AppController {
                             &track.id,
                             &rev.id,
                             self.telemetry.semitone_shift,
+                            self.octave_shift,
                             self.difficulty,
                             self.phrase_window(),
                         )
@@ -1376,6 +1421,7 @@ impl AppController {
 
         self.difficulty = att.difficulty;
         self.set_semitone_shift(att.semitone_shift);
+        self.set_octave_shift(att.settings_snapshot.octave_shift);
         self.set_playback_speed(att.settings_snapshot.playback_speed);
         self.set_guide_vocal_level(att.settings_snapshot.guide_vocal_level);
         self.set_count_in_enabled(att.settings_snapshot.count_in_enabled);

@@ -17,9 +17,10 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | With 3 | [Standalone vocal separator crate](07-vocal-separator-crate.md) | Leaf `rusty-voice-separator` crate, WAV/FLAC/MP3 front-end, opt-in ONNX backend, separation SDR evaluation | Merged (PR #1); evidence gates blocked on corpus, model and licence |
 | P1 | [Speed control and progressive tempo](08-speed-control.md) | Pitch-preserving slow practice, 70% → 100% tempo ladder | Merged (PR #2), headless-tested only; listening and hardware timing checks not run |
 | P1 | [Phrase onset scoring](09-onset-scoring.md) | Entry timing after rests, reported separately from pitch | Merged (PR #3), headless and synthetic-replay tested only; defaults await confirmation; real-voice and hardware timing checks not run |
-| P1 | [Longitudinal progress](10-progress-trends.md) | Pitch and timing trends per phrase, tempo reached across speeds | Tasks 1–4 implemented on `feature/p1-progress-trends`, headless-tested only; defaults await confirmation; no usability or native-window check |
+| P1 | [Longitudinal progress](10-progress-trends.md) | Pitch and timing trends per phrase, tempo reached across speeds | Merged (PR #4), headless-tested only; defaults await confirmation; no usability or native-window check |
+| P1 | [Octave practice](11-octave-practice.md) | Sing a melody an octave lower or higher; targets, scoring, history and range fit follow, playback does not | Tasks 1–5 implemented on `feature/p1-octave-practice`, headless-tested only; defaults await confirmation; no real-voice or native-window check |
 
-M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9), then longitudinal progress (Plan 10, chosen 18 December 2026). Recordings, MIDI, octave practice and range-based warm-ups are still unplanned.
+M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9), then longitudinal progress (Plan 10) and octave practice (Plan 11), both chosen 18 December 2026. Recordings, MIDI and range-based warm-ups are still unplanned.
 
 ## Requirement coverage and gaps
 
@@ -42,7 +43,7 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 ## Validation record
 
-18 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-progress-trends` (Plan 10 Tasks 1–4, on top of Plans 8 and 9): `cargo test --workspace --locked` passed **250 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 9 with `--features ui-test` and 19 with `--features "gpui,ui-test"`, `ui_buttons` passed 6 with `--features ui-test` and 12 with `--features "gpui,ui-test"`, and `ui_compare compare` reported matching outcomes for all eight shared scenarios. These are headless runs, not native-window or hardware checks. CI on PR #3 passed on Linux, macOS and Windows before its merge at `78b489b`.
+18 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-octave-practice` (Plan 11 Tasks 1–5, on top of Plans 8–10): `cargo test --workspace --locked` passed **271 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 9 with `--features ui-test` and 19 with `--features "gpui,ui-test"`, `ui_buttons` passed 6 with `--features ui-test` and 12 with `--features "gpui,ui-test"`, and `ui_compare compare` reported matching outcomes for all eight shared scenarios. These are headless runs, not native-window or hardware checks. CI on PR #4 passed on Linux, macOS and Windows before its merge at `afe4141`.
 
 15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
 

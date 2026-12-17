@@ -219,6 +219,7 @@ fn attempt_snapshot_survives_reopen_enforces_like_for_like_comparison_and_delete
                 measured_offset_ms: 41.5,
                 manual_offset_ms: -2.0,
                 playback_speed: 0.8,
+                octave_shift: -1,
             },
             created_at_utc: "2026-12-15T01:00:00Z".into(),
         };
@@ -475,8 +476,9 @@ fn attempts_at_different_speeds_are_not_comparable() {
     assert!(slow.is_comparable_to(&slow_again));
     assert!(!slow.is_comparable_to(&full));
 
-    let context =
-        |speed: f64| slow.matches_context("p1", "t1", "rev", 0, Difficulty::Standard, None, speed);
+    let context = |speed: f64| {
+        slow.matches_context("p1", "t1", "rev", 0, 0, Difficulty::Standard, None, speed)
+    };
     assert!(context(0.7));
     assert!(!context(1.0));
 }
@@ -559,18 +561,95 @@ fn legacy_attempt_without_timing_loads_with_no_timing() {
 #[test]
 fn phrase_context_match_ignores_speed_only() {
     let slow = speed_attempt("a1", "rev", 0.7);
-    assert!(slow.matches_phrase_context("p1", "t1", "rev", 0, Difficulty::Standard, None));
-    assert!(!slow.matches_context("p1", "t1", "rev", 0, Difficulty::Standard, None, 1.0));
+    assert!(slow.matches_phrase_context("p1", "t1", "rev", 0, 0, Difficulty::Standard, None));
+    assert!(!slow.matches_context("p1", "t1", "rev", 0, 0, Difficulty::Standard, None, 1.0));
     // Key, difficulty, revision and phrase window still separate attempts.
-    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 2, Difficulty::Standard, None));
-    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 0, Difficulty::Advanced, None));
-    assert!(!slow.matches_phrase_context("p1", "t1", "rev2", 0, Difficulty::Standard, None));
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 2, 0, Difficulty::Standard, None));
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev", 0, 0, Difficulty::Advanced, None));
+    assert!(!slow.matches_phrase_context("p1", "t1", "rev2", 0, 0, Difficulty::Standard, None));
     assert!(!slow.matches_phrase_context(
         "p1",
         "t1",
         "rev",
         0,
+        0,
         Difficulty::Standard,
         Some((1.0, 2.0))
     ));
+}
+
+// ---- Plan 11 Task 2: practised octave in attempt history ----
+
+fn octave_attempt(id: &str, octave_shift: i8) -> AttemptRecord {
+    let mut attempt = speed_attempt(id, "rev", 1.0);
+    attempt.settings_snapshot.octave_shift = octave_shift;
+    attempt
+}
+
+#[test]
+fn attempts_at_different_octaves_are_not_comparable() {
+    let written = octave_attempt("a1", 0);
+    let lower = octave_attempt("a2", -1);
+    let lower_again = octave_attempt("a3", -1);
+    assert!(lower.is_comparable_to(&lower_again));
+    assert!(!lower.is_comparable_to(&written));
+
+    let std = Difficulty::Standard;
+    assert!(lower.matches_context("p1", "t1", "rev", 0, -1, std, None, 1.0));
+    assert!(!lower.matches_context("p1", "t1", "rev", 0, 0, std, None, 1.0));
+    assert!(lower.matches_phrase_context("p1", "t1", "rev", 0, -1, std, None));
+    assert!(!lower.matches_phrase_context("p1", "t1", "rev", 0, 0, std, None));
+    // A key shift of -12 is not the same as singing an octave lower.
+    assert!(!lower.matches_phrase_context("p1", "t1", "rev", -12, 0, std, None));
+}
+
+#[test]
+fn legacy_attempt_without_octave_loads_as_written() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("legacy_octave.sqlite");
+    let rev_id = {
+        let db = LibraryDb::open(&db_path).unwrap();
+        db.upsert_profile(&SingerProfile::new("p1", "Singer A"))
+            .unwrap();
+        db.upsert_track(&sample_track("t1", "Song 1")).unwrap();
+        let (_, rev) = db
+            .save_analysis("t1", &sample_analysis(48_000), None)
+            .unwrap();
+        let mut attempt = octave_attempt("old", -1);
+        attempt.melody_revision_id = rev.id.clone();
+        db.save_attempt(&attempt).unwrap();
+        rev.id
+    };
+
+    // Rewrite the stored snapshot as a pre-octave build wrote it: no `octave_shift` key.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let json: String = conn
+            .query_row(
+                "SELECT settings_snapshot_json FROM attempts WHERE id = 'old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            value
+                .as_object_mut()
+                .unwrap()
+                .remove("octave_shift")
+                .is_some()
+        );
+        conn.execute(
+            "UPDATE attempts SET settings_snapshot_json = ?1 WHERE id = 'old'",
+            [value.to_string()],
+        )
+        .unwrap();
+    }
+
+    let db = LibraryDb::open(&db_path).unwrap();
+    let loaded = db.get_attempt("old").unwrap().expect("attempt exists");
+    assert_eq!(loaded.settings_snapshot.octave_shift, 0);
+    let mut written = octave_attempt("new", 0);
+    written.melody_revision_id = rev_id;
+    assert!(loaded.is_comparable_to(&written));
 }

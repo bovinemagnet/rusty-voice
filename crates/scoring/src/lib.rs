@@ -7,6 +7,7 @@
 
 pub mod fit;
 pub mod model;
+pub mod octave;
 pub mod onset;
 pub mod pitch_math;
 pub mod profile;
@@ -22,6 +23,10 @@ pub use fit::{
 pub use model::{
     AttemptFault, ConfidenceClass, Difficulty, NoteEvent, NoteSource, PitchFrame, SingerProfile,
     VocalRange,
+};
+pub use octave::{
+    MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, octave_context_suffix, octave_readout, range_fit_readout,
+    target_shift,
 };
 pub use onset::{
     OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, history_timing_suffix,

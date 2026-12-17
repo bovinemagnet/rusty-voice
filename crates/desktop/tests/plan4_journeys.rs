@@ -637,3 +637,33 @@ fn packaged_app_smoke_check_validates_manifest_permissions_migrations_and_offlin
     assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     assert_eq!(db.list_profiles().unwrap().len(), 1);
 }
+
+/// Octave practice (Plan 11): the rest-time vertical reframe follows the
+/// practised target, so an octave-lowered phrase comes into view.
+#[test]
+fn vertical_reframe_brings_an_octave_lowered_phrase_into_view() {
+    let a3_phrase = vec![NoteEvent::new(
+        1,
+        4.0,
+        6.0,
+        48_000,
+        57.0,
+        ConfidenceClass::Reliable,
+        0.95,
+    )];
+    let mut state = PianoRollViewState::default();
+    for _ in 0..200 {
+        update_vertical_scale_for_rest(&mut state, &a3_phrase, 2.0, -12);
+    }
+    // A2 (45) is the octave-lowered target.
+    assert!(
+        state.view_low_midi <= 45.0 && state.view_high_midi >= 45.0,
+        "view {}..{}",
+        state.view_low_midi,
+        state.view_high_midi
+    );
+    assert!(
+        state.view_low_midi < 45.0 - 2.0,
+        "keeps a margin below the target"
+    );
+}
