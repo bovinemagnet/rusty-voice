@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status (18 December 2026): planned on `feature/p1-octave-practice`. Requirements: PRD section 10 P1 line ("octave practice"), section 5 ("Never wrap notes into a different octave silently") and section 6 ("Keep octave mistakes visible. A steady octave above the target is +1,200 cents"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that octave practice must not break: SCO-01 (scoring against the active shifted target), PRA-03 (key shift), HIS-01 (like-for-like comparison) and PRO-01/PRO-02 (comfortable range). Depends on Plans 8–10 (speed and onset timing in attempt summaries; phrase progress). The maintainer chose octave practice as the next P1 slice on 18 December 2026 and asked for implementation with design decisions taken through review rather than discussion.
+Status (18 December 2026): Tasks 1–5 implemented on `feature/p1-octave-practice` (octave helpers and readouts in `scoring`; octave in attempt snapshots and comparisons in `library`; `octave_shift`, `target_shift` and `practice_range_fit` in the controller; egui and GPUI controls; the shared `Timeline` journey). Verified by headless and fake-backend tests only: no real-voice, listening or native-window check has been run (see the last section). Requirements: PRD section 10 P1 line ("octave practice"), section 5 ("Never wrap notes into a different octave silently") and section 6 ("Keep octave mistakes visible. A steady octave above the target is +1,200 cents"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that octave practice must not break: SCO-01 (scoring against the active shifted target), PRA-03 (key shift), HIS-01 (like-for-like comparison) and PRO-01/PRO-02 (comfortable range). Depends on Plans 8–10 (speed and onset timing in attempt summaries; phrase progress). The maintainer chose octave practice as the next P1 slice on 18 December 2026 and asked for implementation with design decisions taken through review rather than discussion.
 
 **Goal:** Let a singer deliberately practise a melody one octave below or above where it is written (for example, a baritone singing a soprano line), with targets, note names, scoring and range fit following that choice, while playback stays in the chosen key.
 
@@ -80,7 +80,9 @@ Status (18 December 2026): planned on `feature/p1-octave-practice`. Requirements
 
 ### Task 5: Documentation and validation record
 
-- [ ] Update this status, `docs/plans/README.md` (P1 row, unplanned list, validation record). Commit "Record Plan 11 validation".
+- [x] Update this status, `docs/plans/README.md` (P1 row, unplanned list, validation record). Commit "Record Plan 11 validation".
+
+Red steps seen: all five octave tests in `scoring` failed against stubs; the library tests failed to compile before `octave_shift` existed; with stub controller methods, five of the seven controller tests failed. `applying_a_preset_keeps_the_octave` and `progress_does_not_mix_octaves` passed against the stubs, because Task 2 had already threaded the octave into comparisons and presets never touch it; they stay as characterisation tests. Removing the sample discard from `set_octave_shift` makes `changing_octave_mid_pass_discards_the_mixed_pass` fail. The extended `Timeline` journey failed on egui and then on GPUI (no `Octave Down` control) before each view change. The vertical-reframe test passed on first run and pins the existing geometry at a −12 target shift.
 
 ## Commands
 
