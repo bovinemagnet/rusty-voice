@@ -88,9 +88,9 @@ Samples are sorted by `time_sec` inside the function; it must not assume order. 
 
 **Interfaces:** `PhraseScoreSummary::timing: Option<OnsetSummary>` with `#[serde(default)]`. `score_phrase` sets it to `None`; the caller fills it.
 
-- [ ] Red: `legacy_attempt_without_timing_loads_with_no_timing` (rewrites a saved summary without the key through `rusqlite`); `attempt_timing_round_trips` (saved timing survives reopening).
-- [ ] Red replay (`prd_acceptance.rs`): `delayed_capture_replay_reports_late_entries` uses the fixtures' simulated capture with a singer who enters each phrase 150 ms late at 100% and at 70% speed, scores pitch and onsets, and expects every judged entry `Late` with offset 150 ± 20 ms at both speeds while the pitch overall score stays above 80.
-- [ ] Green; run `cargo test -p rusty-voice-library --test db_contracts` and `cargo test -p rusty-voice-fixtures --test prd_acceptance`; commit.
+- [x] Red: `legacy_attempt_without_timing_loads_with_no_timing` (rewrites a saved summary without the key through `rusqlite`); `attempt_timing_round_trips` (saved timing survives reopening). Both failed to compile before the field existed.
+- [x] Replay acceptance (`prd_acceptance.rs`): `delayed_capture_replay_reports_late_entries` uses the fixtures' simulated capture (55 ms loopback, 44.1 → 48 kHz, live YIN tracker) with a singer who enters two phrases on time and then 150 ms late, at 100% and at 70% speed. It expects every on-time entry `OnTime`, every late entry `Late` with offset 150 ± 20 ms, and the pitch overall score above 80. It passed on its first run because it exercises Task 1's function; it was not a red step. Measured offsets: on time −5/−5 ms at 100% and −9/−14 ms at 70%; late 145/145 ms at 100% and 141/136 ms at 70%. Pitch scores of the late passes were 94 and 97.
+- [x] Green; `cargo test -p rusty-voice-library -p rusty-voice-fixtures -p rusty-voice-scoring` passed 66; commit.
 
 ### Task 3: Controller and both frontends
 

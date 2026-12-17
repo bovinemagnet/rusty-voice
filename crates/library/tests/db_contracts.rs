@@ -12,8 +12,8 @@ use rusty_voice_library::{
     scan_and_probe_paths,
 };
 use rusty_voice_scoring::{
-    ConfidenceClass, Difficulty, NoteEvent, PitchFrame, ScoringConfig, SingerProfile,
-    compute_range_summary, score_phrase,
+    ConfidenceClass, Difficulty, NoteEvent, OnsetDetail, OnsetSummary, OnsetVerdict, PitchFrame,
+    ScoringConfig, SingerProfile, compute_range_summary, score_phrase,
 };
 use rusty_voice_transport::{DeviceRouteSignature, PracticeMode};
 use tempfile::TempDir;
@@ -479,4 +479,76 @@ fn attempts_at_different_speeds_are_not_comparable() {
         |speed: f64| slow.matches_context("p1", "t1", "rev", 0, Difficulty::Standard, None, speed);
     assert!(context(0.7));
     assert!(!context(1.0));
+}
+
+fn late_entry_timing() -> OnsetSummary {
+    OnsetSummary {
+        entries: vec![OnsetDetail {
+            note_id: 1,
+            target_name: "A3".into(),
+            note_start_sec: 1.0,
+            offset_ms: Some(150.0),
+            verdict: OnsetVerdict::Late,
+        }],
+        judged: 1,
+        on_time: 0,
+        timing_accuracy: Some(0.0),
+        median_offset_ms: Some(150.0),
+        provisional: false,
+        coaching: None,
+    }
+}
+
+fn saved_attempt_with_timing(db_path: &std::path::Path) {
+    let db = LibraryDb::open(db_path).unwrap();
+    db.upsert_profile(&SingerProfile::new("p1", "Singer A"))
+        .unwrap();
+    db.upsert_track(&sample_track("t1", "Song 1")).unwrap();
+    let (_, rev) = db
+        .save_analysis("t1", &sample_analysis(48_000), None)
+        .unwrap();
+    let mut attempt = speed_attempt("timed", &rev.id, 1.0);
+    attempt.summary.timing = Some(late_entry_timing());
+    db.save_attempt(&attempt).unwrap();
+}
+
+#[test]
+fn attempt_timing_round_trips() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("timing.sqlite");
+    saved_attempt_with_timing(&db_path);
+
+    let db = LibraryDb::open(&db_path).unwrap();
+    let loaded = db.get_attempt("timed").unwrap().expect("attempt exists");
+    assert_eq!(loaded.summary.timing, Some(late_entry_timing()));
+}
+
+#[test]
+fn legacy_attempt_without_timing_loads_with_no_timing() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("legacy-timing.sqlite");
+    saved_attempt_with_timing(&db_path);
+
+    // Rewrite the stored summary as a pre-timing build wrote it: no `timing` key.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let json: String = conn
+            .query_row(
+                "SELECT summary_json FROM attempts WHERE id = 'timed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(value.as_object_mut().unwrap().remove("timing").is_some());
+        conn.execute(
+            "UPDATE attempts SET summary_json = ?1 WHERE id = 'timed'",
+            [value.to_string()],
+        )
+        .unwrap();
+    }
+
+    let db = LibraryDb::open(&db_path).unwrap();
+    let loaded = db.get_attempt("timed").unwrap().expect("attempt exists");
+    assert_eq!(loaded.summary.timing, None);
 }
