@@ -113,9 +113,9 @@ Defaults below are used until the maintainer changes them. Task 1 depends only o
 
 **Files:** Modify `crates/desktop/src/controller.rs`, `ports.rs` (`FakeAudioPort` position advances at the set speed), `views_*.rs`, `gpui_app/views.rs`; Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
 
-**Interfaces:** `AppController::set_playback_speed(&mut self, speed: f64)`, `AppController::set_progressive_tempo(&mut self, enabled: bool)`. When progressive tempo is on, enabling it sets `TempoLadder::default().start_speed`, and each `LoopPassCompleted` applies `next_speed` from the finalised pass. Attempts save the pass's speed.
+**Interfaces:** `AppController::set_playback_speed(&mut self, speed: f64)`, `AppController::set_progressive_tempo(&mut self, enabled: bool)`. When progressive tempo is on, enabling it sets `TempoLadder::default().start_speed`, and each `LoopPassCompleted` applies `next_speed` from the finalised pass. Attempts save the pass's speed. Scoring samples use `song_duration_sec`; `ex.feed_pitch` keeps `duration_sec`.
 
-- [ ] Red controller contracts: `speed_command_reaches_audio_port`, `progressive_tempo_steps_after_successful_pass`, `progressive_tempo_holds_after_interrupted_pass`, `saved_attempt_records_pass_speed`.
+- [ ] Red controller contracts: `speed_command_reaches_audio_port`, `guided_range_stability_uses_real_time_at_slow_speed`, `progressive_tempo_steps_after_successful_pass`, `progressive_tempo_holds_after_interrupted_pass`, `saved_attempt_records_pass_speed`.
 - [ ] Red UI: `ui_buttons` covers `Playback speed` and `Progressive tempo` on egui and GPUI.
 - [ ] Green; run the UI commands below; commit.
 
