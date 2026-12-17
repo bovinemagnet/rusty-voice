@@ -18,10 +18,10 @@ Status (18 December 2026): Tasks 1–5 implemented on `feature/p1-octave-practic
 2. **The raw guide contour** is drawn over the target bars, so it moves with them. The singer's live trace never moves.
 3. **Range:** −1, 0 or +1 octave (`MIN_OCTAVE_SHIFT`, `MAX_OCTAVE_SHIFT`). Octave errors stay visible: at +1 octave, singing as written reads −1,200 cents. Nothing folds octaves.
 4. **History:** `AttemptSettingsSnapshot.octave_shift` with `#[serde(default)]`, so attempts saved earlier load at octave 0 and there is no schema change. `AttemptRecord.semitone_shift` stays the key, because `reopen_attempt` sends it to the engine. Attempts at different octaves are neither comparable (`is_comparable_to`, `matches_context`) nor in the same phrase context (`matches_phrase_context`), so Plan 10 trends and the tempo line never mix octaves. Reopening an attempt restores its octave.
-5. **Changing octave mid-pass** discards the samples captured so far in that pass and, during playback, restarts the phrase, so a saved pass never mixes octaves (as with a speed change in Plan 8).
-6. **Presets** do not store the octave (that would need a table migration); applying a preset leaves the octave unchanged. Opening another track also keeps it, since the octave describes the singer's voice rather than the song.
-7. **Range fit at the chosen octave:** with a comfortable range saved, the practice screen shows `Range fit: 85% of target time in your comfortable range`, evaluated at `target_shift`. The library's −6…+6 key suggestion is unchanged, and no octave is ever applied automatically.
-8. **Controls and copy:** buttons `Octave Down` and `Octave Up` (each disabled at its limit) and a readout `Sing: as written`, `Sing: 1 octave lower` or `Sing: 1 octave higher`.
+5. **Changing octave mid-pass** discards the samples captured so far in that pass, so a saved pass never mixes octaves, and moves the piano-roll view by the same 12 semitones so a target sung mid-note stays in view. A playing loop restarts at the new octave; without a loop, playback carries on from where it is (restarting would seek back to 0:00), and the rest of that pass is scored at the new octave. This matches Plan 8, where a ladder step restarts only a loop.
+6. **Presets** do not store the octave (that would need a table migration); applying a preset leaves the octave unchanged. Opening another track also keeps it, since the octave describes the singer's voice rather than the song. It is not saved across restarts and it is not tied to a profile, so switching singer keeps the octave too; storing it per profile is the obvious next step if wanted.
+7. **Range fit at the chosen octave:** with a comfortable range saved and at least one scoreable target, the practice screen shows `Range fit: 85% of target time in your comfortable range`, evaluated at `target_shift`. With no scoreable target (for example, an unreviewed uncertain melody) the line is hidden rather than reading 0%. The library's −6…+6 key suggestion is unchanged, and no octave is ever applied automatically.
+8. **Controls and copy:** buttons `Octave Down` and `Octave Up` (each disabled at its limit) and a readout `Sing: as written`, `Sing: 1 octave lower` or `Sing: 1 octave higher`. The empty attempt-history message names the octave when it is not as written (`… +0 st, 1 octave lower, and Standard.`), so history filtered by octave does not look lost.
 
 ## Global Constraints
 
@@ -84,6 +84,8 @@ Status (18 December 2026): Tasks 1–5 implemented on `feature/p1-octave-practic
 
 Red steps seen: all five octave tests in `scoring` failed against stubs; the library tests failed to compile before `octave_shift` existed; with stub controller methods, five of the seven controller tests failed. `applying_a_preset_keeps_the_octave` and `progress_does_not_mix_octaves` passed against the stubs, because Task 2 had already threaded the octave into comparisons and presets never touch it; they stay as characterisation tests. Removing the sample discard from `set_octave_shift` makes `changing_octave_mid_pass_discards_the_mixed_pass` fail. The extended `Timeline` journey failed on egui and then on GPUI (no `Octave Down` control) before each view change. The vertical-reframe test passed on first run and pins the existing geometry at a −12 target shift.
 
+Review follow-ups (after Task 5): `changing_octave_mid_pass_discards_the_mixed_pass` now asserts no restart without a loop, and with `octave_change_moves_the_piano_roll_with_the_targets` and `range_fit_is_hidden_when_no_target_is_scoreable` it failed before the fix. `changing_octave_in_a_playing_loop_restarts_the_phrase` and `opening_a_track_keeps_the_octave` passed on first run and pin existing behaviour. The new `octave_context_suffix` test failed against a stub. The `Timeline` journey now also clicks `Octave Up` (`Note #1 A4`) and waits for the octave in the empty-history message; replacing the suffix with an empty string in the egui view makes it fail.
+
 ## Commands
 
 As Plan 10: workspace tests, fmt, clippy (default and `gpui,ui-test`), `ui_journeys` and `ui_buttons` with `ui-test` and `gpui,ui-test`, and `ui_compare`.
@@ -93,3 +95,4 @@ As Plan 10: workspace tests, fmt, clippy (default and `gpui,ui-test`), `ui_journ
 - Whether singers find a fixed ±1 octave enough (for example, children or very wide ranges) needs usability sessions.
 - Pitch-tracker accuracy for a low male voice singing a line written for a high voice has not been measured on real vocals.
 - No native-window screenshot or screen-reader check of the new controls.
+- No UI journey renders the `Range fit:` line (the `Timeline` journey has no saved range); its copy and visibility are covered by `scoring` and controller tests only.

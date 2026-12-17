@@ -1057,18 +1057,24 @@ impl AppController {
     }
 
     /// Sets the practised octave (−1, 0, +1) relative to the written melody.
-    /// Only targets move, so nothing is sent to the engine. A change discards the
-    /// samples of the pass in progress and, during playback, restarts the phrase,
-    /// so a saved pass never mixes octaves (Plan 11).
+    /// Only targets move, so no key change is sent to the engine. A change
+    /// discards the samples of the pass in progress, so a saved pass never mixes
+    /// octaves, and moves the piano roll with the targets. A playing loop restarts
+    /// at the new octave; without a loop playback carries on (Plan 11).
     pub fn set_octave_shift(&mut self, octave: i8) {
         let clamped = octave.clamp(MIN_OCTAVE_SHIFT, MAX_OCTAVE_SHIFT);
-        if clamped == self.octave_shift {
+        let previous = self.octave_shift;
+        if clamped == previous {
             return;
         }
         self.octave_shift = clamped;
         self.pass_samples.clear();
         self.pass_faults.clear();
-        if self.telemetry.playing {
+        let moved_semitones = 12.0 * f64::from(clamped - previous);
+        self.piano_roll.view_low_midi += moved_semitones;
+        self.piano_roll.view_high_midi += moved_semitones;
+        let looping = self.active_loop.is_some_and(|l| l.enabled);
+        if self.telemetry.playing && looping && self.telemetry.mode != PracticeMode::ListenOnly {
             self.restart_phrase();
         }
     }
@@ -1084,11 +1090,9 @@ impl AppController {
     #[must_use]
     pub fn practice_range_fit(&self) -> Option<ShiftEvaluation> {
         let range = self.active_profile()?.comfortable_range?;
-        Some(evaluate_shift(
-            self.active_notes(),
-            range,
-            self.target_shift(),
-        ))
+        let fit = evaluate_shift(self.active_notes(), range, self.target_shift());
+        // With no scoreable target there is no fit to report, not a 0% fit.
+        (fit.eligible_duration_sec > 0.0).then_some(fit)
     }
 
     pub fn set_semitone_shift(&mut self, shift: i8) {

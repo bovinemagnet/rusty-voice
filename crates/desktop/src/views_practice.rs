@@ -5,8 +5,8 @@ use egui::Ui;
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::{
     Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, TempoLadder, history_timing_suffix,
-    midi_to_note_name, octave_readout, pitch_trend_readout, range_fit_readout,
-    tempo_reached_readout, timing_readout, timing_trend_readout,
+    midi_to_note_name, octave_context_suffix, octave_readout, pitch_trend_readout,
+    range_fit_readout, tempo_reached_readout, timing_readout, timing_trend_readout,
 };
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -606,8 +606,9 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
 
     if matching.is_empty() {
         ui.weak(format!(
-            "No comparable saved attempts yet for this phrase, melody revision, {:+} st, and {}.",
+            "No comparable saved attempts yet for this phrase, melody revision, {:+} st{}, and {}.",
             shift,
+            octave_context_suffix(ctrl.octave_shift),
             diff.label()
         ));
         return;

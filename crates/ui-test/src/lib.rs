@@ -265,9 +265,15 @@ fn journey(
             open_fixture(d, log)?;
             // Octave practice moves the targets, not the playback key (Plan 11).
             d.wait_visible("Note #1 A3")?;
+            click(d, log, "Octave Up")?;
+            d.wait_visible("Sing: 1 octave higher")?;
+            d.wait_visible("Note #1 A4")?;
+            click(d, log, "Octave Down")?;
+            d.wait_visible("Sing: as written")?;
             click(d, log, "Octave Down")?;
             d.wait_visible("Sing: 1 octave lower")?;
             d.wait_visible("Note #1 A2")?;
+            d.wait_visible("st, 1 octave lower, and")?;
             act(d, log, Action::DragOverview { from: 0.2, to: 0.8 })?;
             d.wait_visible("Loop A–B: ON")?;
             click(d, log, "Save Loop / Key")?;

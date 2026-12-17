@@ -25,7 +25,8 @@ pub use model::{
     VocalRange,
 };
 pub use octave::{
-    MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, octave_readout, range_fit_readout, target_shift,
+    MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, octave_context_suffix, octave_readout, range_fit_readout,
+    target_shift,
 };
 pub use onset::{
     OnsetCoaching, OnsetConfig, OnsetDetail, OnsetSummary, OnsetVerdict, history_timing_suffix,

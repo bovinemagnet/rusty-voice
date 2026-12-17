@@ -29,6 +29,16 @@ pub fn octave_readout(octave_shift: i8) -> String {
     }
 }
 
+/// Context suffix for history messages, e.g. `, 1 octave lower`; empty as written.
+#[must_use]
+pub fn octave_context_suffix(octave_shift: i8) -> String {
+    if octave_shift == 0 {
+        return String::new();
+    }
+    let readout = octave_readout(octave_shift);
+    format!(", {}", readout.trim_start_matches("Sing: "))
+}
+
 /// Readout of the range fit at the practised key and octave.
 #[must_use]
 pub fn range_fit_readout(fit: &ShiftEvaluation) -> String {
@@ -97,6 +107,13 @@ mod tests {
         assert_eq!(octave_readout(0), "Sing: as written");
         assert_eq!(octave_readout(-1), "Sing: 1 octave lower");
         assert_eq!(octave_readout(1), "Sing: 1 octave higher");
+    }
+
+    #[test]
+    fn octave_context_suffix_wording() {
+        assert_eq!(octave_context_suffix(0), "");
+        assert_eq!(octave_context_suffix(-1), ", 1 octave lower");
+        assert_eq!(octave_context_suffix(1), ", 1 octave higher");
     }
 
     #[test]

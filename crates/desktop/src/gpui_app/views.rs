@@ -8,8 +8,8 @@ use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_trac
 use rusty_voice_scoring::{
     ConfidenceClass, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, REQUIRED_STABLE_ATTEMPTS,
     REQUIRED_STABLE_HOLD_SEC, TempoLadder, history_timing_suffix, midi_to_note_name,
-    octave_readout, pitch_trend_readout, range_fit_readout, tempo_reached_readout, timing_readout,
-    timing_trend_readout,
+    octave_context_suffix, octave_readout, pitch_trend_readout, range_fit_readout,
+    tempo_reached_readout, timing_readout, timing_trend_readout,
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -2240,8 +2240,9 @@ fn render_attempt_history_panel(
             .child(label(
                 &reg,
                 format!(
-                    "No comparable saved attempts yet for this phrase, melody revision, {:+} st, and {}.",
+                    "No comparable saved attempts yet for this phrase, melody revision, {:+} st{}, and {}.",
                     shift,
+                    octave_context_suffix(view.ctrl.octave_shift),
                     diff.label()
                 ),
                 theme.muted_text,
