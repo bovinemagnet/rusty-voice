@@ -1,0 +1,127 @@
+# Plan 9 — P1 phrase onset scoring
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+Status (17 December 2026): planned on `feature/p1-onset-scoring`; no task implemented. Requirements: PRD section 4 P1 line ("phrase onset scoring") and section 6 ("Keep timing feedback separate from pitch", "Require repeated evidence for a trend"). The PRD gives P1 no requirement IDs, so this plan cites the P0 contracts that onset scoring must not break: SCO-01 (eligible, voiced and hit time; the overall pitch score), AUD-03 (calibrated timing), PRA-01 (generation flushing through seek and loop), HIS-01 (attempt history and like-for-like comparison). Depends on Plan 8 (song-time sample durations at reduced speed). The maintainer chose onset scoring as the next P1 slice on 17 December 2026 and asked for implementation without a design discussion.
+
+**Goal:** Tell the singer whether they came in on time at the start of each sung phrase entry, as separate timing feedback that never changes the pitch score.
+
+**Architecture:** A pure function in `scoring` reads the same target notes and calibrated singer samples that pitch scoring reads. It finds phrase entries (notes after a rest), looks for the first stable voicing around each entry, and reports the offset in real milliseconds. The controller attaches the result to the pass summary, which the attempt history already stores.
+
+**Tech Stack:** Rust 1.100.1 (edition 2024); no new dependencies.
+
+**Spec:** [`docs/prd/RustyVoice-PRD.md`](../prd/RustyVoice-PRD.md) sections 4 (P1), 6 and 7.
+
+## Why a separate function
+
+`score_phrase` removes the first and last `min(60 ms, 15%)` of each note (`trimmed_note_window`) because pitch is unstable there, and onsets live in exactly that region. Onset scoring therefore reads the untrimmed notes and leaves `score_phrase`, `ScoringConfig` and `detect_playback_leakage` unchanged.
+
+## Decisions (agent defaults, awaiting maintainer confirmation)
+
+1. **Scope:** only phrase entries are scored: eligible notes (`NoteEvent::is_eligible`) whose previous non-excluded note ends at least `MIN_ENTRY_REST_SEC = 0.150` song seconds earlier, or that have no previous note. Slurred or held-through notes are not judged. Legato onset detection would need pitch-change detection, which mixes timing with pitch.
+2. **Detection is pitch-agnostic:** an entry is the start of the first run of valid voiced samples lasting at least `MIN_VOICED_RUN_REAL_SEC = 0.030` real seconds. Singing an octave or a semitone away still gives timing feedback; pitch feedback is reported separately.
+3. **Search window:** from `max(start − 0.250 × speed, previous note end)` to `min(start + 0.400 × speed, note end)` in song seconds (250 ms early to 400 ms late in real time).
+4. **Unavailable, never on time:** an entry is `Unavailable` when valid samples do not cover the start of the search window (count-in, loop start, flush, device gap) or when the singer is already voiced there (held through the rest). It is `NoEntry` when the window is covered but no voiced run starts in it. Neither counts toward timing accuracy. The first note of a loop that starts on that note is therefore always unavailable, because no samples are scorable during count-in.
+5. **Real time:** offsets and tolerances are real seconds: `(singer_onset_song − note_start_song) / playback_speed`. Tolerance by difficulty: beginner ±120 ms, standard ±80 ms, advanced ±50 ms. Offsets are displayed rounded to 10 ms (the tracker hop).
+6. **Calibration:** onsets from an uncalibrated pass are marked `provisional` and labelled "uncalibrated" in the UI.
+7. **Separation from pitch:** `overall_score`, the tempo ladder (`TempoLadder::next_speed`) and attempt comparability (`is_comparable_to`) never read the timing result.
+8. **Coaching:** a timing prompt needs at least two entries outside tolerance in the same direction, and the median offset of judged entries must be outside tolerance in that direction: "You came in late on 3 of 4 entries, by about 120 ms. Replay at 01:14." `replay_sec` is the start of the worst entry.
+
+## Global Constraints
+
+- Scoring stays deterministic and device-free (`scoring` has no UI or audio dependency).
+- Timestamps carry units in their names (`_sec`, `_ms`); timing-feedback time is real time, song positions are song time.
+- Old attempt JSON without the timing field must still load (serde default).
+- Shared UI text uses identical accessible names in egui and GPUI, and each is unique on the practice screen: the readout starts `Timing:`.
+
+## Review Focus
+
+1. An early entry at a loop start must not read as on time because frames before the note were never captured (Task 1, `entry_without_samples_before_the_note_is_unavailable`).
+2. A singer holding a previous phrase into the entry must not read as on time (Task 1, `voicing_held_through_the_rest_is_unavailable`).
+3. At 70% speed a 100 ms real-time late entry must read as 100 ms, not 70 ms (Task 1 and Task 2 replay).
+4. A pass that is late everywhere but in tune must still advance the tempo ladder and keep its overall score (Task 3).
+5. A single late entry must not produce a timing coaching prompt (Task 1).
+
+---
+
+### Task 1: Pure onset scoring
+
+**Files:** Create `crates/scoring/src/onset.rs`; modify `crates/scoring/src/lib.rs`.
+
+**Interfaces:** Produces
+
+- `pub const MIN_ENTRY_REST_SEC: f64 = 0.150`, `pub const ONSET_EARLY_WINDOW_REAL_SEC: f64 = 0.250`, `pub const ONSET_LATE_WINDOW_REAL_SEC: f64 = 0.400`, `pub const MIN_VOICED_RUN_REAL_SEC: f64 = 0.030`;
+- `Difficulty::onset_tolerance_sec(self) -> f64` in `model.rs` (0.120 / 0.080 / 0.050);
+- `OnsetConfig { difficulty: Difficulty, playback_speed: f64, calibrated: bool, phrase_window_sec: Option<(f64, f64)> }` (a note belongs to the phrase when its start lies in `[start, end)`);
+- `OnsetVerdict { Early, OnTime, Late, NoEntry, Unavailable }`;
+- `OnsetDetail { note_id: u64, target_name: String, note_start_sec: f64, offset_ms: Option<f64>, verdict: OnsetVerdict }` (`offset_ms` positive is late);
+- `OnsetSummary { entries: Vec<OnsetDetail>, judged: usize, on_time: usize, timing_accuracy: Option<f64>, median_offset_ms: Option<f64>, provisional: bool, coaching: Option<OnsetCoaching> }`, where `judged` counts Early, OnTime and Late, and `timing_accuracy = on_time / judged`;
+- `OnsetCoaching { message: String, replay_sec: f64, direction: OnsetVerdict, occurrences: usize }`;
+- `pub fn score_onsets(notes: &[NoteEvent], samples: &[SingerSample], config: OnsetConfig) -> Option<OnsetSummary>`, which returns `None` when no phrase entry is in scope.
+
+Samples are sorted by `time_sec` inside the function; it must not assume order. Samples with `input_valid == false` break coverage and runs.
+
+- [x] Red, in `onset.rs` tests with 10 ms samples:
+  - `on_time_entry_after_rest_is_on_time` (entry 20 ms late at standard; offset 20 ms);
+  - `late_entry_beyond_tolerance_is_late` (150 ms late; `Late`, offset 150);
+  - `early_entry_is_early` (120 ms early at standard);
+  - `difficulty_changes_the_verdict` (100 ms late is `OnTime` at beginner, `Late` at standard);
+  - `offsets_are_real_time_at_seventy_percent` (singer 70 ms of song late at speed 0.7 reads 100 ms);
+  - `entry_without_samples_before_the_note_is_unavailable`;
+  - `voicing_held_through_the_rest_is_unavailable`;
+  - `slurred_note_is_not_an_entry` (gap below 150 ms; no detail emitted);
+  - `silence_through_window_is_no_entry`;
+  - `brief_voiced_blip_does_not_count_as_entry` (20 ms blip before the real entry);
+  - `octave_low_entry_still_gets_timing` (singer an octave below, on time);
+  - `entries_outside_phrase_window_are_ignored`;
+  - `uncalibrated_pass_is_provisional`;
+  - `no_entries_returns_none`;
+  - `single_late_entry_gives_no_coaching`;
+  - `repeated_late_entries_give_coaching` (3 of 4 late; message names count, median and `Replay at`);
+  - `unsorted_samples_score_the_same`.
+- [x] Run `cargo test -p rusty-voice-scoring onset`; 15 failed against a stub returning `None`. A mutation dropping the coverage check first survived because the test capture opened on a voiced sample; the test now opens unvoiced 100 ms before the note, and both the coverage and held-voicing guards fail their tests when removed.
+- [x] Green; run `cargo test -p rusty-voice-scoring` (42 passed); commit.
+
+### Task 2: Summary field, history and replay acceptance
+
+**Files:** Modify `crates/scoring/src/session.rs`; Test `crates/library/tests/db_contracts.rs`, `crates/fixtures/tests/prd_acceptance.rs`.
+
+**Interfaces:** `PhraseScoreSummary::timing: Option<OnsetSummary>` with `#[serde(default)]`. `score_phrase` sets it to `None`; the caller fills it.
+
+- [ ] Red: `legacy_attempt_without_timing_loads_with_no_timing` (rewrites a saved summary without the key through `rusqlite`); `attempt_timing_round_trips` (saved timing survives reopening).
+- [ ] Red replay (`prd_acceptance.rs`): `delayed_capture_replay_reports_late_entries` uses the fixtures' simulated capture with a singer who enters each phrase 150 ms late at 100% and at 70% speed, scores pitch and onsets, and expects every judged entry `Late` with offset 150 ± 20 ms at both speeds while the pitch overall score stays above 80.
+- [ ] Green; run `cargo test -p rusty-voice-library --test db_contracts` and `cargo test -p rusty-voice-fixtures --test prd_acceptance`; commit.
+
+### Task 3: Controller and both frontends
+
+**Files:** Modify `crates/desktop/src/controller.rs` (`finalize_pass_score`), `views_practice.rs`, `gpui_app/views.rs`; Test `crates/desktop/tests/controller_contracts.rs`, `ui_buttons.rs`.
+
+**Interfaces:** `finalize_pass_score` calls `score_onsets` with the pass's difficulty, `telemetry.playback_speed`, `telemetry.calibrated` and loop window, and stores the result in `summary.timing` before saving. Score panel line: `Timing: 3 of 4 entries on time · median 40 ms late` (or `Timing: no entries judged`), with ` (uncalibrated)` appended when provisional; the timing coaching message below it when present. The attempt-history row appends `· Timing 75%` when available. Labels are identical on egui and GPUI.
+
+- [ ] Red controller contracts: `finished_pass_reports_late_entry_timing` (a pass sung 150 ms late saves an attempt whose `summary.timing` judges the entries `Late`); `late_but_in_tune_pass_still_steps_the_tempo_ladder` (Review Focus 4: overall ≥ 80, ladder steps 0.7 → 0.8).
+- [ ] Red UI: `ui_buttons` practice scenario waits for a label starting `Timing:` after a scored pass, on egui and GPUI.
+- [ ] Green; run the UI commands below; commit.
+
+### Task 4: Documentation
+
+- [ ] Update this plan's status and checkboxes, the [plans index](README.md) row and validation record, with the actual test counts.
+
+## Commands
+
+```bash
+cargo test -p rusty-voice-scoring
+cargo test -p rusty-voice-library --test db_contracts
+cargo test -p rusty-voice-fixtures --test prd_acceptance
+cargo test -p rusty-voice-desktop --test controller_contracts
+cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked
+cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_buttons --locked
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
+```
+
+## Remaining hardware and listening validation
+
+Synthetic onsets establish the arithmetic and the decision rules only. They do not establish:
+
+- the live tracker's voicing-detection lag on real voices, especially low notes, where the analysis window is long relative to the tolerance;
+- the residual calibrated timing error on reference hardware, which the ±50 ms advanced tolerance assumes is well below 50 ms;
+- whether singers find entry-only feedback useful, or need legato onset feedback as well.

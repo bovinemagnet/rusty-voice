@@ -153,6 +153,16 @@ impl Difficulty {
         }
     }
 
+    /// Real-time tolerance in seconds for a phrase entry to count as on time.
+    #[must_use]
+    pub const fn onset_tolerance_sec(self) -> f64 {
+        match self {
+            Self::Beginner => 0.120,
+            Self::Standard => 0.080,
+            Self::Advanced => 0.050,
+        }
+    }
+
     /// Human-readable label.
     #[must_use]
     pub const fn label(self) -> &'static str {
