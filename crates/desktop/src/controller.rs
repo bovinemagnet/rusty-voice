@@ -20,9 +20,10 @@ use rusty_voice_library::{
 use rusty_voice_scoring::{
     AttemptFault, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, NoteEvent, OnsetConfig,
     PhraseProgress, PhraseScoreSummary, PitchFrame, RangeExerciseState, ScoringConfig,
-    ShiftEvaluation, SingerProfile, SingerSample, TempoLadder, VocalRange, compute_fit_summary,
-    compute_range_summary, detect_playback_leakage, evaluate_shift, fastest_passing_speed,
-    midi_to_note_name, parse_note_name, pitch_trend, score_onsets, score_phrase, timing_trend,
+    ShiftEvaluation, SingerProfile, SingerSample, TempoLadder, VocalRange, WarmupEvent,
+    WarmupState, compute_fit_summary, compute_range_summary, detect_playback_leakage,
+    evaluate_shift, fastest_passing_speed, midi_to_note_name, parse_note_name, pitch_trend,
+    score_onsets, score_phrase, timing_trend,
 };
 use rusty_voice_transport::{
     AudioSource, LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode,
@@ -146,6 +147,8 @@ pub struct AppController {
     pub manual_high_text: String,
     pub range_exercise: Option<RangeExerciseState>,
     pub range_exercise_start_text: String,
+    /// Scale warm-up generated from the comfortable range (Plan 12); never persisted.
+    pub warmup: Option<WarmupState>,
 
     // Privacy / diagnostic controls
     pub cache_budget_mb: u64,
@@ -360,6 +363,7 @@ impl AppController {
             manual_high_text: "C4".into(),
             range_exercise: None,
             range_exercise_start_text: "G3".into(),
+            warmup: None,
             cache_budget_mb,
             confirm_delete_all: false,
             last_diagnostic_preview: None,
@@ -936,7 +940,10 @@ impl AppController {
     pub fn sync_mic_lifecycle(&mut self) {
         let should_capture = match self.active_tab {
             ActiveTab::Audio => true,
-            ActiveTab::Profile => self.range_exercise.as_ref().is_some_and(|e| e.active),
+            ActiveTab::Profile => {
+                self.range_exercise.as_ref().is_some_and(|e| e.active)
+                    || self.warmup.as_ref().is_some_and(|w| w.active)
+            }
             ActiveTab::Practice => self.telemetry.mode != PracticeMode::ListenOnly,
             ActiveTab::Library => false,
         };
@@ -1627,6 +1634,9 @@ impl AppController {
 
     pub fn start_range_exercise(&mut self) {
         let start_midi = parse_note_name(&self.range_exercise_start_text).unwrap_or(55.0);
+        if let Some(w) = self.warmup.as_mut() {
+            w.stop();
+        }
         self.range_exercise = Some(RangeExerciseState::start(start_midi));
         self.sync_mic_lifecycle();
         self.trigger_reference_tone(start_midi, 1.0);
@@ -1686,6 +1696,78 @@ impl AppController {
         self.sync_manual_range_fields();
         self.refresh_library();
         self.sync_mic_lifecycle();
+    }
+
+    // --- Range warm-ups (Plan 12) ---
+
+    /// Why the active profile cannot start a warm-up, or `None` when it can.
+    pub fn warmup_unavailable_reason(&self) -> Option<String> {
+        rusty_voice_scoring::warmup_unavailable_reason(
+            self.active_profile().and_then(|p| p.comfortable_range),
+        )
+    }
+
+    /// Starts a warm-up from the active profile's comfortable range, stopping any
+    /// range exercise, and plays the first root.
+    pub fn start_warmup(&mut self) {
+        let Some(range) = self.active_profile().and_then(|p| p.comfortable_range) else {
+            return;
+        };
+        let Some(warmup) = WarmupState::start(range) else {
+            return;
+        };
+        if let Some(ex) = self.range_exercise.as_mut() {
+            ex.stop();
+        }
+        let root = warmup.current_step().map(|s| s.target_midi);
+        self.warmup = Some(warmup);
+        self.sync_mic_lifecycle();
+        if let Some(midi) = root {
+            self.trigger_reference_tone(midi, 1.0);
+        }
+    }
+
+    pub fn replay_warmup_note(&mut self) {
+        if let Some(midi) = self.warmup_target_midi() {
+            self.trigger_reference_tone(midi, 1.0);
+        }
+    }
+
+    pub fn skip_warmup_note(&mut self) {
+        let event = self.warmup.as_mut().and_then(WarmupState::skip);
+        self.after_warmup_event(event);
+    }
+
+    pub fn stop_warmup(&mut self) {
+        if let Some(w) = self.warmup.as_mut() {
+            w.stop();
+        }
+        self.sync_mic_lifecycle();
+    }
+
+    fn warmup_target_midi(&self) -> Option<f64> {
+        self.warmup
+            .as_ref()
+            .and_then(WarmupState::current_step)
+            .map(|s| s.target_midi)
+    }
+
+    /// Plays the root when a new repetition begins; releases the microphone once finished.
+    fn after_warmup_event(&mut self, event: Option<WarmupEvent>) {
+        match event {
+            Some(WarmupEvent::NoteMatched) => {
+                if self
+                    .warmup
+                    .as_ref()
+                    .is_some_and(WarmupState::starts_repetition)
+                    && let Some(midi) = self.warmup_target_midi()
+                {
+                    self.trigger_reference_tone(midi, 0.75);
+                }
+            }
+            Some(WarmupEvent::Finished) => self.sync_mic_lifecycle(),
+            None => {}
+        }
     }
 
     // --- Audio & Privacy Commands ---
@@ -2091,6 +2173,15 @@ impl AppController {
                             midi: next_midi,
                             duration_sec: 0.75,
                         });
+                    }
+
+                    // Feed the warm-up under the same gating: reference tones never count (PRA-04).
+                    if mic_active && !self.telemetry.reference_tone_active {
+                        let event = self
+                            .warmup
+                            .as_mut()
+                            .and_then(|w| w.feed_pitch(pt.estimate.freq_hz, pt.duration_sec));
+                        self.after_warmup_event(event);
                     }
 
                     // Record observed pitch on profile (never expands comfortable range, PRO-01).
