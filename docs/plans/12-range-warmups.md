@@ -19,11 +19,11 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-range-warmups`
 3. **Roots:** the comfortable range is rounded inward to whole semitones (`ceil(low)`, `floor(high)`). The first root is the rounded low note, and each repetition raises the root by one semitone while `root + 7` still fits under the rounded high note. Ascending only. A2–C4 gives roots A2 to F3: nine repetitions, 81 notes.
 4. **Too narrow or missing range:** with no saved comfortable range, or one narrower than 7 semitones after rounding, `Start Warm-up` is disabled and a line explains why. Exactly 7 semitones gives one repetition. The pattern never shrinks or folds octaves.
 5. **Advancing:** self-paced, not timed. A note counts as matched after `WARMUP_HOLD_SEC = 0.5` s of continuous pitch within `STABILITY_TOLERANCE_CENTS` (±50 cents, shared with the range exercise), measured in real time from frame durations. An out-of-tune or unvoiced frame resets the hold. No gap is needed between notes because consecutive targets always differ by at least a semitone.
-6. **Reference tones:** the root sounds when the warm-up starts and at the start of each later repetition (0.75 s, as the range exercise uses between notes). `Replay Warm-up Note` sounds the current target. Frames arriving while a reference tone plays never count (PRA-04).
+6. **Reference tones:** the root sounds for 1.0 s when the warm-up starts and for 0.75 s at the start of each later repetition (the durations the range exercise uses at its start and between notes). `Replay Warm-up Note` sounds the current target for 1.0 s. Frames arriving while a reference tone plays never count (PRA-04).
 7. **Controls and copy:** `Start Warm-up`, `Replay Warm-up Note`, `Skip Warm-up Note`, `Stop Warm-up`. While running: `Warm-up: sing D3 (repetition 2 of 9, note 3 of 9)` and a hold readout. After finishing or stopping: `Warm-up: 70 of 81 notes matched, 11 skipped`. Labels are distinct from the range exercise's `Skip / Switch Direction` and `Stop Exercise`.
 8. **One exercise at a time:** starting the warm-up stops a running range exercise, and starting the range exercise stops a running warm-up.
 9. **Nothing saved:** no schema change, attempt or profile write. The comfortable range is never changed by a warm-up (PRO-01). Pitch observed while warming up still feeds the profile's separate observed range, as all microphone frames already do.
-10. **Leaving the tab, losing the device or switching profile** behave as for the range exercise: the warm-up stays where it is, capture stops off the Profile tab and resumes on return, and frames simply stop after device loss. A profile switch keeps the steps generated from the range at start.
+10. **Leaving the tab:** the warm-up stays where it is, capture stops off the Profile tab (unless that tab needs the microphone itself) and resumes on return, and the warm-up only listens on the Profile tab, so singing along to a song never advances it or sounds its tones (tested). **Device loss, profile switch and profile or data deletion** are left as for the range exercise, which none of them stops: frames simply stop after device loss, and a profile switch keeps the steps generated at start. These three cases are not separately tested.
 
 ## Global Constraints
 
@@ -63,14 +63,14 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-range-warmups`
 
 **Interfaces (produces):** `pub warmup: Option<WarmupState>`; `start_warmup()`, `replay_warmup_note()`, `skip_warmup_note()`, `stop_warmup()`; `warmup_unavailable_reason() -> Option<String>` for the active profile.
 
-- [x] Red: `warmup_needs_a_saved_range` (no range: nothing starts, no tone); `starting_a_warmup_plays_the_first_root_and_starts_the_mic`; `holding_each_note_steps_through_the_warmup`; `frames_during_a_reference_tone_do_not_count`; `a_new_repetition_plays_its_root`; `finishing_the_warmup_stops_the_mic_and_keeps_the_range`; `stopping_the_warmup_stops_the_mic`; `warmup_and_range_exercise_never_run_together`.
-- [x] Green: feed `WarmupState` from `PitchFrame` only when the microphone is active and no reference tone plays; `sync_mic_lifecycle` captures on the Profile tab while either exercise is active. Commit "Run range warm-ups in the controller (Plan 12 Task 2)".
+- [x] Red: `warmup_needs_a_saved_range` (no range: nothing starts, no tone); `starting_a_warmup_plays_the_first_root_and_starts_the_mic`; `holding_each_note_steps_through_the_warmup`; `frames_during_a_reference_tone_do_not_count`; `a_new_repetition_plays_its_root`; `finishing_the_warmup_stops_the_mic_and_keeps_the_range`; `stopping_the_warmup_stops_the_mic`; `warmup_and_range_exercise_never_run_together`; after review, `warmup_only_listens_on_the_profile_tab` and `leaving_the_profile_tab_pauses_warmup_capture`.
+- [x] Green: feed `WarmupState` from `PitchFrame` only on the Profile tab, when the microphone is active and no reference tone plays; `sync_mic_lifecycle` captures on the Profile tab while either exercise is active. Commit "Run range warm-ups in the controller (Plan 12 Task 2)".
 
 ### Task 3: Both frontends and the shared journey
 
 **Files:** `crates/desktop/src/views_profile.rs`, `crates/desktop/src/gpui_app/views.rs`, `crates/ui-test/src/lib.rs`, `crates/desktop/src/ui_testing.rs`, `crates/desktop/tests/ui_journeys.rs`, `docs/testing/ui-automation.md`.
 
-- [x] Add `Action::SingNote(String)`: an environment stimulus that synthesises a 1.5 s vocal tone at the named note and feeds it through the streaming pitch tracker, as `Action::Sing` does, without requiring playback.
+- [x] Add `Action::SingNote(String)`: an environment stimulus that synthesises a 2.0 s vocal tone at the named note and feeds it through the streaming pitch tracker, as `Action::Sing` does, without requiring playback.
 - [x] Red: `Scenario::Warmup` (both frontends): open `Profile & Range`, save A2–E3, `Start Warm-up`, wait for `Warm-up: sing A2 (repetition 1 of 1, note 1 of 9)`, sing A2, wait for note 2 (B2), `Skip Warm-up Note`, wait for note 3 (C#3), `Stop Warm-up`, wait for `Warm-up: 1 of 9 notes matched, 1 skipped`; evidence shows the range still A2–E3. `ALL` grows to 9.
 - [x] Green: egui and GPUI controls (GPUI ids `prof-warmup-start`, `prof-warmup-replay`, `prof-warmup-skip`, `prof-warmup-stop`), with the unavailable reason shown beside a disabled `Start Warm-up`. Commit "Show range warm-ups in both frontends (Plan 12 Task 3)".
 
@@ -81,7 +81,8 @@ Status (18 December 2026): Tasks 1–4 implemented on `feature/p1-range-warmups`
 ## Red steps observed
 
 - Task 1: with the generator stubbed to produce no steps, 9 of 10 scoring tests failed (the narrow-range test passes either way). Two of my own expected values were wrong on the first green run and were corrected, not the code: note 3 of the second A2–C4 repetition is D3 (root A#2 + 4), not C3.
-- Task 2: with empty controller stubs, all 8 controller tests failed (6 under the `warmup` filter, 2 run by name). One test forgot to drain the start tone before asserting that skips play none; fixed in the test. Removing the reference-tone gate makes `frames_during_a_reference_tone_do_not_count` fail.
+- Task 2: with empty controller stubs, the 6 controller tests under the `warmup` filter failed; the other 2 were not run against the stubs. Instead, removing the reference-tone gate makes `frames_during_a_reference_tone_do_not_count` fail, and removing the repetition-root tone makes `a_new_repetition_plays_its_root` fail. One test forgot to drain the start tone before asserting that skips play none; fixed in the test.
+- Review: the warm-up first listened on any tab with the microphone on, so singing along on the Practice tab advanced it and could sound its root over the song. `warmup_only_listens_on_the_profile_tab` failed, then passed once feeding was limited to the Profile tab. `leaving_the_profile_tab_pauses_warmup_capture` passed first time (characterisation). The guided range exercise has the same off-tab feeding and is unchanged here.
 - Task 3: the `Warmup` journey timed out on egui, then on GPUI, before each view change.
 
 ## Commands

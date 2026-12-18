@@ -2176,7 +2176,11 @@ impl AppController {
                     }
 
                     // Feed the warm-up under the same gating: reference tones never count (PRA-04).
-                    if mic_active && !self.telemetry.reference_tone_active {
+                    // Only on the Profile tab, so singing a song never advances a warm-up left running.
+                    if mic_active
+                        && !self.telemetry.reference_tone_active
+                        && self.active_tab == ActiveTab::Profile
+                    {
                         let event = self
                             .warmup
                             .as_mut()

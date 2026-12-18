@@ -1495,3 +1495,48 @@ fn warmup_and_range_exercise_never_run_together() {
     assert!(h.ctrl.range_exercise.as_ref().unwrap().active);
     assert!(!h.ctrl.warmup.as_ref().unwrap().active);
 }
+
+#[test]
+fn warmup_only_listens_on_the_profile_tab() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    // Practice keeps the microphone on for sing-along, so frames still arrive there.
+    h.ctrl.set_active_tab(ActiveTab::Practice);
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(h.ctrl.warmup.as_ref().unwrap().matched, 0);
+    assert_eq!(warmup_target(&h), Some(45.0));
+    assert!(tones(&h.audio.take_commands()).is_empty());
+    // Back on the Profile tab it carries on where it was.
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(warmup_target(&h), Some(47.0));
+}
+
+#[test]
+fn leaving_the_profile_tab_pauses_warmup_capture() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    h.ctrl.set_active_tab(ActiveTab::Library);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StopMicCapture))
+    );
+    let mut tel = h.base_telemetry();
+    tel.mic_status = MicStatus::Inactive;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    h.ctrl.poll_background_events();
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StartMicCapture))
+    );
+    assert!(h.ctrl.warmup.as_ref().unwrap().active);
+}
