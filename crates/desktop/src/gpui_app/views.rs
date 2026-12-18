@@ -7,9 +7,10 @@ use rusty_voice_audio::MicStatus;
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::{
     ConfidenceClass, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, REQUIRED_STABLE_ATTEMPTS,
-    REQUIRED_STABLE_HOLD_SEC, TempoLadder, history_timing_suffix, midi_to_note_name,
-    octave_context_suffix, octave_readout, pitch_trend_readout, range_fit_readout,
-    tempo_reached_readout, timing_readout, timing_trend_readout,
+    REQUIRED_STABLE_HOLD_SEC, TempoLadder, WARMUP_HOLD_SEC, history_timing_suffix,
+    midi_to_note_name, octave_context_suffix, octave_readout, pitch_trend_readout,
+    range_fit_readout, tempo_reached_readout, timing_readout, timing_trend_readout, warmup_prompt,
+    warmup_summary,
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
@@ -2787,7 +2788,110 @@ pub fn render_profile_view(
         ex_card = ex_card.child(btn_row);
     }
 
-    root.child(manual_card).child(ex_card).into_any_element()
+    // Range warm-up generated from the comfortable range (Plan 12)
+    let mut warmup_card = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .p(px(8.0))
+        .rounded(px(6.0))
+        .bg(theme.panel_bg)
+        .border_1()
+        .border_color(theme.border)
+        .child(label(&reg, "Range Warm-up", theme.text, 13.0, true))
+        .child(label(
+            &reg,
+            format!(
+                "Climbs a five-note scale one semitone at a time inside your comfortable range. Hold each note within ±50 cents for {WARMUP_HOLD_SEC:.1} s to move on."
+            ),
+            theme.muted_text,
+            12.0,
+            false,
+        ));
+    let warmup_running = view.ctrl.warmup.as_ref().is_some_and(|w| w.active);
+    if let Some(w) = view.ctrl.warmup.clone().filter(|_| warmup_running) {
+        let hold_frac = (w.hold_sec / WARMUP_HOLD_SEC).clamp(0.0, 1.0) as f32;
+        warmup_card = warmup_card
+            .child(label(&reg, warmup_prompt(&w), theme.accent, 16.0, true))
+            .child(progress_bar(
+                theme,
+                hold_frac,
+                280.0,
+                Some(format!(
+                    "Warm-up hold {:.1}s / {WARMUP_HOLD_SEC:.1}s",
+                    w.hold_sec
+                )),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.0))
+                    .child(button(
+                        &reg,
+                        theme,
+                        "prof-warmup-replay",
+                        "Replay Warm-up Note",
+                        true,
+                        cx,
+                        |this, _, _, cx| {
+                            this.ctrl.replay_warmup_note();
+                            cx.notify();
+                        },
+                    ))
+                    .child(button(
+                        &reg,
+                        theme,
+                        "prof-warmup-skip",
+                        "Skip Warm-up Note",
+                        true,
+                        cx,
+                        |this, _, _, cx| {
+                            this.ctrl.skip_warmup_note();
+                            cx.notify();
+                        },
+                    ))
+                    .child(button(
+                        &reg,
+                        theme,
+                        "prof-warmup-stop",
+                        "Stop Warm-up",
+                        true,
+                        cx,
+                        |this, _, _, cx| {
+                            this.ctrl.stop_warmup();
+                            cx.notify();
+                        },
+                    )),
+            );
+    } else {
+        let reason = view.ctrl.warmup_unavailable_reason();
+        warmup_card = warmup_card.child(button(
+            &reg,
+            theme,
+            "prof-warmup-start",
+            "Start Warm-up",
+            reason.is_none(),
+            cx,
+            |this, _, _, cx| {
+                this.ctrl.start_warmup();
+                cx.notify();
+            },
+        ));
+        if let Some(reason) = reason {
+            warmup_card = warmup_card.child(label(&reg, reason, theme.muted_text, 12.0, false));
+        }
+        if let Some(w) = view.ctrl.warmup.as_ref() {
+            warmup_card =
+                warmup_card.child(label(&reg, warmup_summary(w), theme.text, 12.0, false));
+        }
+    }
+
+    root.child(manual_card)
+        .child(ex_card)
+        .child(warmup_card)
+        .into_any_element()
 }
 
 pub fn render_audio_view(

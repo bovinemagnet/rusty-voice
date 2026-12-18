@@ -168,6 +168,24 @@ impl UiTestEnvironment {
                         }))
                 });
             }
+            Action::SingNote(note) => {
+                let midi = rusty_voice_scoring::parse_note_name(note)
+                    .ok_or_else(|| format!("unknown note {note:?}"))?;
+                let hz = rusty_voice_scoring::midi_to_hz(midi);
+                let pcm = rusty_voice_fixtures::synth_vocal_tone(hz, 2.0, 44_100, 0.4, 0.0);
+                let mut tracker = StreamingPitchTracker::new(44_100);
+                tracker.push_samples(&pcm, |f| {
+                    self.audio
+                        .push_event(AudioEvent::PitchFrame(LivePitchPoint {
+                            generation_id: self.telemetry.generation_id,
+                            song_sec: f.center_frame as f64 / 44_100.0,
+                            duration_sec: 0.01,
+                            song_duration_sec: 0.01,
+                            estimate: f.estimate,
+                            scorable: false,
+                        }))
+                });
+            }
             _ => return Err("unsupported environment stimulus".into()),
         }
         Ok(())
