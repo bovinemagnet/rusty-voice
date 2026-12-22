@@ -96,11 +96,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked --features rusty-voice-desktop/gpui,rusty-voice-desktop/ui-test -- -D warnings
 cargo test -p rusty-voice-desktop --features ui-test --test ui_journeys --locked
 cargo test -p rusty-voice-desktop --features "gpui,ui-test" --test ui_journeys --locked
-cargo run -p rusty-voice-desktop --features ui-test --example ui_compare -- compare <egui-dir> <gpui-dir>
+cargo run -p rusty-voice-desktop --features ui-test --example ui_compare -- compare <egui-dir>/suite.json <gpui-dir>/suite.json
 ```
 
 ## Remaining validation (not covered by this plan's tests)
 
 - Real-voice use: whether a 0.5 s hold within ±50 cents is comfortable for warming up, and whether low voices around G2–A2 track reliably enough to advance.
 - Listening check that the root reference tone is enough guidance for the pattern's other notes.
+- Reference-tone leakage through speakers: the PRA-04 gate follows the latest telemetry, not the sound itself, so frames at the edges of a tone could count towards a 0.5 s hold. The guided range exercise uses the same gate. Not measured on real devices.
 - Native-window and screen-reader checks of the new controls; screenshots.

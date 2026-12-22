@@ -46,6 +46,8 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 18 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p1-range-warmups` (Plan 12 Tasks 1–4, on top of Plans 8–11): `cargo test --workspace --locked` passed **291 tests**, no failures, 1 ignored. The `ui-test` and `gpui` suites are not part of that run: `ui_journeys` passed 10 with `--features ui-test` and 21 with `--features "gpui,ui-test"`, `ui_buttons` passed 6 with `--features ui-test` and 12 with `--features "gpui,ui-test"`, and `ui_compare compare` reported matching outcomes for all nine shared scenarios. These are headless runs, not native-window or hardware checks. CI on PR #5 passed on Linux, macOS and Windows before its merge at `7ee7151`.
 
+23 December 2026, macOS arm64, same branch, re-run before integration: the same pass counts, clean fmt and clippy (default and `gpui,ui-test` features), and matching `ui_compare` outcomes. One run of `ui_buttons` on a heavily loaded machine failed 3 of 6 egui tests, each timing out in the driver's fixed 30 s wait while debug-build analysis was still running; the next run passed. Running the suite at macOS background priority (`taskpolicy -b`) reproduces the same three failures on both `main` and this branch, so it is an existing load sensitivity, not a Plan 12 regression. The wait is unchanged.
+
 15 December 2026 baseline, for comparison: 40 tests; desktop and library had no crate-local tests.
 
 These are automated runs, not hardware timing, microphone permission, native GUI, real-vocal accuracy or installer certification.
