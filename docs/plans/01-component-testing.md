@@ -1,6 +1,6 @@
 # Plan 1 — Testable components and baseline CI
 
-Status (17 December 2026): implemented. Slices 1–4 have tests: `crates/desktop/tests/controller_contracts.rs` (headless import → play → loop → saved summary, stale generations, listen-only, failed writes keep the last good state, semantic accessibility), the device-loss replay in `crates/fixtures/tests/prd_acceptance.rs`, and three-OS CI on the pinned toolchain. Slice 3 uses a custom AccessKit harness rather than `egui_kittest`. Open: a written fixture-generation procedure and library schema migration tests. Requirements: all P0 integration contracts, especially LIB-03, AUD-02/04, PRA-01, SCO-01, HIS-01. Dependency: none.
+Status (23 December 2026): implemented. Slices 1–4 have tests: `crates/desktop/tests/controller_contracts.rs` (headless import → play → loop → saved summary, stale generations, listen-only, failed writes keep the last good state, semantic accessibility), the device-loss replay in `crates/fixtures/tests/prd_acceptance.rs`, and three-OS CI on the pinned toolchain. Slice 3 uses a custom AccessKit harness rather than `egui_kittest`. Schema migration is tested since [Plan 15](15-p0-gap-closure.md). Open: a written fixture-generation procedure. Requirements: all P0 integration contracts, especially LIB-03, AUD-02/04, PRA-01, SCO-01, HIS-01. Dependency: none.
 
 ## Scope and seams
 
