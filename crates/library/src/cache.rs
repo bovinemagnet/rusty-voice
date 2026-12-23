@@ -231,13 +231,17 @@ impl StemCache {
     /// Clears all disposable stem cache files without touching SQLite edits or history.
     pub fn clear(&self) -> Result<usize, CacheError> {
         let mut removed = 0usize;
+        let mut failure = None;
         for entry in fs::read_dir(&self.root_dir)? {
             let entry = entry?;
             if entry.metadata()?.is_file() {
-                fs::remove_file(entry.path())?;
-                removed += 1;
+                // One file that cannot be removed must not keep the rest.
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => removed += 1,
+                    Err(e) => failure = Some(e),
+                }
             }
         }
-        Ok(removed)
+        failure.map_or(Ok(removed), |e| Err(e.into()))
     }
 }

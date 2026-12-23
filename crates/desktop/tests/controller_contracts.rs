@@ -2541,7 +2541,7 @@ fn delete_all_does_not_claim_success_while_a_recording_remains() {
     assert_eq!(take_files(&h), 1, "the folder could not be changed");
     let banner = h.ctrl.status_banner.clone().unwrap();
     assert!(
-        banner.contains("recordings could not be deleted"),
+        banner.contains("ecordings could not be deleted"),
         "{banner}"
     );
 
@@ -2565,7 +2565,7 @@ fn delete_all_without_a_take_store_forgets_the_choice_and_says_takes_were_not_ch
     assert!(!h.ctrl.db.load_ui_preferences().unwrap().record_takes);
     let banner = h.ctrl.status_banner.clone().unwrap();
     assert!(
-        banner.contains("recordings could not be deleted"),
+        banner.contains("ecordings could not be deleted"),
         "{banner}"
     );
 }
@@ -2589,10 +2589,18 @@ fn changing_singer_mid_pass_discards_what_was_sung() {
 
         change(&mut h.ctrl, second);
         assert_ne!(h.ctrl.active_profile_id, first);
+        // The rest of the pass belongs to neither singer.
+        push_take_audio(&h, 2, 1_040, &[0.5; 40]);
+        push_sung_frames(&h, 2, 1.0, 0.0, 2.5);
+        h.ctrl.poll_background_events();
         h.ctrl.pause();
 
         assert!(h.worker.take_save_requests().is_empty(), "{what}");
         assert!(h.ctrl.db.attempt_ids().unwrap().is_empty(), "{what}");
+
+        sing_with_audio(&mut h, 3, &[0.5; 40]);
+        h.ctrl.pause();
+        assert_eq!(h.worker.take_save_requests().len(), 1, "{what}: next pass");
     }
 
     // Choosing the singer who is already active changes nothing.
@@ -2601,4 +2609,38 @@ fn changing_singer_mid_pass_discards_what_was_sung() {
     h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
     h.ctrl.pause();
     assert_eq!(h.worker.take_save_requests().len(), 1);
+}
+
+#[test]
+fn delete_all_waits_for_a_recording_still_being_written() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    h.ctrl.delete_all_local_data();
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("still being written"), "{banner}");
+
+    write_takes(&mut h);
+    assert_eq!(take_files(&h), 0);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("All local Rusty Voice data deleted.")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_all_does_not_claim_success_while_the_stem_cache_remains() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    let folder = h._tmp.path().join("stems");
+    std::fs::write(folder.join("song.rvstem"), b"stem").unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    h.ctrl.delete_all_local_data();
+    set_mode(0o755);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("stem cache could not be"), "{banner}");
 }

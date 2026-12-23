@@ -69,6 +69,8 @@ pub fn takes_readout(bytes: u64) -> String {
     )
 }
 
+const ALL_DELETED: &str = "All local Rusty Voice data deleted.";
+
 /// Longest recording kept of one pass: about 58 MB in memory at 48 kHz (Plan 14).
 const MAX_TAKE_SEC: usize = 600;
 const TAKE_DROPPED: &str = "Some audio was missing, so this pass was saved without its recording.";
@@ -162,6 +164,10 @@ pub struct AppController {
     /// Attempts with a written take, so drawing the history reads no files.
     takes: HashSet<String>,
     takes_bytes: u64,
+    /// Attempts whose take is being written.
+    saving_takes: HashSet<String>,
+    /// Everything was deleted except a take still being written.
+    delete_all_unfinished: bool,
     /// The request reading the take to play, and its cancel flag.
     loading_take: Option<(u64, Arc<AtomicBool>)>,
     last_played_take: Option<String>,
@@ -384,6 +390,8 @@ impl AppController {
             pass_take: None,
             takes: HashSet::new(),
             takes_bytes: 0,
+            saving_takes: HashSet::new(),
+            delete_all_unfinished: false,
             loading_take: None,
             last_played_take: None,
             leakage_samples: Vec::new(),
@@ -1668,12 +1676,15 @@ impl AppController {
         }
         let request = SaveTakeRequest {
             store,
-            attempt_id,
+            attempt_id: attempt_id.clone(),
             sample_rate_hz: take.sample_rate_hz,
             samples: take.samples,
         };
-        if let Err(e) = self.worker.submit_save_take(request) {
-            self.record_error(TAKE_NOT_WRITTEN, format!("{e:?}"));
+        match self.worker.submit_save_take(request) {
+            Ok(()) => {
+                self.saving_takes.insert(attempt_id);
+            }
+            Err(e) => self.record_error(TAKE_NOT_WRITTEN, format!("{e:?}")),
         }
     }
 
@@ -1686,6 +1697,13 @@ impl AppController {
             self.delete_take(attempt_id);
         } else {
             self.refresh_takes();
+        }
+        self.saving_takes.remove(attempt_id);
+        if self.delete_all_unfinished && self.saving_takes.is_empty() {
+            self.delete_all_unfinished = false;
+            if self.takes.is_empty() {
+                self.status_banner = Some(ALL_DELETED.into());
+            }
         }
     }
 
@@ -1722,8 +1740,15 @@ impl AppController {
         }
     }
 
-    /// Forgets what has been sung so far in this pass, because the melody, song or singer
-    /// it belongs to has changed.
+    /// Drops the current pass entirely when the singer changes, so no part of it, not even
+    /// audio still on its way, counts for the next one (HIS-01, PRO-01).
+    fn abandon_pass(&mut self) {
+        self.discard_pass();
+        self.last_finalized_generation_id = Some(self.current_generation_id);
+    }
+
+    /// Forgets what has been sung so far in this pass, because the melody or song it
+    /// belongs to has changed.
     fn discard_pass(&mut self) {
         self.pass_samples.clear();
         self.pass_take = None;
@@ -1959,7 +1984,7 @@ impl AppController {
     pub fn switch_profile(&mut self, profile_id: String) {
         if self.profiles.iter().any(|p| p.id == profile_id) {
             if self.active_profile_id != profile_id {
-                self.discard_pass();
+                self.abandon_pass();
             }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
@@ -1985,7 +2010,7 @@ impl AppController {
             self.record_error("Failed to create singer profile", e);
             return;
         }
-        self.discard_pass();
+        self.abandon_pass();
         self.active_profile_id = p.id.clone();
         self.profiles.push(p);
         self.new_profile_name.clear();
@@ -2003,7 +2028,7 @@ impl AppController {
         }
         self.remove_orphaned_takes();
         self.profiles.retain(|p| p.id != del_id);
-        self.discard_pass();
+        self.abandon_pass();
         self.active_profile_id = self.profiles[0].id.clone();
         self.sync_manual_range_fields();
         self.refresh_library();
@@ -2287,8 +2312,13 @@ impl AppController {
         self.pass_take = None;
         self.audio.send(AudioCommand::SetTakeRecording(false));
         self.save_ui_preferences();
+        let mut problems = String::new();
+        if !takes_deleted {
+            problems += " Some recordings could not be deleted: look in the takes folder beside the library.";
+        }
         if let Err(e) = self.stem_cache.clear() {
             self.record_error("Deleted DB records but failed to clear stem cache", e);
+            problems += " Some of the stem cache could not be cleared.";
         }
         self.confirm_delete_all = false;
         self.loaded_track = None;
@@ -2300,14 +2330,15 @@ impl AppController {
         self.saved_presets.clear();
         self.session_state = SessionState::Idle;
         self.refresh_library();
-        self.status_banner = Some(
-            if takes_deleted {
-                "All local Rusty Voice data deleted."
-            } else {
-                "Library data deleted, but some recordings could not be deleted. Look in the takes folder beside the library."
-            }
-            .into(),
-        );
+        // A take still being written is removed as soon as it is finished.
+        self.delete_all_unfinished = problems.is_empty() && !self.saving_takes.is_empty();
+        self.status_banner = Some(if self.delete_all_unfinished {
+            "Library data deleted. A recording still being written will be deleted next.".into()
+        } else if problems.is_empty() {
+            ALL_DELETED.into()
+        } else {
+            format!("Library data deleted.{problems}")
+        });
     }
 
     /// Polls background worker events and real-time audio events (deterministic step).
