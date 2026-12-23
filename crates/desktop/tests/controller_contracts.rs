@@ -2521,3 +2521,84 @@ fn a_take_that_cannot_be_read_says_so() {
     assert!(error.starts_with("Failed to read the recording"), "{error}");
     assert!(h.ctrl.loaded_track.is_some(), "the song stays open");
 }
+
+// ---- Plan 14: findings from the security review ----
+
+#[cfg(unix)]
+#[test]
+fn delete_all_does_not_claim_success_while_a_recording_remains() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    record_a_take(&mut h, 2);
+    let folder = h._tmp.path().join("takes");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    h.ctrl.delete_all_local_data();
+    set_mode(0o755);
+
+    assert_eq!(take_files(&h), 1, "the folder could not be changed");
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("recordings could not be deleted"),
+        "{banner}"
+    );
+
+    h.ctrl.delete_all_local_data();
+    assert_eq!(take_files(&h), 0);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("All local Rusty Voice data deleted.")
+    );
+}
+
+#[test]
+fn delete_all_without_a_take_store_forgets_the_choice_and_says_takes_were_not_checked() {
+    let mut h = TestHarness::new();
+    let mut prefs = h.ctrl.db.load_ui_preferences().unwrap();
+    prefs.record_takes = true;
+    h.ctrl.db.save_ui_preferences(&prefs).unwrap();
+
+    h.ctrl.delete_all_local_data();
+
+    assert!(!h.ctrl.db.load_ui_preferences().unwrap().record_takes);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("recordings could not be deleted"),
+        "{banner}"
+    );
+}
+
+/// What one singer sang must never be scored or recorded as another's (HIS-01, PRO-01).
+#[test]
+fn changing_singer_mid_pass_discards_what_was_sung() {
+    type Change = fn(&mut AppController, String);
+    let changes: [(&str, Change); 3] = [
+        ("switch", |c, other| c.switch_profile(other)),
+        ("add", |c, _| c.add_profile("Third")),
+        ("delete", |c, _| c.delete_active_profile()),
+    ];
+    for (what, change) in changes {
+        let mut h = take_harness();
+        let first = h.ctrl.active_profile_id.clone();
+        h.ctrl.add_profile("Second");
+        let second = h.ctrl.active_profile_id.clone();
+        h.ctrl.switch_profile(first.clone());
+        sing_with_audio(&mut h, 2, &[0.5; 40]);
+
+        change(&mut h.ctrl, second);
+        assert_ne!(h.ctrl.active_profile_id, first);
+        h.ctrl.pause();
+
+        assert!(h.worker.take_save_requests().is_empty(), "{what}");
+        assert!(h.ctrl.db.attempt_ids().unwrap().is_empty(), "{what}");
+    }
+
+    // Choosing the singer who is already active changes nothing.
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests().len(), 1);
+}

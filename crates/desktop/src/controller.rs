@@ -1679,18 +1679,21 @@ impl AppController {
 
     /// Removes takes whose attempt is no longer in the library. Nothing is removed when
     /// the attempts cannot be read, because every take would then look orphaned.
-    fn remove_orphaned_takes(&mut self) {
+    /// Returns whether no such take is left, as far as can be told.
+    fn remove_orphaned_takes(&mut self) -> bool {
         let Some(store) = &self.take_store else {
-            return;
+            return false;
         };
         let removed = match self.db.attempt_ids() {
             Ok(ids) => store.retain(&ids).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
+        let all_removed = removed.is_ok();
         if let Err(e) = removed {
             self.record_error("Failed to delete recordings that are no longer needed", e);
         }
         self.refresh_takes();
+        all_removed
     }
 
     fn refresh_takes(&mut self) {
@@ -1707,7 +1710,8 @@ impl AppController {
         }
     }
 
-    /// Forgets what the singer has sung so far in this pass.
+    /// Forgets what has been sung so far in this pass, because the melody, song or singer
+    /// it belongs to has changed.
     fn discard_pass(&mut self) {
         self.pass_samples.clear();
         self.pass_take = None;
@@ -1942,6 +1946,9 @@ impl AppController {
 
     pub fn switch_profile(&mut self, profile_id: String) {
         if self.profiles.iter().any(|p| p.id == profile_id) {
+            if self.active_profile_id != profile_id {
+                self.discard_pass();
+            }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
             self.refresh_library();
@@ -1966,6 +1973,7 @@ impl AppController {
             self.record_error("Failed to create singer profile", e);
             return;
         }
+        self.discard_pass();
         self.active_profile_id = p.id.clone();
         self.profiles.push(p);
         self.new_profile_name.clear();
@@ -1983,6 +1991,7 @@ impl AppController {
         }
         self.remove_orphaned_takes();
         self.profiles.retain(|p| p.id != del_id);
+        self.discard_pass();
         self.active_profile_id = self.profiles[0].id.clone();
         self.sync_manual_range_fields();
         self.refresh_library();
@@ -2261,8 +2270,11 @@ impl AppController {
             self.record_error("Failed to delete local database records", e);
             return;
         }
-        self.remove_orphaned_takes();
-        self.set_record_takes(false);
+        let takes_deleted = self.remove_orphaned_takes();
+        self.record_takes = false;
+        self.pass_take = None;
+        self.audio.send(AudioCommand::SetTakeRecording(false));
+        self.save_ui_preferences();
         if let Err(e) = self.stem_cache.clear() {
             self.record_error("Deleted DB records but failed to clear stem cache", e);
         }
@@ -2276,7 +2288,14 @@ impl AppController {
         self.saved_presets.clear();
         self.session_state = SessionState::Idle;
         self.refresh_library();
-        self.status_banner = Some("All local Rusty Voice data deleted.".into());
+        self.status_banner = Some(
+            if takes_deleted {
+                "All local Rusty Voice data deleted."
+            } else {
+                "Library data deleted, but some recordings could not be deleted. Look in the takes folder beside the library."
+            }
+            .into(),
+        );
     }
 
     /// Polls background worker events and real-time audio events (deterministic step).

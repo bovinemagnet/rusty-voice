@@ -66,14 +66,18 @@ impl TakeStore {
             .collect())
     }
 
-    /// Removes every take whose attempt is not in `attempt_ids`, returning how many.
+    /// Removes every take whose attempt is not in `attempt_ids`, returning how many. One
+    /// that cannot be removed does not stop the rest, and its error is returned at the end.
     pub fn retain(&self, attempt_ids: &HashSet<String>) -> io::Result<usize> {
         let mut removed = 0;
+        let mut failure = None;
         for id in self.attempt_ids()?.difference(attempt_ids) {
-            self.delete(id)?;
-            removed += 1;
+            match self.delete(id) {
+                Ok(()) => removed += 1,
+                Err(e) => failure = Some(e),
+            }
         }
-        Ok(removed)
+        failure.map_or(Ok(removed), Err)
     }
 
     /// Space used by all takes.

@@ -20,11 +20,12 @@ Status (23 December 2026): planned on `feature/p1-take-recording`. Requirements:
 4. **What is recorded:** the raw input channel from the end of the count-in to the end of the pass, mono, 16-bit, at the device's rate, in real time even when the song is slowed. The song itself is not mixed in.
 5. **Limits:** a take holds at most 10 minutes (about 58 MB in memory at 48 kHz, held as 16-bit samples); longer passes keep their first 10 minutes. A pass with a fault, or whose audio has a gap, keeps no take, because a silent jump would mislead; a message says so when the attempt itself was saved. If the UI stops reading events, the audio worker stops sending audio, so memory stays bounded.
 6. **Storage:** `takes/take-<attempt id>.wav` beside the database, not in the disposable cache, so clearing the cache keeps takes. No schema change: a take belongs to an attempt by its file name.
-7. **Deletion:** deleting an attempt, track, profile or all data removes the audio. After each of these, and at start-up, any take whose attempt is not in the database is removed. If the list of attempts cannot be read, nothing is removed. `Delete Take` removes the audio and keeps the score.
+7. **Deletion:** deleting an attempt, track, profile or all data removes the audio. After each of these, and at start-up, any take whose attempt is not in the database is removed. If the list of attempts cannot be read, nothing is removed. `Delete Take` removes the audio and keeps the score. If a recording cannot be removed, `Delete All Local Data` says so instead of reporting that everything is gone.
 8. **If the database cannot be opened**, the app runs on temporary storage. Take recording is then unavailable and nothing is removed, because every take would look orphaned.
 9. **Playback:** `Play Take` pauses the song and plays the recording alone at the master volume. `Stop Take`, playing the song, or opening a track stops it. It counts as a reference tone, so a take heard by the microphone never advances a warm-up or range exercise and never changes the observed range.
 10. **Diagnostics** exports do not mention takes.
-11. **Not included:** hearing the take with the song, a waveform, exporting, trimming, a size limit for all takes, and deleting all takes without other data.
+11. **One singer per pass:** changing profile mid-pass discards what was sung so far. Today the pass is scored and saved under the profile active when it ends, so this also changes existing behaviour without recording.
+12. **Not included:** hearing the take with the song, a waveform, exporting, trimming, a size limit for all takes, and deleting all takes without other data.
 
 ## Global Constraints
 
