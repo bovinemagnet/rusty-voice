@@ -1312,6 +1312,9 @@ fn replacing_the_source_discards_the_old_audio_and_microphone_samples() {
         AudioCommand::LoadSource(level_source(48_000, -0.8)),
         &mut events,
     );
+    // The song stays silent, or plays the new source, from the moment it is replaced.
+    let heard = ctrl.run_output_callback(2048, Some(0), Some(0));
+    assert!(heard.iter().all(|&s| s <= 0.0), "the old source was heard");
     core.handle_command(AudioCommand::Play, &mut events);
     core.step(&mut events, true);
     assert_no_stale_pitch(&events);
@@ -1341,6 +1344,8 @@ fn reconnecting_at_another_rate_starts_clean() {
         AudioCommand::SelectOutputDevice { device_id: None },
         &mut events,
     );
+    let signature = &core.timing_model().unwrap().signature;
+    assert_eq!(signature.output_sample_rate_hz, 44_100);
     core.handle_command(AudioCommand::StartMicCapture, &mut events);
     core.step(&mut events, true);
     let telemetry = latest_telemetry(&events).unwrap();
