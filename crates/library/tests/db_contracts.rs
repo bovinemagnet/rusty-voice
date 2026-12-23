@@ -394,6 +394,7 @@ fn durable_pending_reanalysis_survives_restart_and_publishes_new_contour_and_ste
         reduced_motion: true,
         high_contrast: true,
         label_scale: 1.25,
+        record_takes: true,
     };
     reopened.save_ui_preferences(&prefs).unwrap();
     assert_eq!(reopened.load_ui_preferences().unwrap(), prefs);

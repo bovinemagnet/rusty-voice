@@ -1479,6 +1479,7 @@ impl AppController {
             reduced_motion: self.piano_roll.reduced_motion,
             high_contrast: self.piano_roll.high_contrast,
             label_scale: self.piano_roll.label_scale,
+            record_takes: false,
         };
         if let Err(e) = self.db.save_ui_preferences(&prefs) {
             self.record_error("Failed to persist accessibility preferences", e);

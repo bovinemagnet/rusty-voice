@@ -101,7 +101,7 @@ The take is cleared wherever the pass's pitch samples are, and audio arriving fo
 The simulated `Sing` also sends its audio when recording is on, and the simulated audio engine answers the play and stop commands. `Evidence` gains `takes: usize`, the number of take files. `Play Take N` appears only once the file is written, so the journey waits for it before checking files or deleting.
 
 - [ ] Red: `Scenario::TakeRecording` in both frontends: turn on `Record Takes`; the Practice tab says takes are being recorded; a pass gives `Play Take 1` and 1 take; play and stop it; `Delete` (one attempt listed) leaves 0 takes and 0 attempts; a second pass gives 1 take; `Delete Take 1` leaves 0 takes and 1 attempt; with recording off, a third pass leaves 0 takes and 2 attempts.
-- [ ] Green: the switch, the space used and corrected privacy text in Audio & Privacy; the notice and the take buttons in the attempt history. "Raw microphone audio is never saved to disk" becomes "Microphone audio is saved only while Record Takes is on, and only on this computer."
+- [ ] Green: the switch, the space used and corrected privacy text in Audio & Privacy; the notice and the take buttons in the attempt history. The macOS microphone permission text (`packaging/macos/Info.plist`) makes the same claim and changes too. "Raw microphone audio is never saved to disk" becomes "Microphone audio is saved only while Record Takes is on, and only on this computer."
 - [ ] Commit "Show take recording in both frontends (Plan 14 Task 5)".
 
 ### Task 6: Validation

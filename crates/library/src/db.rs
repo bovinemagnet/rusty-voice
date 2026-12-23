@@ -2,6 +2,7 @@
 //! profiles, device calibrations, practice presets, attempts, and resumable
 //! analysis queue state (LIB-02, LIB-03, ANA-04, PRO-01, AUD-03, HIS-01, Section 8).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::Utc;
@@ -281,6 +282,9 @@ pub struct UiPreferences {
     pub reduced_motion: bool,
     pub high_contrast: bool,
     pub label_scale: f32,
+    /// Keep a recording of each saved pass (Plan 14).
+    #[serde(default)]
+    pub record_takes: bool,
 }
 
 impl Default for UiPreferences {
@@ -289,6 +293,7 @@ impl Default for UiPreferences {
             reduced_motion: false,
             high_contrast: false,
             label_scale: 1.0,
+            record_takes: false,
         }
     }
 }
@@ -1193,6 +1198,15 @@ impl LibraryDb {
             .conn
             .execute("DELETE FROM attempts WHERE id = ?1", params![attempt_id])?;
         Ok(deleted > 0)
+    }
+
+    /// IDs of every saved attempt, for finding takes that have lost theirs (Plan 14).
+    pub fn attempt_ids(&self) -> Result<HashSet<String>, DbError> {
+        let mut stmt = self.conn.prepare("SELECT id FROM attempts")?;
+        let ids = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
     }
 
     pub fn list_attempts(
