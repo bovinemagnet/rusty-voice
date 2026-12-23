@@ -70,6 +70,9 @@ pub fn takes_readout(bytes: u64) -> String {
 }
 
 const ALL_DELETED: &str = "All local Rusty Voice data deleted.";
+const TAKES_LEFT: &str =
+    " Some recordings could not be deleted: look in the takes folder beside the library.";
+const STEMS_LEFT: &str = " Some of the stem cache could not be cleared.";
 
 /// Longest recording kept of one pass: about 58 MB in memory at 48 kHz (Plan 14).
 const MAX_TAKE_SEC: usize = 600;
@@ -166,8 +169,15 @@ pub struct AppController {
     takes_bytes: u64,
     /// Attempts whose take is being written.
     saving_takes: HashSet<String>,
-    /// Everything was deleted except a take still being written.
-    delete_all_unfinished: bool,
+    /// Analyses the worker has not yet reported as finished, failed or cancelled.
+    running_analyses: HashSet<u64>,
+    /// Problems found so far while deleting everything, until all work that was running
+    /// at the time has ended.
+    unfinished_deletion: Option<String>,
+    /// Analyses that were running when everything was deleted.
+    deleted_analyses: HashSet<u64>,
+    /// Imports with an earlier request ID were started before everything was deleted.
+    first_import_after_deletion: u64,
     /// The request reading the take to play, and its cancel flag.
     loading_take: Option<(u64, Arc<AtomicBool>)>,
     last_played_take: Option<String>,
@@ -391,7 +401,10 @@ impl AppController {
             takes: HashSet::new(),
             takes_bytes: 0,
             saving_takes: HashSet::new(),
-            delete_all_unfinished: false,
+            running_analyses: HashSet::new(),
+            unfinished_deletion: None,
+            deleted_analyses: HashSet::new(),
+            first_import_after_deletion: 0,
             loading_take: None,
             last_played_take: None,
             leakage_samples: Vec::new(),
@@ -606,6 +619,7 @@ impl AppController {
                 Ok(()) => {
                     self.cancel_flags.insert(track.id.clone(), flag);
                     self.active_job_tokens.insert(track.id.clone(), job_id);
+                    self.running_analyses.insert(job_id);
                     if let Err(e) = self
                         .db
                         .set_track_analysis_status(&track.id, TrackAnalysisStatus::Analysing)
@@ -1699,12 +1713,7 @@ impl AppController {
             self.refresh_takes();
         }
         self.saving_takes.remove(attempt_id);
-        if self.delete_all_unfinished && self.saving_takes.is_empty() {
-            self.delete_all_unfinished = false;
-            if self.takes.is_empty() {
-                self.status_banner = Some(ALL_DELETED.into());
-            }
-        }
+        self.finish_deletion();
     }
 
     /// Removes takes whose attempt is no longer in the library. Nothing is removed when
@@ -2307,18 +2316,16 @@ impl AppController {
             self.record_error("Failed to delete local database records", e);
             return;
         }
-        let takes_deleted = self.remove_orphaned_takes();
+        self.cancel_all_background_work();
+        self.remove_orphaned_takes();
         self.record_takes = false;
         self.pass_take = None;
         self.audio.send(AudioCommand::SetTakeRecording(false));
         self.save_ui_preferences();
         let mut problems = String::new();
-        if !takes_deleted {
-            problems += " Some recordings could not be deleted: look in the takes folder beside the library.";
-        }
         if let Err(e) = self.stem_cache.clear() {
             self.record_error("Deleted DB records but failed to clear stem cache", e);
-            problems += " Some of the stem cache could not be cleared.";
+            problems += STEMS_LEFT;
         }
         self.confirm_delete_all = false;
         self.loaded_track = None;
@@ -2330,11 +2337,71 @@ impl AppController {
         self.saved_presets.clear();
         self.session_state = SessionState::Idle;
         self.refresh_library();
-        // A take still being written is removed as soon as it is finished.
-        self.delete_all_unfinished = problems.is_empty() && !self.saving_takes.is_empty();
-        self.status_banner = Some(if self.delete_all_unfinished {
-            "Library data deleted. A recording still being written will be deleted next.".into()
-        } else if problems.is_empty() {
+        self.unfinished_deletion = Some(problems);
+        self.status_banner =
+            Some("Library data deleted. Work still being finished will be deleted next.".into());
+        self.finish_deletion();
+    }
+
+    /// Cancels imports, analyses and loading, so nothing they produce outlives the library.
+    fn cancel_all_background_work(&mut self) {
+        for (_, flag) in self.cancel_flags.drain() {
+            flag.store(true, Ordering::Release);
+        }
+        self.active_job_tokens.clear();
+        self.deleted_analyses = self.running_analyses.clone();
+        let queued: Vec<String> = self
+            .analysis_queue
+            .jobs()
+            .iter()
+            .map(|j| j.track_id.clone())
+            .collect();
+        for track_id in queued {
+            self.analysis_queue.cancel(&track_id);
+        }
+        if let Some((_, flag)) = self.active_import_request.take() {
+            flag.store(true, Ordering::Release);
+        }
+        self.import_in_progress = false;
+        self.first_import_after_deletion = self.next_io_request_id;
+        if let Some((_, _, flag)) = self.active_decode_request.take() {
+            flag.store(true, Ordering::Release);
+        }
+        self.loading_track_id = None;
+        self.stop_take();
+    }
+
+    /// Notes that the worker has finished with an analysis. One that was running when
+    /// everything was deleted may still have stored its stems, which go too.
+    fn finish_analysis_job(&mut self, job_id: u64, stem_cache_path: Option<&str>) {
+        self.running_analyses.remove(&job_id);
+        if !self.deleted_analyses.remove(&job_id) {
+            return;
+        }
+        if let Some(path) = stem_cache_path
+            && let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.record_error("Failed to delete separated vocals", e);
+            if let Some(problems) = &mut self.unfinished_deletion {
+                *problems += STEMS_LEFT;
+            }
+        }
+        self.finish_deletion();
+    }
+
+    /// Reports how deleting everything went, once nothing that was running can add to it.
+    fn finish_deletion(&mut self) {
+        if !self.saving_takes.is_empty() || !self.deleted_analyses.is_empty() {
+            return;
+        }
+        let Some(mut problems) = self.unfinished_deletion.take() else {
+            return;
+        };
+        if !self.remove_orphaned_takes() {
+            problems += TAKES_LEFT;
+        }
+        self.status_banner = Some(if problems.is_empty() {
             ALL_DELETED.into()
         } else {
             format!("Library data deleted.{problems}")
@@ -2362,6 +2429,7 @@ impl AppController {
                     result,
                     stem_cache_path,
                 } => {
+                    self.finish_analysis_job(job_id, stem_cache_path.as_deref());
                     // Reject late completions from cancelled, replaced, or deleted jobs (Plan 3).
                     if self.active_job_tokens.get(&track_id) != Some(&job_id) {
                         continue;
@@ -2443,6 +2511,7 @@ impl AppController {
                     track_id,
                     error,
                 } => {
+                    self.finish_analysis_job(job_id, None);
                     if self.active_job_tokens.get(&track_id) != Some(&job_id) {
                         continue;
                     }
@@ -2458,6 +2527,7 @@ impl AppController {
                     self.refresh_library();
                 }
                 WorkerEvent::AnalysisCancelled { job_id, track_id } => {
+                    self.finish_analysis_job(job_id, None);
                     if self.active_job_tokens.get(&track_id) == Some(&job_id) {
                         self.active_job_tokens.remove(&track_id);
                     }
@@ -2471,6 +2541,9 @@ impl AppController {
                     }
                     self.refresh_library();
                 }
+                WorkerEvent::ImportCompleted { request_id, .. }
+                | WorkerEvent::ImportCancelled { request_id }
+                    if request_id < self.first_import_after_deletion => {}
                 WorkerEvent::ImportCompleted { request_id, batch } => {
                     if self
                         .active_import_request

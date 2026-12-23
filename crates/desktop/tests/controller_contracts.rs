@@ -2618,7 +2618,7 @@ fn delete_all_waits_for_a_recording_still_being_written() {
     h.ctrl.pause();
     h.ctrl.delete_all_local_data();
     let banner = h.ctrl.status_banner.clone().unwrap();
-    assert!(banner.contains("still being written"), "{banner}");
+    assert!(banner.contains("still being finished"), "{banner}");
 
     write_takes(&mut h);
     assert_eq!(take_files(&h), 0);
@@ -2643,4 +2643,94 @@ fn delete_all_does_not_claim_success_while_the_stem_cache_remains() {
     set_mode(0o755);
     let banner = h.ctrl.status_banner.clone().unwrap();
     assert!(banner.contains("stem cache could not be"), "{banner}");
+}
+
+const DELETED: Option<&str> = Some("All local Rusty Voice data deleted.");
+
+/// An import that is still scanning must not bring songs back after everything is deleted.
+#[test]
+fn delete_all_ignores_an_import_still_scanning() {
+    let mut h = take_harness();
+    let wav = h.make_wav("late.wav", 220.0, 1.0);
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let late = h.worker.take_import_requests().remove(0);
+    h.ctrl.delete_all_local_data();
+    assert!(late.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!h.ctrl.import_in_progress);
+
+    // The scan had already finished when it was cancelled.
+    let batch = scan_and_probe_paths(&late.paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: late.request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    assert!(h.ctrl.track_items.is_empty());
+    assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+
+    // Importing afterwards works as usual.
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let next = h.worker.take_import_requests().remove(0);
+    let batch = scan_and_probe_paths(&next.paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: next.request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.track_items.len(), 1);
+}
+
+/// An analysis can pass its last cancellation check just before it stores the separated
+/// vocals, so they may appear after the cache was cleared.
+#[test]
+fn delete_all_removes_stems_from_an_analysis_that_was_finishing() {
+    let mut h = take_harness();
+    let track = h.ctrl.track_items[0].track.clone();
+    h.ctrl
+        .enqueue_analysis(&track, rusty_voice_analysis::AnalysisInputMode::FullMix, 1);
+    h.ctrl.pump_analysis_queue();
+    let job = h.worker.take_analysis_requests().remove(0);
+    h.ctrl.delete_all_local_data();
+    assert!(job.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("still being finished"), "{banner}");
+
+    let stems = h._tmp.path().join("stems").join("late.rvstem");
+    std::fs::write(&stems, b"stem").unwrap();
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: job.job_id,
+        track_id: job.track_id,
+        result: Box::new(synthetic_analysis_for(Vec::new(), 44_100, 3.0)),
+        stem_cache_path: Some(stems.to_string_lossy().into_owned()),
+    });
+    h.ctrl.poll_background_events();
+    assert!(!stems.exists());
+    assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_all_reports_a_late_recording_that_could_not_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    h.ctrl.delete_all_local_data();
+    for request in h.worker.take_save_requests() {
+        h.worker.push_event(request.run());
+    }
+    let folder = h._tmp.path().join("takes");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // The folder can be neither listed nor changed, so what is left is unknown.
+    set_mode(0o000);
+    h.ctrl.poll_background_events();
+    set_mode(0o755);
+    assert_eq!(take_files(&h), 1);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("ecordings could not be deleted"),
+        "{banner}"
+    );
 }
