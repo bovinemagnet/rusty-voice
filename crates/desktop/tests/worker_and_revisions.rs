@@ -454,3 +454,138 @@ fn every_cancelled_analysis_is_reported() {
     }
     assert_eq!(cancelled, [1, 2, 3]);
 }
+
+/// A folder that takes far longer to scan (about 30 s) than these tests need.
+fn endless_import(tmp: &TempDir, request_id: u64) -> rusty_voice_desktop::ImportRequest {
+    let tiny = tmp.path().join("tiny.wav");
+    write_wav_pcm16(&tiny, 44_100, 1, &[0.1; 441]).unwrap();
+    rusty_voice_desktop::ImportRequest {
+        request_id,
+        paths: vec![tiny; 300_000],
+        cancel_flag: std::sync::Arc::new(AtomicBool::new(false)),
+    }
+}
+
+/// Reads events until `done` returns true, failing after a generous limit.
+fn read_until(
+    worker: &rusty_voice_desktop::worker::BackgroundWorker,
+    mut done: impl FnMut(WorkerEvent) -> bool,
+) {
+    use rusty_voice_desktop::WorkerPort;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "event never came");
+        for event in worker.poll_events() {
+            if done(event) {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Plan 16: a scan submitted earlier neither holds back its own results nor a song.
+#[test]
+fn a_song_loads_and_tracks_arrive_while_a_folder_is_scanned() {
+    use rusty_voice_desktop::worker::BackgroundWorker;
+    use rusty_voice_desktop::{DecodeRequest, WorkerPort};
+
+    let tmp = TempDir::new().unwrap();
+    let cache = StemCache::open(tmp.path().join("stems"), 16 * 1024 * 1024).unwrap();
+    let worker = BackgroundWorker::spawn(cache);
+    let import = endless_import(&tmp, 1);
+    let cancel = std::sync::Arc::clone(&import.cancel_flag);
+    worker.submit_import(import).unwrap();
+    worker
+        .submit_decode(DecodeRequest {
+            request_id: 2,
+            track_id: "song".into(),
+            source_path: write_demo_wav(&tmp, "song.wav", 220.0),
+            seek_sec: None,
+            cancel_flag: std::sync::Arc::new(AtomicBool::new(false)),
+        })
+        .unwrap();
+
+    let (mut loaded, mut found) = (false, false);
+    read_until(&worker, |event| {
+        match event {
+            WorkerEvent::DecodeCompleted { .. } => loaded = true,
+            WorkerEvent::ImportProgress { request_id, batch } => {
+                assert_eq!(request_id, 1);
+                assert!(!batch.probed.is_empty());
+                found = true;
+            }
+            _ => panic!("the scan must still be running"),
+        }
+        loaded && found
+    });
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    read_until(&worker, |event| {
+        matches!(event, WorkerEvent::ImportCancelled { request_id: 1 })
+    });
+}
+
+/// Quitting must not wait for the rest of the folder.
+#[test]
+fn quitting_stops_a_scan() {
+    use rusty_voice_desktop::WorkerPort;
+    use rusty_voice_desktop::worker::BackgroundWorker;
+
+    let tmp = TempDir::new().unwrap();
+    let cache = StemCache::open(tmp.path().join("stems"), 16 * 1024 * 1024).unwrap();
+    let worker = BackgroundWorker::spawn(cache);
+    worker.submit_import(endless_import(&tmp, 1)).unwrap();
+    read_until(&worker, |event| {
+        matches!(event, WorkerEvent::ImportProgress { .. })
+    });
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(worker);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("quitting waited for the scan");
+}
+
+/// With events not being read, no file and no ending may be lost.
+#[test]
+fn a_full_event_queue_loses_no_files_and_no_cancelled_import() {
+    use rusty_voice_desktop::WorkerPort;
+    use rusty_voice_desktop::worker::BackgroundWorker;
+
+    const FILES: usize = 4_000;
+    let tmp = TempDir::new().unwrap();
+    let cache = StemCache::open(tmp.path().join("stems"), 16 * 1024 * 1024).unwrap();
+    let worker = BackgroundWorker::spawn_with_bounds(cache, 1);
+    for id in 1..=4_u64 {
+        let mut import = endless_import(&tmp, id);
+        import.paths.truncate(FILES);
+        import
+            .cancel_flag
+            .store(id < 4, std::sync::atomic::Ordering::Release);
+        worker.submit_import(import).unwrap();
+    }
+    // Leaves the queue full while the worker goes on.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (mut cancelled, mut files) = (Vec::new(), 0);
+    read_until(&worker, |event| match event {
+        WorkerEvent::ImportCancelled { request_id } => {
+            cancelled.push(request_id);
+            false
+        }
+        WorkerEvent::ImportProgress { batch, .. } => {
+            files += batch.probed.len();
+            // Reading this slowly makes later groups meet a full queue.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            false
+        }
+        WorkerEvent::ImportCompleted { batch, .. } => {
+            files += batch.probed.len();
+            true
+        }
+        _ => false,
+    });
+    assert_eq!(cancelled, [1, 2, 3]);
+    assert_eq!(files, FILES);
+}
