@@ -500,10 +500,12 @@ impl TransportEngine {
         self.bump_generation();
     }
 
-    /// Pauses playback cleanly.
+    /// Pauses playback and starts a new generation, so that audio already queued can be
+    /// discarded while tones and takes started afterwards are still heard (Plan 15).
     pub fn pause(&mut self) {
         self.playing = false;
         self.count_in_remaining_out_samples = 0;
+        self.bump_generation();
     }
 
     /// Seeks to `target_sec`, flushes pitch-shifter buffers, and increments generation (PRA-01, Section 7.5).
