@@ -25,6 +25,10 @@ The full refresh also used to correct other rows: queuing, retrying and starting
 
 Not chosen: keeping every melody in memory. It would also make profile changes quick, but it is not needed for this goal.
 
+## Components
+
+`crates/desktop/src/controller.rs` only: `refresh_track`, `list_item` (shared with `refresh_library`) and `set_track_status`.
+
 ## Behaviour
 
 1. The list looks the same after an analysis ends as after a full refresh.
@@ -42,7 +46,7 @@ Test seams: `FakeWorkerPort` events and a temporary database. Another track's me
 
 `crates/desktop/tests/controller_contracts.rs`: `finishing_an_analysis_reads_no_other_melody`, `the_list_follows_every_job_of_every_track`, `a_reanalysis_waiting_for_review_leaves_the_list_current`, `a_job_ending_puts_right_a_row_missing_from_the_list_or_the_database`.
 
-The first two failed before the change: the first on the damaged melody, the second because a started job was not shown. The other two passed at once, as they describe behaviour to keep. Nine breakages were then made on purpose, and all were caught.
+The first two failed before the change: the first on the damaged melody, the second because a started job was not shown. The other two passed at once, as they describe behaviour to keep. Eleven breakages were then made on purpose, and all were caught.
 
 ## Known limitations
 
