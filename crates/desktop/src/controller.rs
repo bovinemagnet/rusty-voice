@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisQueue, MelodyEditor, MelodyRevision, MidiPart, ReanalysisReview,
-    read_midi_parts, write_midi,
+    AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisQueue, MelodyEditor, MelodyRevision,
+    MidiPart, ReanalysisReview, read_midi_parts, write_midi,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventory, MicStatus};
 use rusty_voice_library::{
-    AttemptRecord, AttemptSettingsSnapshot, CalibrationRecord, DecodedAudio, LibraryDb,
-    LibraryFilter, LibrarySort, PracticePreset, ReanalysisPublishMode, ScannedImportBatch,
-    StemCache, TakeStore, TrackAnalysisStatus, TrackListItem, TrackRecord, UiPreferences,
-    commit_scanned_batch, rescan_library,
+    AttemptRecord, AttemptSettingsSnapshot, CalibrationRecord, DecodedAudio, ImportFailure,
+    LibraryDb, LibraryFilter, LibrarySort, PracticePreset, ReanalysisPublishMode,
+    ScannedImportBatch, StemCache, TakeStore, TrackAnalysisStatus, TrackListItem, TrackRecord,
+    UiPreferences, commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
     AttemptFault, Difficulty, MAX_OCTAVE_SHIFT, MIN_OCTAVE_SHIFT, NoteEvent, OnsetConfig,
@@ -88,6 +88,32 @@ struct PassTake {
     has_gap: bool,
 }
 
+/// What an import has done so far (Plan 16).
+#[derive(Clone, Copy, Default)]
+struct ImportTotals {
+    imported: usize,
+    unchanged: usize,
+    ignored: usize,
+    failed: usize,
+}
+
+impl ImportTotals {
+    fn summary(self) -> String {
+        format!(
+            "Imported {} tracks ({} unchanged, {} unsupported ignored, {} failed).",
+            self.imported, self.unchanged, self.ignored, self.failed
+        )
+    }
+}
+
+/// An import the worker has not finished.
+struct RunningImport {
+    request_id: u64,
+    cancel_flag: Arc<AtomicBool>,
+    mode: AnalysisInputMode,
+    totals: ImportTotals,
+}
+
 pub struct AppController {
     pub active_tab: ActiveTab,
     pub session_state: SessionState,
@@ -106,7 +132,9 @@ pub struct AppController {
 
     // Async I/O tracking (non-blocking imports & track decoding)
     next_io_request_id: u64,
-    active_import_request: Option<(u64, Arc<AtomicBool>)>,
+    running_imports: Vec<RunningImport>,
+    /// The last message an import showed; its count replaces only this (Plan 16).
+    import_banner: Option<String>,
     active_decode_request: Option<(u64, String, Arc<AtomicBool>)>,
     pending_shift_after_decode: Option<i8>,
     pub loading_track_id: Option<String>,
@@ -176,8 +204,6 @@ pub struct AppController {
     unfinished_deletion: Option<String>,
     /// Analyses that were running when everything was deleted.
     deleted_analyses: HashSet<u64>,
-    /// Imports with an earlier request ID were started before everything was deleted.
-    first_import_after_deletion: u64,
     /// The request reading the take to play, and its cancel flag.
     loading_take: Option<(u64, Arc<AtomicBool>)>,
     last_played_take: Option<String>,
@@ -354,7 +380,8 @@ impl AppController {
             active_job_tokens: HashMap::new(),
             next_job_id: 1,
             next_io_request_id: 1,
-            active_import_request: None,
+            running_imports: Vec::new(),
+            import_banner: None,
             active_decode_request: None,
             pending_shift_after_decode: None,
             loading_track_id: None,
@@ -404,7 +431,6 @@ impl AppController {
             running_analyses: HashSet::new(),
             unfinished_deletion: None,
             deleted_analyses: HashSet::new(),
-            first_import_after_deletion: 0,
             loading_take: None,
             last_played_take: None,
             leakage_samples: Vec::new(),
@@ -672,9 +698,17 @@ impl AppController {
         };
         match self.worker.submit_import(req) {
             Ok(()) => {
-                self.active_import_request = Some((req_id, cancel_flag));
+                if self.running_imports.is_empty() {
+                    self.import_failures.clear();
+                }
+                self.running_imports.push(RunningImport {
+                    request_id: req_id,
+                    cancel_flag,
+                    mode: self.import_analysis_mode,
+                    totals: ImportTotals::default(),
+                });
                 self.import_in_progress = true;
-                self.status_banner = Some("Scanning and probing audio files…".into());
+                self.show_import_banner("Scanning and probing audio files…".into());
             }
             Err(_) => {
                 self.record_error(
@@ -685,38 +719,106 @@ impl AppController {
         }
     }
 
-    /// Commits a scanned import batch into SQLite (used when background scan completes
-    /// or directly in deterministic tests).
+    /// Saves a complete scan at once (used directly in deterministic tests).
     pub fn commit_import_batch(&mut self, batch: ScannedImportBatch) {
         self.import_failures.clear();
-        match commit_scanned_batch(&self.db, batch) {
+        let mut totals = ImportTotals::default();
+        self.save_import_group(batch, self.import_analysis_mode, &mut totals);
+        self.show_import_banner(totals.summary());
+    }
+
+    /// Saves some of an import's files, whole or not at all, queues the new tracks and
+    /// updates only their rows: reading the whole library again is slow (Plan 16).
+    fn save_import_group(
+        &mut self,
+        mut batch: ScannedImportBatch,
+        mode: AnalysisInputMode,
+        totals: &mut ImportTotals,
+    ) {
+        let mut failures = std::mem::take(&mut batch.failures);
+        totals.ignored += batch.ignored_unsupported;
+        let paths: Vec<PathBuf> = batch.probed.iter().map(|f| f.path.clone()).collect();
+        let job_for = |track: &TrackRecord| AnalysisJob {
+            track_id: track.id.clone(),
+            track_title: track.title.clone(),
+            mode,
+            priority: 1,
+            state: AnalysisJobState::Pending,
+        };
+        let saved = self.db.in_transaction(|| {
+            let mut report = commit_scanned_batch(&self.db, batch)?;
+            for track in &mut report.imported {
+                track.analysis_status = TrackAnalysisStatus::Queued;
+                self.db
+                    .set_track_analysis_status(&track.id, track.analysis_status)?;
+                self.db.persist_queue_job(&job_for(track))?;
+            }
+            Ok(report)
+        });
+        match saved {
             Ok(report) => {
-                for track in &report.imported {
-                    self.enqueue_analysis(track, self.import_analysis_mode, 1);
-                }
-                for fail in &report.failures {
-                    self.import_failures.push(format!(
-                        "{}: {}",
-                        fail.path
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("file"),
-                        fail.reason
-                    ));
-                }
-                self.status_banner = Some(format!(
-                    "Imported {} tracks ({} unchanged, {} unsupported ignored, {} failed).",
-                    report.imported.len(),
-                    report.skipped_unchanged,
-                    report.ignored_unsupported,
-                    report.failures.len()
-                ));
-                self.refresh_library();
+                totals.imported += report.imported.len();
+                totals.unchanged += report.skipped_unchanged;
+                self.list_imported_tracks(report.imported, report.updated, mode);
             }
             Err(e) => {
+                failures.extend(paths.into_iter().map(|path| ImportFailure {
+                    path,
+                    reason: format!("Could not be saved: {e}"),
+                }));
                 self.record_error("Import persistence error", e);
             }
         }
+        totals.failed += failures.len();
+        self.import_failures.extend(failures.iter().map(|fail| {
+            let name = fail.path.file_name().and_then(|s| s.to_str());
+            format!("{}: {}", name.unwrap_or("file"), fail.reason)
+        }));
+    }
+
+    /// Queues and lists tracks just saved, and shows changes to those already listed.
+    fn list_imported_tracks(
+        &mut self,
+        imported: Vec<TrackRecord>,
+        updated: Vec<TrackRecord>,
+        mode: AnalysisInputMode,
+    ) {
+        for track in updated {
+            if let Some(item) = self.track_items.iter_mut().find(|i| i.track.id == track.id) {
+                item.track = track;
+            }
+        }
+        if imported.is_empty() {
+            return;
+        }
+        for track in imported {
+            self.analysis_queue
+                .enqueue(&track.id, &track.title, mode, 1);
+            self.track_items.push(TrackListItem {
+                track,
+                range_summary: None,
+                fit_summary: None,
+            });
+        }
+        // The order `list_tracks` uses.
+        self.track_items
+            .sort_by_cached_key(|i| i.track.title.to_ascii_lowercase());
+    }
+
+    fn show_import_banner(&mut self, text: String) {
+        self.import_banner = Some(text.clone());
+        self.status_banner = Some(text);
+    }
+
+    /// Takes an import off the running list; `None` if it was stopped by a deletion.
+    fn end_import(&mut self, request_id: u64) -> Option<RunningImport> {
+        let at = self
+            .running_imports
+            .iter()
+            .position(|i| i.request_id == request_id)?;
+        let import = self.running_imports.remove(at);
+        self.import_in_progress = !self.running_imports.is_empty();
+        Some(import)
     }
 
     pub fn run_rescan(&mut self) {
@@ -2377,11 +2479,10 @@ impl AppController {
         for track_id in queued {
             self.analysis_queue.cancel(&track_id);
         }
-        if let Some((_, flag)) = self.active_import_request.take() {
-            flag.store(true, Ordering::Release);
+        for import in self.running_imports.drain(..) {
+            import.cancel_flag.store(true, Ordering::Release);
         }
         self.import_in_progress = false;
-        self.first_import_after_deletion = self.next_io_request_id;
         if let Some((_, _, flag)) = self.active_decode_request.take() {
             flag.store(true, Ordering::Release);
         }
@@ -2548,30 +2649,34 @@ impl AppController {
                         self.cancel_job(&track_id);
                     }
                 }
-                WorkerEvent::ImportCompleted { request_id, .. }
-                | WorkerEvent::ImportCancelled { request_id }
-                    if request_id < self.first_import_after_deletion => {}
-                WorkerEvent::ImportCompleted { request_id, batch } => {
-                    if self
-                        .active_import_request
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == request_id)
-                    {
-                        self.active_import_request = None;
-                        self.import_in_progress = false;
+                WorkerEvent::ImportProgress { request_id, batch } => {
+                    let Some(at) = self
+                        .running_imports
+                        .iter()
+                        .position(|i| i.request_id == request_id)
+                    else {
+                        continue;
+                    };
+                    let mut totals = self.running_imports[at].totals;
+                    self.save_import_group(batch, self.running_imports[at].mode, &mut totals);
+                    self.running_imports[at].totals = totals;
+                    if self.status_banner.is_some() && self.status_banner == self.import_banner {
+                        self.show_import_banner(format!(
+                            "Scanning… tracks added so far: {}",
+                            totals.imported
+                        ));
                     }
-                    self.commit_import_batch(batch);
+                }
+                WorkerEvent::ImportCompleted { request_id, batch } => {
+                    if let Some(mut import) = self.end_import(request_id) {
+                        self.save_import_group(batch, import.mode, &mut import.totals);
+                        self.show_import_banner(import.totals.summary());
+                    }
                 }
                 WorkerEvent::ImportCancelled { request_id } => {
-                    if self
-                        .active_import_request
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == request_id)
-                    {
-                        self.active_import_request = None;
-                        self.import_in_progress = false;
+                    if self.end_import(request_id).is_some() {
+                        self.show_import_banner("Import scan cancelled.".into());
                     }
-                    self.status_banner = Some("Import scan cancelled.".into());
                 }
                 WorkerEvent::DecodeCompleted {
                     request_id,

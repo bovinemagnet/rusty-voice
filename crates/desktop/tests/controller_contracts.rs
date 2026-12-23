@@ -2960,3 +2960,225 @@ fn singing_again_after_a_pause_saves_two_attempts_and_no_empty_one() {
         assert!(attempt.summary.overall_score.unwrap() > 90.0);
     }
 }
+
+// --- Plan 16: incremental import ---
+
+/// Starts an import and returns its request ID.
+fn start_import(h: &mut TestHarness) -> u64 {
+    h.ctrl.handle_import_paths(&["folder".into()]);
+    h.worker.take_import_requests().remove(0).request_id
+}
+
+/// Reports files read so far, with the import still going on.
+fn import_found(h: &mut TestHarness, request_id: u64, paths: &[std::path::PathBuf]) {
+    let batch = scan_and_probe_paths(paths, &AtomicBool::new(false));
+    h.worker
+        .push_event(WorkerEvent::ImportProgress { request_id, batch });
+    h.ctrl.poll_background_events();
+}
+
+fn import_ended(h: &mut TestHarness, request_id: u64, paths: &[std::path::PathBuf]) {
+    let batch = scan_and_probe_paths(paths, &AtomicBool::new(false));
+    h.worker
+        .push_event(WorkerEvent::ImportCompleted { request_id, batch });
+    h.ctrl.poll_background_events();
+}
+
+/// Title, path and status of every listed track, in order.
+fn listed(h: &TestHarness) -> Vec<(String, String, TrackAnalysisStatus)> {
+    h.ctrl
+        .track_items
+        .iter()
+        .map(|i| {
+            let t = &i.track;
+            (t.title.clone(), t.source_path.clone(), t.analysis_status)
+        })
+        .collect()
+}
+
+/// Core journey 1: a track can be opened, and is analysed, before the scan has ended.
+#[test]
+fn tracks_can_be_used_while_the_folder_is_still_scanned() {
+    let mut h = TestHarness::new();
+    let first = h.make_wav("first.wav", 220.0, 1.0);
+    let request = start_import(&mut h);
+    import_found(&mut h, request, std::slice::from_ref(&first));
+
+    assert!(h.ctrl.import_in_progress);
+    assert_eq!(listed(&h).len(), 1);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Scanning… tracks added so far: 1")
+    );
+    assert_eq!(h.worker.take_analysis_requests().len(), 1);
+    let id = h.ctrl.track_items[0].track.id.clone();
+    h.ctrl.open_track_for_practice(&id, None);
+    assert_eq!(h.worker.take_decode_requests()[0].source_path, first);
+
+    import_ended(&mut h, request, &[]);
+    assert!(!h.ctrl.import_in_progress);
+    assert_eq!(listed(&h).len(), 1);
+}
+
+/// LIB-01: totals and failures cover the whole import, and the list is what a full
+/// refresh would show, including tracks found at a new path.
+#[test]
+fn an_import_in_groups_ends_with_the_whole_result() {
+    let mut h = TestHarness::new();
+    h.ctrl.set_queue_paused(true);
+    let old = h.make_wav("Old.wav", 200.0, 0.5);
+    h.ctrl.commit_import_batch(scan_and_probe_paths(
+        std::slice::from_ref(&old),
+        &AtomicBool::new(false),
+    ));
+    let moved = h._tmp.path().join("elsewhere.wav");
+    std::fs::rename(&old, &moved).unwrap();
+    let broken = h._tmp.path().join("broken.flac");
+    std::fs::write(&broken, b"broken").unwrap();
+    let missing = h._tmp.path().join("missing.wav");
+    let (zeta, alpha, mid) = (
+        h.make_wav("zeta.wav", 220.0, 0.5),
+        h.make_wav("Alpha.wav", 230.0, 0.5),
+        h.make_wav("mid.wav", 240.0, 0.5),
+    );
+
+    let request = start_import(&mut h);
+    import_found(&mut h, request, &[zeta, broken]);
+    import_found(&mut h, request, &[moved.clone(), alpha]);
+    import_ended(&mut h, request, &[mid, missing]);
+
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Imported 3 tracks (1 unchanged, 0 unsupported ignored, 2 failed).")
+    );
+    assert_eq!(h.ctrl.import_failures.len(), 2);
+    assert!(h.ctrl.import_failures[0].starts_with("broken.flac"));
+    let shown = listed(&h);
+    let titles: Vec<&str> = shown.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(titles, ["Alpha", "mid", "Old", "zeta"]);
+    assert_eq!(shown[2].1, moved.to_string_lossy());
+    h.ctrl.refresh_library();
+    assert_eq!(shown, listed(&h));
+
+    // The next import starts with no failures.
+    start_import(&mut h);
+    assert!(h.ctrl.import_failures.is_empty());
+}
+
+/// A group is saved whole or not at all, and the rest of the folder is still imported.
+#[test]
+fn a_group_that_cannot_be_saved_is_reported_and_leaves_nothing_behind() {
+    let mut h = TestHarness::new();
+    h.ctrl.set_queue_paused(true);
+    let paths = [
+        h.make_wav("a.wav", 220.0, 0.5),
+        h.make_wav("b.wav", 230.0, 0.5),
+        h.make_wav("c.wav", 240.0, 0.5),
+    ];
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    disk.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON analysis_queue WHEN NEW.track_title = 'b'
+             BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+    )
+    .unwrap();
+
+    let request = start_import(&mut h);
+    import_found(&mut h, request, &paths[..2]);
+    assert!(listed(&h).is_empty());
+    assert!(h.ctrl.db.list_tracks().unwrap().is_empty());
+    assert!(h.ctrl.analysis_queue.jobs().is_empty());
+    assert!(h.ctrl.last_error.as_ref().unwrap().contains("disk full"));
+    assert_eq!(h.ctrl.import_failures.len(), 2);
+    assert!(h.ctrl.import_failures[1].starts_with("b.wav: "));
+
+    import_ended(&mut h, request, &paths[2..]);
+    assert_eq!(listed(&h).len(), 1);
+    assert_eq!(h.ctrl.db.load_pending_queue_jobs().unwrap().len(), 1);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Imported 1 tracks (0 unchanged, 0 unsupported ignored, 2 failed).")
+    );
+}
+
+/// Changing the mode affects later imports only, and one import ending does not end another.
+#[test]
+fn each_import_keeps_the_mode_it_started_with() {
+    let mut h = TestHarness::new();
+    h.ctrl.set_queue_paused(true);
+    let mix = h.make_wav("mix.wav", 220.0, 0.5);
+    let voice = h.make_wav("voice.wav", 230.0, 0.5);
+    h.ctrl.import_analysis_mode = AnalysisInputMode::FullMix;
+    let first = start_import(&mut h);
+    h.ctrl.import_analysis_mode = AnalysisInputMode::IsolatedVocal;
+    let second = start_import(&mut h);
+    h.ctrl.import_analysis_mode = AnalysisInputMode::FullMix;
+
+    import_ended(&mut h, first, &[mix]);
+    assert!(h.ctrl.import_in_progress);
+    import_found(&mut h, second, &[voice]);
+    import_ended(&mut h, second, &[]);
+    assert!(!h.ctrl.import_in_progress);
+    let modes: Vec<_> = h
+        .ctrl
+        .analysis_queue
+        .jobs()
+        .iter()
+        .map(|j| (j.track_title.as_str(), j.mode))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("mix", AnalysisInputMode::FullMix),
+            ("voice", AnalysisInputMode::IsolatedVocal)
+        ]
+    );
+    assert!(
+        h.ctrl
+            .status_banner
+            .as_ref()
+            .unwrap()
+            .starts_with("Imported 1 tracks")
+    );
+}
+
+/// The count must not hide what another action has just reported.
+#[test]
+fn import_progress_does_not_replace_another_message() {
+    let mut h = TestHarness::new();
+    let paths = [
+        h.make_wav("a.wav", 220.0, 0.5),
+        h.make_wav("b.wav", 230.0, 0.5),
+    ];
+    for message in [Some("Track file relinked cleanly.".to_string()), None] {
+        let request = start_import(&mut h);
+        h.ctrl.status_banner = message.clone();
+        import_found(&mut h, request, &paths[..1]);
+        assert_eq!(h.ctrl.status_banner, message);
+        import_ended(&mut h, request, &paths[1..]);
+        assert!(h.ctrl.status_banner.as_ref().unwrap().contains("Imported"));
+    }
+}
+
+/// Deleting everything stops every import, and files they had already read stay out.
+#[test]
+fn delete_all_stops_every_import_and_ignores_what_they_had_read() {
+    let mut h = take_harness();
+    let wav = h.make_wav("late.wav", 220.0, 0.5);
+    for _ in 0..2 {
+        h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    }
+    let imports = h.worker.take_import_requests();
+    h.ctrl.delete_all_local_data();
+    for import in &imports {
+        assert!(
+            import
+                .cancel_flag
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        import_found(&mut h, import.request_id, std::slice::from_ref(&wav));
+        import_ended(&mut h, import.request_id, std::slice::from_ref(&wav));
+    }
+    assert!(h.ctrl.track_items.is_empty());
+    assert!(h.ctrl.db.list_tracks().unwrap().is_empty());
+    assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+}
