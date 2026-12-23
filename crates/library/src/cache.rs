@@ -3,7 +3,7 @@
 //! budget, and clear-cache action (PRD Section 8, Plan 3).
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,7 +89,8 @@ impl StemCache {
                 .join(format!(".tmp_{}_{}.rvstem", std::process::id(), tmp_seq));
 
         let write_res: Result<(), CacheError> = (|| {
-            let mut f = File::create(&tmp_path)?;
+            // Buffered: a song has millions of samples, each a separate write here.
+            let mut f = BufWriter::new(File::create(&tmp_path)?);
             f.write_all(MAGIC_V2)?;
             let ver_bytes = stems.algorithm_version.as_bytes();
             f.write_all(&(ver_bytes.len() as u32).to_le_bytes())?;
@@ -103,7 +104,7 @@ impl StemCache {
                 f.write_all(&s.to_le_bytes())?;
             }
             f.flush()?;
-            f.sync_all()?;
+            f.get_ref().sync_all()?;
             Ok(())
         })();
 

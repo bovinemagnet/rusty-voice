@@ -2518,7 +2518,7 @@ fn write_stereo_wav_i16(
     let data_bytes = (interleaved.len() * 2) as u32;
     let riff_size = 36 + data_bytes;
     let byte_rate = sample_rate_hz * 4;
-    let mut f = std::fs::File::create(path)?;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     f.write_all(b"RIFF")?;
     f.write_all(&riff_size.to_le_bytes())?;
     f.write_all(b"WAVE")?;
@@ -2535,5 +2535,5 @@ fn write_stereo_wav_i16(
     for &s in interleaved {
         f.write_all(&s.to_le_bytes())?;
     }
-    Ok(())
+    f.flush()
 }

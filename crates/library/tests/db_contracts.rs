@@ -141,7 +141,8 @@ fn stem_cache_keys_by_separator_version_and_clears_without_touching_db() {
     );
 
     let loaded = cache.load_stems(&p1, "sep-v1").unwrap();
-    assert_eq!(loaded.vocal_mono.len(), 1024);
+    assert_eq!(loaded.vocal_mono, stems_v1.vocal_mono);
+    assert_eq!(loaded.accompaniment_stereo, stems_v1.accompaniment_stereo);
     assert!(
         cache.load_stems(&p1, "sep-v2").is_err(),
         "loading stems with mismatched separator version must fail validation"
