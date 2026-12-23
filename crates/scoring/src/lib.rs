@@ -15,6 +15,7 @@ pub mod progress;
 pub mod session;
 pub mod tempo;
 pub mod time;
+pub mod warmup;
 
 pub use fit::{
     Excursion, FitSummary, PhraseDemand, RangeEndpoint, RangeSummary, ShiftEvaluation,
@@ -50,3 +51,7 @@ pub use session::{
 };
 pub use tempo::TempoLadder;
 pub use time::SamplePosition;
+pub use warmup::{
+    WARMUP_HOLD_SEC, WARMUP_PATTERN, WARMUP_SPAN_SEMITONES, WarmupEvent, WarmupState, WarmupStep,
+    warmup_prompt, warmup_steps, warmup_summary, warmup_unavailable_reason,
+};

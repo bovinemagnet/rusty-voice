@@ -1291,3 +1291,252 @@ fn interrupted_pass_keeps_the_octave_it_was_sung_at() {
     h.ctrl.pause();
     assert_eq!(h.ctrl.track_attempts.len(), 1);
 }
+
+// ---- Plan 12 Task 2: range warm-ups in the controller ----
+
+fn warmup_harness(low: &str, high: &str) -> TestHarness {
+    let mut h = TestHarness::new();
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    h.ctrl.manual_low_text = low.into();
+    h.ctrl.manual_high_text = high.into();
+    h.ctrl.save_manual_range();
+    assert!(h.ctrl.active_profile().unwrap().comfortable_range.is_some());
+    let _ = h.audio.take_commands();
+    h
+}
+
+fn set_mic(h: &mut TestHarness, reference_tone_active: bool) {
+    let mut tel = h.base_telemetry();
+    tel.mic_status = MicStatus::Active {
+        device_name: "Fake Mic".into(),
+        channel: 0,
+        sample_rate_hz: 48_000,
+    };
+    tel.reference_tone_active = reference_tone_active;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    h.ctrl.poll_background_events();
+}
+
+fn sing_midi(h: &mut TestHarness, midi: f64, secs: f64) {
+    let frames = (secs / 0.01).round() as usize;
+    for i in 0..frames {
+        h.audio.push_event(AudioEvent::PitchFrame(LivePitchPoint {
+            generation_id: 1,
+            song_sec: i as f64 * 0.01,
+            duration_sec: 0.01,
+            song_duration_sec: 0.01,
+            estimate: PitchEstimate {
+                freq_hz: Some(midi_to_hz(midi)),
+                midi: Some(midi),
+                confidence: 0.95,
+                rms: 0.2,
+                peak: 0.3,
+                clipped: false,
+            },
+            scorable: false,
+        }));
+    }
+    h.ctrl.poll_background_events();
+}
+
+fn tones(commands: &[AudioCommand]) -> Vec<f64> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::TriggerReferenceTone { midi, .. } => Some(*midi),
+            _ => None,
+        })
+        .collect()
+}
+
+fn warmup_target(h: &TestHarness) -> Option<f64> {
+    h.ctrl
+        .warmup
+        .as_ref()
+        .and_then(|w| w.current_step())
+        .map(|s| s.target_midi)
+}
+
+#[test]
+fn warmup_needs_a_saved_range() {
+    let mut h = TestHarness::new();
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    let _ = h.audio.take_commands();
+    assert_eq!(
+        h.ctrl.warmup_unavailable_reason().as_deref(),
+        Some("Save a comfortable range to generate a warm-up.")
+    );
+    h.ctrl.start_warmup();
+    assert!(h.ctrl.warmup.is_none());
+    let commands = h.audio.take_commands();
+    assert!(tones(&commands).is_empty());
+    assert!(
+        !commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StartMicCapture)),
+        "no capture without a warm-up"
+    );
+}
+
+#[test]
+fn starting_a_warmup_plays_the_first_root_and_starts_the_mic() {
+    let mut h = warmup_harness("A2", "C4");
+    assert_eq!(h.ctrl.warmup_unavailable_reason(), None);
+    h.ctrl.start_warmup();
+    assert_eq!(warmup_target(&h), Some(45.0));
+    let commands = h.audio.take_commands();
+    assert_eq!(tones(&commands), vec![45.0]);
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StartMicCapture))
+    );
+}
+
+#[test]
+fn holding_each_note_steps_through_the_warmup() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(warmup_target(&h), Some(47.0));
+    sing_midi(&mut h, 47.0, 0.5);
+    assert_eq!(warmup_target(&h), Some(49.0));
+    assert_eq!(h.ctrl.warmup.as_ref().unwrap().matched, 2);
+    assert!(
+        tones(&h.audio.take_commands()).is_empty(),
+        "no tone mid-repetition"
+    );
+}
+
+#[test]
+fn frames_during_a_reference_tone_do_not_count() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, true);
+    sing_midi(&mut h, 45.0, 1.0);
+    let w = h.ctrl.warmup.as_ref().unwrap();
+    assert_eq!((w.matched, w.hold_sec), (0, 0.0));
+    assert_eq!(warmup_target(&h), Some(45.0));
+}
+
+#[test]
+fn a_new_repetition_plays_its_root() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    for _ in 0..8 {
+        h.ctrl.skip_warmup_note();
+    }
+    assert!(tones(&h.audio.take_commands()).is_empty());
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(warmup_target(&h), Some(46.0));
+    assert_eq!(tones(&h.audio.take_commands()), vec![46.0]);
+    // Skipping into a repetition plays its root too.
+    for _ in 0..9 {
+        h.ctrl.skip_warmup_note();
+    }
+    assert_eq!(warmup_target(&h), Some(47.0));
+    assert_eq!(tones(&h.audio.take_commands()), vec![47.0]);
+    h.ctrl.replay_warmup_note();
+    assert_eq!(tones(&h.audio.take_commands()), vec![47.0]);
+}
+
+#[test]
+fn finishing_the_warmup_stops_the_mic_and_keeps_the_range() {
+    let mut h = warmup_harness("A2", "E3");
+    let before = h.ctrl.active_profile().unwrap().comfortable_range;
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    for _ in 0..8 {
+        h.ctrl.skip_warmup_note();
+    }
+    let _ = h.audio.take_commands();
+    sing_midi(&mut h, 45.0, 0.5);
+    let w = h.ctrl.warmup.as_ref().unwrap();
+    assert!(!w.active);
+    assert_eq!((w.matched, w.skipped), (1, 8));
+    let commands = h.audio.take_commands();
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StopMicCapture))
+    );
+    assert!(tones(&commands).is_empty());
+    assert_eq!(h.ctrl.active_profile().unwrap().comfortable_range, before);
+}
+
+#[test]
+fn stopping_the_warmup_stops_the_mic() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    h.ctrl.stop_warmup();
+    assert!(!h.ctrl.warmup.as_ref().unwrap().active);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StopMicCapture))
+    );
+}
+
+#[test]
+fn warmup_and_range_exercise_never_run_together() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_range_exercise();
+    h.ctrl.start_warmup();
+    assert!(!h.ctrl.range_exercise.as_ref().unwrap().active);
+    assert!(h.ctrl.warmup.as_ref().unwrap().active);
+    h.ctrl.start_range_exercise();
+    assert!(h.ctrl.range_exercise.as_ref().unwrap().active);
+    assert!(!h.ctrl.warmup.as_ref().unwrap().active);
+}
+
+#[test]
+fn warmup_only_listens_on_the_profile_tab() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    // Practice keeps the microphone on for sing-along, so frames still arrive there.
+    h.ctrl.set_active_tab(ActiveTab::Practice);
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(h.ctrl.warmup.as_ref().unwrap().matched, 0);
+    assert_eq!(warmup_target(&h), Some(45.0));
+    assert!(tones(&h.audio.take_commands()).is_empty());
+    // Back on the Profile tab it carries on where it was.
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    sing_midi(&mut h, 45.0, 0.5);
+    assert_eq!(warmup_target(&h), Some(47.0));
+}
+
+#[test]
+fn leaving_the_profile_tab_pauses_warmup_capture() {
+    let mut h = warmup_harness("A2", "C4");
+    h.ctrl.start_warmup();
+    set_mic(&mut h, false);
+    let _ = h.audio.take_commands();
+    h.ctrl.set_active_tab(ActiveTab::Library);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StopMicCapture))
+    );
+    let mut tel = h.base_telemetry();
+    tel.mic_status = MicStatus::Inactive;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    h.ctrl.poll_background_events();
+    h.ctrl.set_active_tab(ActiveTab::Profile);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::StartMicCapture))
+    );
+    assert!(h.ctrl.warmup.as_ref().unwrap().active);
+}

@@ -8,14 +8,22 @@ pub enum Action {
     Click(String),
     ClickContaining(String),
     PointerClick(String),
-    DragOverview { from: f32, to: f32 },
-    Text { field: String, value: String },
+    DragOverview {
+        from: f32,
+        to: f32,
+    },
+    Text {
+        field: String,
+        value: String,
+    },
     Key(String),
     DropFixture,
     Restart,
     DenyMicrophone,
     LoseDevice,
     Sing,
+    /// Sing a held note by name (for example `A2`) into the microphone, without playback.
+    SingNote(String),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Element {
@@ -58,9 +66,10 @@ pub enum Scenario {
     Timeline,
     Reanalysis,
     ProgressTrend,
+    Warmup,
 }
 impl Scenario {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ImportTransport,
         Self::ProfileRestart,
         Self::ScoredHistory,
@@ -69,6 +78,7 @@ impl Scenario {
         Self::Timeline,
         Self::Reanalysis,
         Self::ProgressTrend,
+        Self::Warmup,
     ];
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,6 +145,44 @@ fn journey(
     checkpoints: &mut Vec<(String, Evidence)>,
 ) -> Result<(), String> {
     match s {
+        Scenario::Warmup => {
+            // Warm-ups come from the saved comfortable range (Plan 12).
+            click(d, log, "Profile & Range")?;
+            d.wait_visible("Save a comfortable range to generate a warm-up.")?;
+            check(
+                d.elements()
+                    .iter()
+                    .any(|e| e.name == "Start Warm-up" && !e.enabled),
+                "warm-up must be unavailable without a range",
+            )?;
+            for (field, value) in [("Low note", "A2"), ("High note", "E3")] {
+                act(
+                    d,
+                    log,
+                    Action::Text {
+                        field: field.into(),
+                        value: value.into(),
+                    },
+                )?;
+            }
+            click(d, log, "Save Comfortable Range")?;
+            check(
+                d.evidence()?.range == Some((45.0, 52.0)),
+                "range not saved by UI",
+            )?;
+            click(d, log, "Start Warm-up")?;
+            d.wait_visible("Warm-up: sing A2 (repetition 1 of 1, note 1 of 9)")?;
+            act(d, log, Action::SingNote("A2".into()))?;
+            d.wait_visible("Warm-up: sing B2 (repetition 1 of 1, note 2 of 9)")?;
+            click(d, log, "Skip Warm-up Note")?;
+            d.wait_visible("Warm-up: sing C#3 (repetition 1 of 1, note 3 of 9)")?;
+            click(d, log, "Stop Warm-up")?;
+            d.wait_visible("Warm-up: 1 of 9 notes matched, 1 skipped")?;
+            check(
+                d.evidence()?.range == Some((45.0, 52.0)),
+                "warm-up changed the comfortable range",
+            )?;
+        }
         Scenario::ProfileRestart => {
             click(d, log, "Profile & Range")?;
             for (field, value) in [("Low note", "A2"), ("High note", "C4")] {

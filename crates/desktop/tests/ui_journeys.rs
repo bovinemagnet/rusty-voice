@@ -42,6 +42,10 @@ fn progress_trend() {
     run_egui(Scenario::ProgressTrend);
 }
 #[test]
+fn warmup() {
+    run_egui(Scenario::Warmup);
+}
+#[test]
 fn native_mode_refuses_unmarked_directory() {
     let dir = tempfile::tempdir().unwrap();
     assert!(NativeTestApp::new(dir.path()).is_err());
@@ -92,6 +96,10 @@ mod gpui_journeys {
     #[test]
     fn gpui_progress_trend() {
         run_gpui(Scenario::ProgressTrend);
+    }
+    #[test]
+    fn gpui_warmup() {
+        run_gpui(Scenario::Warmup);
     }
     #[test]
     fn gpui_native_mode_refuses_unmarked_directory() {

@@ -1,8 +1,12 @@
 //! Local singer profile management, manual comfortable range entry (without
-//! microphone permission), and guided microphone range exercise (PRO-01, PRO-02).
+//! microphone permission), guided microphone range exercise (PRO-01, PRO-02) and
+//! range warm-ups (Plan 12).
 
 use egui::Ui;
-use rusty_voice_scoring::{REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC, midi_to_note_name};
+use rusty_voice_scoring::{
+    REQUIRED_STABLE_ATTEMPTS, REQUIRED_STABLE_HOLD_SEC, WARMUP_HOLD_SEC, midi_to_note_name,
+    warmup_prompt, warmup_summary,
+};
 
 use crate::controller::AppController;
 
@@ -164,6 +168,50 @@ pub fn show_profile_view(ctrl: &mut AppController, ui: &mut Ui) {
                     ctrl.confirm_suggested_range();
                 }
             });
+        }
+    });
+
+    ui.separator();
+
+    // Range warm-up generated from the comfortable range (Plan 12)
+    ui.group(|ui| {
+        ui.strong("Range Warm-up");
+        ui.label(format!(
+            "Climbs a five-note scale one semitone at a time inside your comfortable range. Hold each note within ±50 cents for {WARMUP_HOLD_SEC:.1} s to move on."
+        ));
+        let running = ctrl.warmup.as_ref().is_some_and(|w| w.active);
+        if let Some(w) = ctrl.warmup.clone().filter(|_| running) {
+            ui.heading(warmup_prompt(&w));
+            let hold_frac = (w.hold_sec / WARMUP_HOLD_SEC).clamp(0.0, 1.0) as f32;
+            ui.add(egui::ProgressBar::new(hold_frac).text(format!(
+                "Warm-up hold {:.1}s / {WARMUP_HOLD_SEC:.1}s",
+                w.hold_sec
+            )));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Replay Warm-up Note").clicked() {
+                    ctrl.replay_warmup_note();
+                }
+                if ui.button("Skip Warm-up Note").clicked() {
+                    ctrl.skip_warmup_note();
+                }
+                if ui.button("Stop Warm-up").clicked() {
+                    ctrl.stop_warmup();
+                }
+            });
+        } else {
+            let reason = ctrl.warmup_unavailable_reason();
+            if ui
+                .add_enabled(reason.is_none(), egui::Button::new("Start Warm-up"))
+                .clicked()
+            {
+                ctrl.start_warmup();
+            }
+            if let Some(reason) = reason {
+                ui.label(reason);
+            }
+            if let Some(w) = &ctrl.warmup {
+                ui.label(warmup_summary(w));
+            }
         }
     });
 }
