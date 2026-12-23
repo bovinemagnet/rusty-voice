@@ -14,13 +14,13 @@ Status (23 December 2026): planned on `feature/p1-take-recording`. Requirements:
 
 ## Decisions (agent defaults taken with review, awaiting maintainer confirmation)
 
-1. **Off by default.** `Record Takes` in Audio & Privacy turns it on. The choice is stored with the display preferences and survives a restart. `Delete All Local Data` turns it off again. With it off, no microphone sample leaves the audio worker.
+1. **Off by default.** `Record Takes` in Audio & Privacy turns it on. The choice is stored with the display preferences and survives a restart. `Delete All Local Data` turns it off again. With it off, no microphone sample leaves the audio worker, and turning it off mid-pass discards what was held.
 2. **Visible:** while it is on, the Practice tab says that takes are being recorded.
 3. **One take is one saved attempt.** A pass that is not saved (listen-only, unscored, too short, or against an unsaved melody) keeps no audio.
 4. **What is recorded:** the raw input channel from the end of the count-in to the end of the pass, mono, 16-bit, at the device's rate, in real time even when the song is slowed. The song itself is not mixed in.
-5. **Limits:** a take holds at most 10 minutes; longer passes keep their first 10 minutes. If samples were lost, the take is dropped and a message says so, because a silent gap would mislead. If the UI stops reading events, the audio worker stops sending audio, so memory stays bounded.
+5. **Limits:** a take holds at most 10 minutes (about 58 MB in memory at 48 kHz, held as 16-bit samples); longer passes keep their first 10 minutes. A pass with a fault, or whose audio has a gap, keeps no take, because a silent jump would mislead; a message says so when the attempt itself was saved. If the UI stops reading events, the audio worker stops sending audio, so memory stays bounded.
 6. **Storage:** `takes/take-<attempt id>.wav` beside the database, not in the disposable cache, so clearing the cache keeps takes. No schema change: a take belongs to an attempt by its file name.
-7. **Deletion:** deleting an attempt, track, profile or all data removes the audio. After each of these, and at start-up, any take whose attempt is not in the database is removed. `Delete Take` removes the audio and keeps the score.
+7. **Deletion:** deleting an attempt, track, profile or all data removes the audio. After each of these, and at start-up, any take whose attempt is not in the database is removed. If the list of attempts cannot be read, nothing is removed. `Delete Take` removes the audio and keeps the score.
 8. **If the database cannot be opened**, the app runs on temporary storage. Take recording is then unavailable and nothing is removed, because every take would look orphaned.
 9. **Playback:** `Play Take` pauses the song and plays the recording alone at the master volume. `Stop Take`, playing the song, or opening a track stops it. It counts as a reference tone, so a take heard by the microphone never advances a warm-up or range exercise and never changes the observed range.
 10. **Diagnostics** exports do not mention takes.
@@ -56,41 +56,55 @@ Status (23 December 2026): planned on `feature/p1-take-recording`. Requirements:
 - [ ] Red: `a_saved_take_decodes_to_the_same_samples`; `retain_removes_only_takes_without_an_attempt` (another file in the folder survives); `opening_removes_unfinished_takes_only`; `deleting_a_take_leaves_the_others`; `an_id_that_is_not_a_plain_name_is_refused` (`../x`); `preferences_saved_before_takes_existed_still_load`.
 - [ ] Green. Commit "Store takes beside the library (Plan 14 Task 1)".
 
-### Task 2: Capture and playback in `transport` and `audio`
+### Task 2: Capture in `audio`
 
-**Files:** Modify `crates/transport/src/engine.rs`, `crates/audio/src/engine.rs`; test in `crates/transport/src/engine.rs` and `crates/audio/tests/timing_and_queues.rs`.
+**Files:** Modify `crates/audio/src/engine.rs`; test `crates/audio/tests/timing_and_queues.rs`.
 
 **Interfaces (produces):**
-- `AudioCommand::SetTakeRecording(bool)`, `AudioCommand::PlayTake { sample_rate_hz: u32, samples: Arc<[f32]> }`, `AudioCommand::StopTake`.
+- `AudioCommand::SetTakeRecording(bool)`.
 - `AudioEvent::TakeAudio { generation_id: u64, sample_rate_hz: u32, start_frame: i64, samples: Vec<f32> }`, sent only while playing, after the count-in and not in listen-only mode.
-- `AudioTelemetry::take_playing: bool`; `reference_tone_active` is also true while a take plays.
-- `TransportEngine::play_take(&mut self, sample_rate_hz: u32, samples: Arc<[f32]>)`, `stop_take(&mut self)`, `is_take_playing(&self) -> bool`.
+- `AudioWorkerCore::set_event_backlog(&mut self, events: usize)`; `run_audio_worker` sets it from the event channel before each step. Above `MAX_TAKE_EVENT_BACKLOG` no take audio is sent.
 
-- [ ] Red: `no_microphone_audio_leaves_the_worker_unless_recording`; `recorded_audio_matches_the_microphone_and_skips_the_count_in`; `each_loop_pass_records_only_its_own_samples`; `a_take_plays_at_its_own_rate_and_then_stops`; `playing_the_song_stops_a_take`; `take_audio_is_dropped_when_events_are_not_read`.
-- [ ] Green. Commit "Capture and play takes in the audio worker (Plan 14 Task 2)".
+- [ ] Red: `no_microphone_audio_leaves_the_worker_unless_recording`; `recorded_audio_matches_the_microphone_and_skips_the_count_in`; `each_loop_pass_records_only_its_own_samples`; `take_audio_is_dropped_when_events_are_not_read`.
+- [ ] Green. Commit "Send take audio from the audio worker (Plan 14 Task 2)".
 
-### Task 3: Controller
+### Task 3: Record and delete in the controller
 
 **Files:** Modify `crates/desktop/src/controller.rs`, `crates/desktop/src/ports.rs`, `crates/desktop/src/worker.rs`; test `crates/desktop/tests/controller_contracts.rs` and `crates/desktop/tests/worker_and_revisions.rs`.
 
 **Interfaces (produces):**
-- `WorkerPort::submit_save_take(SaveTakeRequest)`; `WorkerEvent::TakeSaved { attempt_id, error: Option<String> }`. Loading reuses `DecodeRequest`.
-- `AppController::with_take_store(self, TakeStore) -> Self` removes orphans; without it recording is unavailable. `set_record_takes(bool)`, `record_takes() -> bool`, `take_recording_unavailable_reason() -> Option<&'static str>`, `has_take(&str) -> bool`, `play_take(&str)`, `stop_take()`, `delete_take(&str)`, `takes_bytes() -> u64`.
+- `WorkerPort::submit_save_take(SaveTakeRequest)`; `WorkerEvent::TakeSaved { attempt_id, error: Option<String> }`.
+- `AppController::use_take_store(&mut self, TakeStore)` removes orphans and applies the saved choice; without it recording is unavailable. `set_record_takes(bool)`, `record_takes: bool`, `take_recording_unavailable_reason() -> Option<&'static str>`, `has_take(&str) -> bool` (from a set held in memory, filled once a take is written), `delete_take(&str)`, `takes_bytes() -> u64`.
+- `open_storage(data_dir: &Path)` holds the choice between the on-disk and temporary database, so the fallback can be tested.
 
-- [ ] Red: `takes_are_off_by_default_and_nothing_is_written`; `a_saved_attempt_keeps_its_take`; `a_pass_that_is_not_saved_keeps_no_take` (listen-only, too short, unsaved melody); `a_new_pass_drops_the_previous_audio`; `a_gap_in_the_audio_drops_the_take_but_keeps_the_attempt`; `a_take_stops_growing_at_ten_minutes`; `deleting_an_attempt_track_profile_or_everything_deletes_takes`; `deleting_an_attempt_before_its_take_is_written_leaves_no_audio`; `clearing_the_cache_keeps_takes`; `a_take_that_cannot_be_written_keeps_the_attempt_and_says_so`; `orphaned_takes_are_removed_at_start_up`; `without_a_take_store_recording_is_unavailable`; `playing_a_take_pauses_the_song`; `recording_choice_survives_a_restart_and_delete_all_turns_it_off`; `diagnostics_do_not_mention_takes`.
-- [ ] Green. Commit "Keep, play and delete takes with their attempts (Plan 14 Task 3)".
+The take is cleared wherever the pass's pitch samples are, and audio arriving for a finished generation starts nothing.
 
-### Task 4: Both frontends and the shared journey
+- [ ] Red: `takes_are_off_by_default_and_nothing_is_written`; `a_saved_attempt_keeps_its_take`; `a_pass_that_is_not_saved_keeps_no_take` (listen-only, unsaved melody); `a_new_pass_drops_the_previous_audio`; `late_audio_after_a_pass_ends_starts_no_take`; `changing_octave_mid_pass_drops_the_audio_so_far`; `a_gap_or_fault_drops_the_take_but_keeps_the_attempt`; `a_take_stops_growing_at_ten_minutes`; `turning_recording_off_mid_pass_discards_the_audio`; `deleting_an_attempt_track_profile_or_everything_deletes_takes`; `deleting_an_attempt_before_its_take_is_written_leaves_no_audio`; `a_take_that_cannot_be_written_keeps_the_attempt_and_says_so`; `orphaned_takes_are_removed_at_start_up`; `a_database_that_cannot_be_opened_leaves_takes_alone`; `recording_choice_is_sent_after_a_restart_and_delete_all_turns_it_off`. Characterisation, expected to pass at once: `clearing_the_cache_keeps_takes`; `diagnostics_do_not_mention_takes`.
+- [ ] Green. Commit "Keep and delete takes with their attempts (Plan 14 Task 3)".
+
+### Task 4: Playback
+
+**Files:** Modify `crates/transport/src/engine.rs`, `crates/audio/src/engine.rs`, `crates/desktop/src/controller.rs`; test in `crates/transport/src/engine.rs`, `crates/audio/tests/timing_and_queues.rs` and `crates/desktop/tests/controller_contracts.rs`.
+
+**Interfaces (produces):**
+- `AudioCommand::PlayTake { sample_rate_hz: u32, samples: Arc<[f32]> }`, `AudioCommand::StopTake`; `AudioTelemetry::take_playing: bool`. `reference_tone_active` is also true while a take plays.
+- `TransportEngine::play_take(&mut self, sample_rate_hz: u32, samples: Arc<[f32]>)`, `stop_take(&mut self)`, `is_take_playing(&self) -> bool`.
+- `AppController::play_take(&str)`, `stop_take()`. The file is read with `DecodeRequest` under its own request ID.
+
+- [ ] Red: `a_take_plays_at_its_own_rate_and_then_stops`; `playing_the_song_or_loading_a_source_stops_a_take`; `a_playing_take_counts_as_a_reference_tone`; `playing_a_take_pauses_the_song`; `a_take_and_a_track_load_do_not_disturb_each_other`; `opening_a_track_cancels_a_take_still_loading`; `deleting_a_playing_take_stops_it`.
+- [ ] Green. Commit "Play takes back (Plan 14 Task 4)".
+
+### Task 5: Both frontends and the shared journey
 
 **Files:** Modify `crates/ui-test/src/lib.rs`, `crates/desktop/src/ui_testing.rs`, `crates/desktop/src/views_audio.rs`, `crates/desktop/src/views_practice.rs`, `crates/desktop/src/gpui_app/views.rs`, `crates/desktop/tests/ui_journeys.rs`, `crates/desktop/tests/ui_buttons.rs`, `docs/testing/ui-automation.md`.
 
-The simulated `Sing` also sends its audio when recording is on. `Evidence` gains `takes: usize`, the number of take files.
+The simulated `Sing` also sends its audio when recording is on, and the simulated audio engine answers the play and stop commands. `Evidence` gains `takes: usize`, the number of take files. `Play Take N` appears only once the file is written, so the journey waits for it before checking files or deleting.
 
-- [ ] Red: `Scenario::TakeRecording` in both frontends: a pass with recording off leaves 0 takes; turn on `Record Takes`; the Practice tab says takes are being recorded; a second pass leaves 1 take; `Play Take 2`, then `Stop Take`; `Delete Take 2` leaves 0 takes and 2 attempts; a third pass, then `Delete`, leaves 0 takes and 2 attempts.
+- [ ] Red: `Scenario::TakeRecording` in both frontends: turn on `Record Takes`; the Practice tab says takes are being recorded; a pass gives `Play Take 1` and 1 take; play and stop it; `Delete` (one attempt listed) leaves 0 takes and 0 attempts; a second pass gives 1 take; `Delete Take 1` leaves 0 takes and 1 attempt; with recording off, a third pass leaves 0 takes and 2 attempts.
 - [ ] Green: the switch, the space used and corrected privacy text in Audio & Privacy; the notice and the take buttons in the attempt history. "Raw microphone audio is never saved to disk" becomes "Microphone audio is saved only while Record Takes is on, and only on this computer."
-- [ ] Commit "Show take recording in both frontends (Plan 14 Task 4)".
+- [ ] Commit "Show take recording in both frontends (Plan 14 Task 5)".
 
-### Task 5: Validation
+### Task 6: Validation
 
 - [ ] Run the commands below, record results here and in the plans README, and commit "Record Plan 14 validation".
 
