@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer, read_midi_parts,
+    AnalysisInputMode, AnalysisJobState, AnalysisQualityState, AnalysisResult, SongAnalyzer,
+    read_midi_parts,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_desktop::controller::open_storage;
@@ -2733,4 +2734,176 @@ fn delete_all_reports_a_late_recording_that_could_not_be_removed() {
         banner.contains("ecordings could not be deleted"),
         "{banner}"
     );
+}
+
+// ---- Plan 15: analysis outcomes that are not published ----
+
+fn track_status(h: &TestHarness, track_id: &str) -> TrackAnalysisStatus {
+    let track = h.ctrl.db.get_track(track_id).unwrap().unwrap();
+    // The library list must show the same status as the database.
+    let listed = h.ctrl.track_items.iter().find(|i| i.track.id == track_id);
+    assert_eq!(listed.unwrap().track.analysis_status, track.analysis_status);
+    track.analysis_status
+}
+
+fn loaded_id(h: &TestHarness) -> String {
+    h.ctrl.loaded_track.as_ref().unwrap().id.clone()
+}
+
+/// Queues the open track for analysis again and returns the ID of the started job.
+fn start_reanalysis(h: &mut TestHarness) -> u64 {
+    let track = h.ctrl.loaded_track.clone().unwrap();
+    h.ctrl
+        .enqueue_analysis(&track, AnalysisInputMode::IsolatedVocal, 50);
+    h.ctrl.pump_analysis_queue();
+    h.worker.take_analysis_requests().remove(0).job_id
+}
+
+/// A corrected and saved melody, with a fresh analysis waiting for review.
+fn waiting_review() -> (TestHarness, String) {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    set_playhead(&mut h, 0.4);
+    h.ctrl.start_melody_at_playhead();
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.reanalysis_review.is_some());
+    let id = loaded_id(&h);
+    (h, id)
+}
+
+/// The corrected melody stays in use while the review waits, so the track is not
+/// "Analysing", and keeping it must not leave the track stuck there (ANA-04).
+#[test]
+fn a_reanalysis_waiting_for_review_or_declined_keeps_the_track_ready() {
+    let (mut h, id) = waiting_review();
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+    let before = targets(&h);
+
+    h.ctrl.cancel_reanalysis_review();
+    assert!(h.ctrl.reanalysis_review.is_none());
+    assert!(h.ctrl.db.get_pending_reanalysis(&id).unwrap().is_none());
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+    assert_eq!(targets(&h), before);
+}
+
+#[test]
+fn replacing_after_review_uses_only_the_fresh_analysis() {
+    let (mut h, id) = waiting_review();
+    h.ctrl.accept_reanalysis_replace();
+    assert!(h.ctrl.reanalysis_review.is_none());
+    assert_eq!(targets(&h), [(55.0, 0.5, 1.5)]);
+    let saved = h.ctrl.db.get_latest_melody_revision(&id).unwrap().unwrap();
+    assert!(!saved.user_modified);
+    assert_eq!(saved.notes.len(), 1);
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+}
+
+#[test]
+fn cancelling_a_reanalysis_keeps_the_melody_and_its_status() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    let job_id = start_reanalysis(&mut h);
+    h.ctrl.cancel_job(&id);
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+    h.worker.push_event(WorkerEvent::AnalysisCancelled {
+        job_id,
+        track_id: id.clone(),
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+}
+
+/// The worker reports a cancelled job once it stops, by when the track may be queued again.
+#[test]
+fn a_late_cancellation_does_not_stop_a_newer_job() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    let cancelled = start_reanalysis(&mut h);
+    h.ctrl.cancel_job(&id);
+    let newer = start_reanalysis(&mut h);
+    assert_ne!(cancelled, newer);
+
+    h.worker.push_event(WorkerEvent::AnalysisCancelled {
+        job_id: cancelled,
+        track_id: id.clone(),
+    });
+    h.ctrl.poll_background_events();
+    let job = &h.ctrl.analysis_queue.jobs()[0];
+    assert!(matches!(job.state, AnalysisJobState::Running { .. }));
+    let track = h.ctrl.db.get_track(&id).unwrap().unwrap();
+    assert_eq!(track.analysis_status, TrackAnalysisStatus::Analysing);
+    assert_eq!(h.ctrl.db.load_pending_queue_jobs().unwrap().len(), 1);
+}
+
+/// A full disk refuses the new rows although smaller writes still work (LIB-03).
+#[test]
+fn an_analysis_that_cannot_be_saved_is_failed_and_can_be_retried() {
+    for reviewed in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        if reviewed {
+            set_playhead(&mut h, 0.4);
+            h.ctrl.start_melody_at_playhead();
+            h.ctrl.save_current_melody_revision();
+        }
+        let id = loaded_id(&h);
+        let before = targets(&h);
+        let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+        disk.execute_batch(
+            "CREATE TRIGGER full_a BEFORE INSERT ON analyses
+                 BEGIN SELECT RAISE(FAIL, 'disk full'); END;
+             CREATE TRIGGER full_p BEFORE INSERT ON pending_reanalyses
+                 BEGIN SELECT RAISE(FAIL, 'disk full'); END;",
+        )
+        .unwrap();
+
+        finish_reanalysis(&mut h);
+        assert!(h.ctrl.last_error.as_ref().unwrap().contains("disk full"));
+        assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Failed);
+        assert_eq!(targets(&h), before, "the melody in use is kept");
+        let job = &h.ctrl.analysis_queue.jobs()[0];
+        assert!(
+            matches!(&job.state, AnalysisJobState::Failed { error } if error.contains("disk full"))
+        );
+        assert_eq!(
+            h.ctrl.db.load_pending_queue_jobs().unwrap().len(),
+            1,
+            "the job resumes after a restart"
+        );
+
+        disk.execute_batch("DROP TRIGGER full_a; DROP TRIGGER full_p;")
+            .unwrap();
+        h.ctrl.retry_job(&id);
+        h.ctrl.pump_analysis_queue();
+        assert_eq!(h.worker.take_analysis_requests().len(), 1);
+    }
+}
+
+/// AUD-04: losing the device ends the pass at once and keeps it as incomplete.
+#[test]
+fn losing_the_device_saves_an_incomplete_attempt_once() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    h.ctrl.set_monitoring(true, 0.5);
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 1.4);
+    h.audio.push_event(AudioEvent::DeviceLost {
+        reason: "Unplugged".into(),
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.track_attempts[0].completion_status, "incomplete");
+    assert!(h.ctrl.live_trace.is_empty());
+    assert!(!h.ctrl.monitoring_enabled_ui);
+    assert_eq!(h.ctrl.device_loss_banner.as_deref(), Some("Unplugged"));
+
+    h.ctrl.pause();
+    let id = loaded_id(&h);
+    let profile = h.ctrl.active_profile().unwrap().id.clone();
+    let saved = h.ctrl.db.list_attempts(&profile, &id).unwrap();
+    assert_eq!(saved.len(), 1, "stopping afterwards does not save it again");
 }

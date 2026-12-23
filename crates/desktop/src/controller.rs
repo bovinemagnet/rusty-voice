@@ -558,11 +558,29 @@ impl AppController {
         if let Err(e) = self.db.remove_queue_job(track_id) {
             self.record_error("Failed to remove cancelled queue job", e);
         }
+        if let Err(e) = self.db.restore_track_analysis_status(track_id) {
+            self.record_error("Failed to reset cancelled track status", e);
+        }
+        self.refresh_library();
+    }
+
+    /// Marks the job as failed. It can be retried, and is queued again after a restart.
+    fn fail_analysis(&mut self, track_id: &str, error: String) {
+        self.analysis_queue.mark_failed(track_id, error);
         if let Err(e) = self
             .db
-            .set_track_analysis_status(track_id, TrackAnalysisStatus::Unanalysed)
+            .set_track_analysis_status(track_id, TrackAnalysisStatus::Failed)
         {
-            self.record_error("Failed to reset cancelled track status", e);
+            self.record_error("Failed to persist failed analysis status", e);
+        }
+        self.refresh_library();
+    }
+
+    /// Clears a finished job, once its result is stored.
+    fn complete_analysis(&mut self, track_id: &str) {
+        self.analysis_queue.mark_completed(track_id);
+        if let Err(e) = self.db.remove_queue_job(track_id) {
+            self.record_error("Failed to remove completed queue job", e);
         }
     }
 
@@ -2445,17 +2463,13 @@ impl AppController {
                             continue;
                         }
                         Err(e) => {
+                            self.fail_analysis(&track_id, e.to_string());
                             self.record_error("Failed to verify track before saving analysis", e);
                             continue;
                         }
                     }
 
                     let result = *result;
-                    self.analysis_queue.mark_completed(&track_id);
-                    if let Err(e) = self.db.remove_queue_job(&track_id) {
-                        self.record_error("Failed to remove completed queue job", e);
-                    }
-
                     // Check if existing user-edited revision requires review before replacing (ANA-04, Plan 3).
                     if let Ok(Some(existing_rev)) = self.db.get_latest_melody_revision(&track_id)
                         && existing_rev.user_modified
@@ -2470,11 +2484,17 @@ impl AppController {
                                 stem_cache_path.as_deref(),
                                 &now,
                             ) {
+                                self.fail_analysis(&track_id, e.to_string());
                                 self.record_error(
                                     "Failed to save pending reanalysis for review",
                                     e,
                                 );
                             } else {
+                                self.complete_analysis(&track_id);
+                                // The corrected melody stays in use until the singer decides.
+                                if let Err(e) = self.db.restore_track_analysis_status(&track_id) {
+                                    self.record_error("Failed to restore track status", e);
+                                }
                                 self.reanalysis_review = Some((track_id.clone(), review));
                                 self.status_banner = Some(
                                     "Reanalysis finished for an edited track — review before replacing your corrected targets."
@@ -2491,6 +2511,7 @@ impl AppController {
                         .save_analysis(&track_id, &result, stem_cache_path.as_deref())
                     {
                         Ok((stored, rev)) => {
+                            self.complete_analysis(&track_id);
                             if self.loaded_track.as_ref().is_some_and(|t| t.id == track_id) {
                                 self.loaded_analysis_id = Some(stored.id);
                                 self.loaded_raw_contour = result.contour;
@@ -2501,6 +2522,7 @@ impl AppController {
                             }
                         }
                         Err(e) => {
+                            self.fail_analysis(&track_id, e.to_string());
                             self.record_error("Failed to save analysis result", e);
                         }
                     }
@@ -2517,29 +2539,14 @@ impl AppController {
                     }
                     self.active_job_tokens.remove(&track_id);
                     self.cancel_flags.remove(&track_id);
-                    self.analysis_queue.mark_failed(&track_id, error);
-                    if let Err(e) = self
-                        .db
-                        .set_track_analysis_status(&track_id, TrackAnalysisStatus::Failed)
-                    {
-                        self.record_error("Failed to persist failed analysis status", e);
-                    }
-                    self.refresh_library();
+                    self.fail_analysis(&track_id, error);
                 }
                 WorkerEvent::AnalysisCancelled { job_id, track_id } => {
                     self.finish_analysis_job(job_id, None);
+                    // `cancel_job` has already updated the track, which may be queued again.
                     if self.active_job_tokens.get(&track_id) == Some(&job_id) {
-                        self.active_job_tokens.remove(&track_id);
+                        self.cancel_job(&track_id);
                     }
-                    self.cancel_flags.remove(&track_id);
-                    self.analysis_queue.cancel(&track_id);
-                    let _ = self.db.remove_queue_job(&track_id);
-                    if self.db.get_track(&track_id).ok().flatten().is_some() {
-                        let _ = self
-                            .db
-                            .set_track_analysis_status(&track_id, TrackAnalysisStatus::Unanalysed);
-                    }
-                    self.refresh_library();
                 }
                 WorkerEvent::ImportCompleted { request_id, .. }
                 | WorkerEvent::ImportCancelled { request_id }

@@ -71,6 +71,16 @@ impl TrackAnalysisStatus {
     }
 }
 
+impl From<AnalysisQualityState> for TrackAnalysisStatus {
+    fn from(quality: AnalysisQualityState) -> Self {
+        match quality {
+            AnalysisQualityState::Usable => Self::Ready,
+            AnalysisQualityState::ProvisionalNeedsReview => Self::NeedsReview,
+            AnalysisQualityState::InsufficientVocalEvidence => Self::NoReliableVocals,
+        }
+    }
+}
+
 /// Track catalogue record (PRD Section 8).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackRecord {
@@ -623,6 +633,17 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Sets the status back to that of the analysis in use, or to unanalysed without
+    /// one, after a job that published nothing (Plan 15).
+    pub fn restore_track_analysis_status(&self, track_id: &str) -> Result<(), DbError> {
+        let status = self
+            .get_latest_analysis(track_id)?
+            .map_or(TrackAnalysisStatus::Unanalysed, |a| {
+                a.result.quality_state.into()
+            });
+        self.set_track_analysis_status(track_id, status)
+    }
+
     pub fn set_track_comfort_rating(
         &self,
         track_id: &str,
@@ -646,13 +667,7 @@ impl LibraryDb {
         let now = Utc::now().to_rfc3339();
         let analysis_id = Uuid::new_v4().to_string();
         let result_json = serde_json::to_string(result)?;
-        let status = match result.quality_state {
-            AnalysisQualityState::Usable => TrackAnalysisStatus::Ready,
-            AnalysisQualityState::ProvisionalNeedsReview => TrackAnalysisStatus::NeedsReview,
-            AnalysisQualityState::InsufficientVocalEvidence => {
-                TrackAnalysisStatus::NoReliableVocals
-            }
-        };
+        let status = TrackAnalysisStatus::from(result.quality_state);
         let rev = MelodyRevision::initial(&analysis_id, result.notes.clone(), now.clone());
 
         self.conn.execute_batch("SAVEPOINT sp_save_analysis;")?;
@@ -799,13 +814,7 @@ impl LibraryDb {
 
         let analysis_id = Uuid::new_v4().to_string();
         let result_json = serde_json::to_string(&pending.result)?;
-        let status = match pending.result.quality_state {
-            AnalysisQualityState::Usable => TrackAnalysisStatus::Ready,
-            AnalysisQualityState::ProvisionalNeedsReview => TrackAnalysisStatus::NeedsReview,
-            AnalysisQualityState::InsufficientVocalEvidence => {
-                TrackAnalysisStatus::NoReliableVocals
-            }
-        };
+        let status = TrackAnalysisStatus::from(pending.result.quality_state);
         let new_rev = MelodyRevision {
             id: Uuid::new_v4().to_string(),
             analysis_id: analysis_id.clone(),
