@@ -518,6 +518,24 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Runs `work` so that its writes are all kept or, if it fails, all undone.
+    pub fn in_transaction<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        self.conn.execute_batch("SAVEPOINT sp_group;")?;
+        let done = work().and_then(|out| {
+            self.conn.execute_batch("RELEASE SAVEPOINT sp_group;")?;
+            Ok(out)
+        });
+        if done.is_err() {
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO SAVEPOINT sp_group; RELEASE SAVEPOINT sp_group;");
+        }
+        done
+    }
+
     // --- Tracks ---
 
     pub fn upsert_track(&self, track: &TrackRecord) -> Result<(), DbError> {

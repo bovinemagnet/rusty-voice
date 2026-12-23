@@ -725,3 +725,25 @@ fn a_version_1_library_keeps_its_records_when_upgraded() {
         db.save_ui_preferences(&UiPreferences::default()).unwrap();
     }
 }
+
+#[test]
+fn a_failed_transaction_leaves_nothing_behind() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let failed = db.in_transaction(|| {
+        db.upsert_track(&sample_track("t1", "One"))?;
+        db.set_query_only(true)?;
+        let refused = db.upsert_track(&sample_track("t2", "Two"));
+        db.set_query_only(false)?;
+        refused
+    });
+    assert!(failed.is_err());
+    assert!(db.list_tracks().unwrap().is_empty());
+
+    // The database is still usable, and a transaction that succeeds is kept.
+    let kept = db.in_transaction(|| {
+        db.upsert_track(&sample_track("t1", "One"))?;
+        Ok(7)
+    });
+    assert_eq!(kept.unwrap(), 7);
+    assert_eq!(db.list_tracks().unwrap().len(), 1);
+}
