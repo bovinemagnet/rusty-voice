@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisQueue, MelodyEditor, MelodyRevision, ReanalysisReview,
+    AnalysisInputMode, AnalysisQueue, MelodyEditor, MelodyRevision, MidiPart, ReanalysisReview,
+    read_midi_parts, write_midi,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventory, MicStatus};
 use rusty_voice_library::{
@@ -99,8 +100,12 @@ pub struct AppController {
     pub melody_editor: Option<MelodyEditor>,
     pub loaded_raw_contour: Vec<PitchFrame>,
     pub loaded_has_stems: bool,
+    /// Length of the decoded song, which bounds the melody saved for it (Plan 13).
+    pub loaded_duration_sec: f64,
     pub reanalysis_review: Option<(String, ReanalysisReview)>,
     pub show_melody_editor: bool,
+    /// Parts of a chosen MIDI file waiting for the singer to pick one (Plan 13).
+    pub midi_parts: Vec<MidiPart>,
     pub audition_vocal_only: bool,
 
     pub piano_roll: PianoRollViewState,
@@ -326,8 +331,10 @@ impl AppController {
             melody_editor: None,
             loaded_raw_contour: Vec::new(),
             loaded_has_stems: false,
+            loaded_duration_sec: 0.0,
             reanalysis_review: restored_review,
             show_melody_editor: false,
+            midi_parts: Vec::new(),
             audition_vocal_only: false,
             piano_roll,
             overview_drag_anchor: None,
@@ -883,6 +890,7 @@ impl AppController {
             .as_ref()
             .map(|r| MelodyEditor::new(auto_notes, r.notes.clone()));
 
+        self.loaded_duration_sec = src.duration_sec();
         self.audio.send(AudioCommand::LoadSource(src));
         if let Some(sec) = seek_sec {
             self.audio
@@ -895,6 +903,7 @@ impl AppController {
         self.melody_editor = editor;
         self.loaded_raw_contour = raw_contour;
         self.loaded_has_stems = has_stems;
+        self.midi_parts.clear();
         self.audition_vocal_only = false;
         self.active_loop = None;
         self.live_trace.clear();
@@ -1272,9 +1281,14 @@ impl AppController {
 
         self.last_finalized_generation_id = Some(self.current_generation_id);
 
-        if persist
-            && !summary.unscored
-            && summary.eligible_sec > 0.25
+        let persist = persist && !summary.unscored && summary.eligible_sec > 0.25;
+        if persist && self.melody_unsaved() {
+            // An attempt names the revision it was sung against, and this melody has none (HIS-01).
+            self.status_banner = Some(
+                "This pass was not added to your history: the melody has unsaved changes. Save Revision first."
+                    .into(),
+            );
+        } else if persist
             && let (Some(track), Some(rev)) = (&self.loaded_track, &self.loaded_revision)
         {
             let attempt = AttemptRecord {
@@ -1475,10 +1489,12 @@ impl AppController {
         let (Some(track), Some(analysis_id), Some(ed)) = (
             self.loaded_track.as_ref(),
             self.loaded_analysis_id.as_ref(),
-            self.melody_editor.as_ref(),
+            self.melody_editor.as_mut(),
         ) else {
             return;
         };
+        // A target past the end of the song can never be sung.
+        ed.trim_to(self.loaded_duration_sec);
         let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
         let new_rev = ed.commit_revision(analysis_id, parent_id, self.clock.now_utc_rfc3339());
         match self.db.save_melody_revision(&track.id, &new_rev) {
@@ -1493,6 +1509,144 @@ impl AppController {
             Err(e) => {
                 self.record_error("Failed to save melody revision", e);
             }
+        }
+    }
+
+    // --- MIDI melody import & export (Plan 13) ---
+
+    /// Why the open track cannot import or export a melody, or `None` when it can.
+    #[must_use]
+    pub fn midi_unavailable_reason(&self) -> Option<&'static str> {
+        self.melody_editor
+            .is_none()
+            .then_some("Analyse this track before importing or exporting its melody.")
+    }
+
+    /// Whether the melody on screen differs from the saved revision.
+    #[must_use]
+    pub fn melody_unsaved(&self) -> bool {
+        self.melody_editor.as_ref().is_some_and(|ed| {
+            self.loaded_revision
+                .as_ref()
+                .is_none_or(|rev| ed.notes() != rev.notes)
+        })
+    }
+
+    /// Reads a MIDI file. A single part replaces the melody at once; several wait
+    /// in `midi_parts` for [`Self::use_midi_part`].
+    pub fn import_melody_midi(&mut self, path: &Path) {
+        let parts = match self.midi_unavailable_reason() {
+            Some(reason) => Err(reason.to_string()),
+            None => read_midi_file(path),
+        };
+        match parts {
+            Ok(parts) => {
+                self.midi_parts = parts;
+                if self.midi_parts.len() == 1 {
+                    self.use_midi_part(0);
+                }
+            }
+            Err(e) => self.record_error("MIDI import failed", e),
+        }
+    }
+
+    /// Replaces the melody with one of the waiting parts, as an unsaved edit.
+    pub fn use_midi_part(&mut self, index: usize) {
+        let (Some(part), Some(track), Some(ed)) = (
+            self.midi_parts.get(index),
+            self.loaded_track.as_ref(),
+            self.melody_editor.as_mut(),
+        ) else {
+            return;
+        };
+        ed.replace_notes(&part.notes, track.sample_rate_hz);
+        let mut message = format!(
+            "Imported {} from \"{}\".",
+            counted(part.notes.len(), "note"),
+            part.name
+        );
+        if part.chord_notes > 0 {
+            message += &format!(
+                " Left out {}.",
+                counted(part.chord_notes, "lower chord note")
+            );
+        }
+        if part.out_of_range > 0 {
+            message += &format!(
+                " Left out {} outside C1–C7 or too short to sing.",
+                counted(part.out_of_range, "note")
+            );
+        }
+        self.status_banner = Some(message + " Save Revision to keep them.");
+        self.midi_parts.clear();
+        self.piano_roll.selected_note_id = None;
+        self.pass_samples.clear();
+    }
+
+    /// Lines an imported melody up with the recording: its first note moves to the
+    /// playhead and the rest keep their distance from it.
+    pub fn start_melody_at_playhead(&mut self) {
+        let playhead_sec = self.telemetry.position_sec;
+        if self
+            .melody_editor
+            .as_mut()
+            .is_some_and(|ed| ed.start_at(playhead_sec))
+        {
+            self.pass_samples.clear();
+        }
+    }
+
+    /// Warns about notes that saving will leave out, or `None` when all fit.
+    #[must_use]
+    pub fn melody_past_end_readout(&self) -> Option<String> {
+        let count = self
+            .melody_editor
+            .as_ref()?
+            .notes_past(self.loaded_duration_sec);
+        let (are, them) = if count == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        (count > 0).then(|| {
+            format!(
+                "{} {are} past the end of the song. Save Revision leaves {them} out.",
+                counted(count, "note")
+            )
+        })
+    }
+
+    /// Suggested export name: the track's title without characters that some file
+    /// systems refuse.
+    #[must_use]
+    pub fn midi_export_file_name(&self) -> String {
+        let title = self.loaded_track.as_ref().map_or("", |t| t.title.trim());
+        let safe: String = title
+            .chars()
+            .map(|c| {
+                if c.is_control() || r#"/\:*?"<>|"#.contains(c) {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        format!("{}.mid", if safe.is_empty() { "melody" } else { &safe })
+    }
+
+    /// Writes the melody on screen to a MIDI file, saved or not.
+    pub fn export_melody_midi(&mut self, path: &Path) {
+        let result = match (self.midi_unavailable_reason(), &self.loaded_track) {
+            (None, Some(track)) => write_midi_file(path, self.active_notes(), &track.title),
+            (reason, _) => Err(reason.unwrap_or("No track is open.").to_string()),
+        };
+        match result {
+            Ok(count) => {
+                let file = path.file_name().unwrap_or_default().to_string_lossy();
+                self.status_banner =
+                    Some(format!("Exported {} to {file}.", counted(count, "note")));
+            }
+            Err(e) => self.record_error("MIDI export failed", e),
         }
     }
 
@@ -2311,6 +2465,40 @@ impl AppController {
             }
         }
     }
+}
+
+/// Largest MIDI file read. Melody files are a few kilobytes, and the limit keeps
+/// reading one on the UI thread short.
+const MAX_MIDI_FILE_BYTES: u64 = 1024 * 1024;
+
+fn read_midi_file(path: &Path) -> Result<Vec<MidiPart>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_MIDI_FILE_BYTES {
+        return Err("The file is larger than 1 MiB.".into());
+    }
+    read_midi_parts(&std::fs::read(path).map_err(|e| e.to_string())?)
+}
+
+/// Writes the melody and returns how many notes it holds. Only MIDI file names are
+/// accepted, so an export can never replace a song.
+fn write_midi_file(path: &Path, notes: &[NoteEvent], title: &str) -> Result<usize, String> {
+    let is_midi = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"));
+    if !is_midi {
+        return Err("Choose a file name ending in .mid.".into());
+    }
+    let count = notes.iter().filter(|n| !n.excluded).count();
+    if count == 0 {
+        return Err("There are no notes to export.".into());
+    }
+    std::fs::write(path, write_midi(notes, title)).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+/// `1 note`, `2 notes`.
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 /// Helper to parse a manual range text pair (PRO-01).
