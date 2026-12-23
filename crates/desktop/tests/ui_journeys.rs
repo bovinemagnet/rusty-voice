@@ -50,6 +50,10 @@ fn midi_melody() {
     run_egui(Scenario::MidiMelody);
 }
 #[test]
+fn take_recording() {
+    run_egui(Scenario::TakeRecording);
+}
+#[test]
 fn native_mode_refuses_unmarked_directory() {
     let dir = tempfile::tempdir().unwrap();
     assert!(NativeTestApp::new(dir.path()).is_err());
@@ -108,6 +112,10 @@ mod gpui_journeys {
     #[test]
     fn gpui_midi_melody() {
         run_gpui(Scenario::MidiMelody);
+    }
+    #[test]
+    fn gpui_take_recording() {
+        run_gpui(Scenario::TakeRecording);
     }
     #[test]
     fn gpui_native_mode_refuses_unmarked_directory() {

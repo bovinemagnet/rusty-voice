@@ -14,7 +14,7 @@ use rusty_voice_scoring::{
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
-use crate::controller::ActiveTab;
+use crate::controller::{ActiveTab, TAKES_NOTICE, takes_readout};
 use crate::piano_roll::update_vertical_scale_for_rest;
 
 use super::GpuiRustyVoiceView;
@@ -2332,6 +2332,23 @@ fn render_attempt_history_panel(
             14.0,
             true,
         ));
+    if view.ctrl.record_takes {
+        panel = panel.child(label(&reg, TAKES_NOTICE, theme.text, 12.0, false));
+    }
+    if view.ctrl.telemetry.take_playing {
+        panel = panel.child(button(
+            &reg,
+            theme,
+            "att-stop-take",
+            "Stop Take",
+            true,
+            cx,
+            |this, _, _, cx| {
+                this.ctrl.stop_take();
+                cx.notify();
+            },
+        ));
+    }
 
     // Progress for this phrase (Plan 10): pitch and timing over like-for-like
     // attempts, tempo over the same phrase at any speed.
@@ -2383,54 +2400,83 @@ fn render_attempt_history_panel(
         let id_reopen = att.id.clone();
         let id_delete = att.id.clone();
 
-        panel = panel.child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(label(
-                    &reg,
-                    format!(
-                        "#{}: Overall {} · Acc {} · Cov {}{} · {} · rev {}",
-                        total - idx,
-                        overall,
-                        acc,
-                        cov,
-                        timing,
-                        att.completion_status,
-                        rev_short
-                    ),
-                    theme.text,
-                    12.0,
-                    false,
-                ))
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .child(label(
+                &reg,
+                format!(
+                    "#{}: Overall {} · Acc {} · Cov {}{} · {} · rev {}",
+                    total - idx,
+                    overall,
+                    acc,
+                    cov,
+                    timing,
+                    att.completion_status,
+                    rev_short
+                ),
+                theme.text,
+                12.0,
+                false,
+            ))
+            .child(button(
+                &reg,
+                theme,
+                ("att-reopen", idx),
+                "Reopen",
+                true,
+                cx,
+                move |this, _, _, cx| {
+                    this.ctrl.reopen_attempt(&id_reopen);
+                    cx.notify();
+                },
+            ))
+            .child(button(
+                &reg,
+                theme,
+                ("att-delete", idx),
+                "Delete",
+                true,
+                cx,
+                move |this, _, _, cx| {
+                    this.ctrl.delete_attempt(&id_delete);
+                    cx.notify();
+                },
+            ));
+        if view.ctrl.has_take(&att.id) {
+            let number = total - idx;
+            let id_play = att.id.clone();
+            let id_delete_take = att.id.clone();
+            row = row
                 .child(button(
                     &reg,
                     theme,
-                    ("att-reopen", idx),
-                    "Reopen",
+                    ("att-play-take", idx),
+                    format!("Play Take {number}"),
                     true,
                     cx,
                     move |this, _, _, cx| {
-                        this.ctrl.reopen_attempt(&id_reopen);
+                        this.ctrl.play_take(&id_play);
                         cx.notify();
                     },
                 ))
                 .child(button(
                     &reg,
                     theme,
-                    ("att-delete", idx),
-                    "Delete",
+                    ("att-delete-take", idx),
+                    format!("Delete Take {number}"),
                     true,
                     cx,
                     move |this, _, _, cx| {
-                        this.ctrl.delete_attempt(&id_delete);
+                        this.ctrl.delete_take(&id_delete_take);
                         cx.notify();
                     },
-                )),
-        );
+                ));
+        }
+        panel = panel.child(row);
     }
 
     panel.into_any_element()
@@ -3005,6 +3051,47 @@ pub fn render_profile_view(
         .into_any_element()
 }
 
+/// The take recording switch, or why it is unavailable (Plan 14).
+fn render_take_switch(
+    view: &GpuiRustyVoiceView,
+    theme: &Theme,
+    cx: &mut Context<GpuiRustyVoiceView>,
+) -> AnyElement {
+    let reg = view.semantics.clone();
+    let row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    if let Some(reason) = view.ctrl.take_recording_unavailable_reason() {
+        return row
+            .child(label(&reg, reason, theme.muted_text, 12.0, false))
+            .into_any_element();
+    }
+    let on = view.ctrl.record_takes;
+    row.child(checkbox(
+        &reg,
+        theme,
+        "aud-record-takes",
+        "Record Takes",
+        on,
+        cx,
+        move |this, _, _, cx| {
+            this.ctrl.set_record_takes(!on);
+            cx.notify();
+        },
+    ))
+    .child(label(
+        &reg,
+        takes_readout(view.ctrl.takes_bytes()),
+        theme.muted_text,
+        12.0,
+        false,
+    ))
+    .into_any_element()
+}
+
 pub fn render_audio_view(
     view: &mut GpuiRustyVoiceView,
     theme: &Theme,
@@ -3485,11 +3572,12 @@ pub fn render_audio_view(
         ))
         .child(label(
             &reg,
-            "100% local processing. Original audio files stay read-only. Raw microphone audio is never saved to disk.",
+            "100% local processing. Original audio files stay read-only. Microphone audio is saved only while Record Takes is on, and only on this computer.",
             theme.muted_text,
             12.0,
             false,
         ))
+        .child(render_take_switch(view, theme, cx))
         .child(
             div()
                 .flex()

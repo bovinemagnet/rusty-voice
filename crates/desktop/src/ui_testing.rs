@@ -11,7 +11,7 @@ use egui::{
     pos2,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
-use rusty_voice_library::{LibraryDb, StemCache, compute_file_sha256};
+use rusty_voice_library::{LibraryDb, StemCache, TakeStore, compute_file_sha256};
 use rusty_voice_pitch::StreamingPitchTracker;
 use rusty_voice_ui_test::{Action, Element, Evidence, UiDriver};
 use std::{
@@ -28,6 +28,7 @@ pub struct UiTestEnvironment {
     audio: FakeAudioHandle,
     pub file_picker: FakeFilePickerHandle,
     telemetry: AudioTelemetry,
+    record_takes: bool,
 }
 impl UiTestEnvironment {
     pub fn new(root: &Path) -> Result<(Self, AppController), String> {
@@ -56,6 +57,7 @@ impl UiTestEnvironment {
         );
         ctrl.file_picker = Box::new(file_picker);
         ctrl.demo_tracks_dir = Some(root.join("demo_tracks"));
+        ctrl.use_take_store(TakeStore::open(root.join("takes")).map_err(|e| e.to_string())?);
         let telemetry = ctrl.telemetry.clone();
         Ok((
             Self {
@@ -65,6 +67,7 @@ impl UiTestEnvironment {
                 audio: handle,
                 file_picker: file_picker_handle,
                 telemetry,
+                record_takes: false,
             },
             ctrl,
         ))
@@ -98,6 +101,9 @@ impl UiTestEnvironment {
                     self.telemetry.generation_id += 1;
                 }
                 AudioCommand::Pause => self.telemetry.playing = false,
+                AudioCommand::SetTakeRecording(on) => self.record_takes = on,
+                AudioCommand::PlayTake { .. } => self.telemetry.take_playing = true,
+                AudioCommand::StopTake => self.telemetry.take_playing = false,
                 AudioCommand::SeekSeconds(s) => {
                     self.telemetry.position_sec = s;
                     self.telemetry.generation_id += 1;
@@ -156,6 +162,14 @@ impl UiTestEnvironment {
                     return Err("cannot replay singing while paused".into());
                 }
                 let pcm = rusty_voice_fixtures::synth_vocal_tone(220.0, 6.0, 44_100, 0.4, 0.0);
+                if self.record_takes {
+                    self.audio.push_event(AudioEvent::TakeAudio {
+                        generation_id: self.telemetry.generation_id,
+                        sample_rate_hz: 44_100,
+                        start_frame: 0,
+                        samples: pcm.clone(),
+                    });
+                }
                 let mut tracker = StreamingPitchTracker::new(44_100);
                 tracker.push_samples(&pcm, |f| {
                     self.audio
@@ -209,6 +223,9 @@ impl UiTestEnvironment {
                 .load_ui_preferences()
                 .map_err(|e| e.to_string())?
                 .reduced_motion,
+            takes: std::fs::read_dir(self.root.join("takes"))
+                .map_err(|e| e.to_string())?
+                .count(),
             ..Default::default()
         };
         for p in &profiles {

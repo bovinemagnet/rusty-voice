@@ -7,6 +7,7 @@ pub mod db;
 pub mod decoder;
 pub mod query;
 pub mod scanner;
+pub mod takes;
 
 pub use cache::StemCache;
 pub use db::{
@@ -23,3 +24,4 @@ pub use scanner::{
     ImportFailure, ImportReport, ProbedImportFile, ScannedImportBatch, commit_scanned_batch,
     compute_file_sha256, import_paths, rescan_library, scan_and_probe_paths,
 };
+pub use takes::TakeStore;

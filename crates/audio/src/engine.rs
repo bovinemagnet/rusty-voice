@@ -69,7 +69,11 @@ pub struct AudioTelemetry {
     pub duration_sec: f64,
     pub generation_id: u64,
     pub count_in_active: bool,
+    /// A reference tone or a take is playing, so the microphone may be hearing it.
     pub reference_tone_active: bool,
+    /// A recorded take is playing (Plan 14).
+    #[serde(default)]
+    pub take_playing: bool,
     pub semitone_shift: i8,
     /// Song seconds presented per real second (1.0 = original tempo).
     pub playback_speed: f64,
@@ -116,6 +120,14 @@ pub enum AudioEvent {
         new_generation_id: u64,
     },
     CalibrationCompleted(CalibrationResult),
+    /// Microphone samples of an active pass, sent only while takes are recorded (Plan 14).
+    /// `start_frame` counts capture frames, so a receiver can tell when samples are missing.
+    TakeAudio {
+        generation_id: u64,
+        sample_rate_hz: u32,
+        start_frame: i64,
+        samples: Vec<f32>,
+    },
     /// Device unplugged or lost (AUD-04): playback and scoring paused, monitoring disabled.
     DeviceLost {
         reason: String,
@@ -168,6 +180,14 @@ pub enum AudioCommand {
         manual_offset_sec: f64,
     },
     SetManualOffsetMs(f64),
+    /// Send the microphone samples of each scored pass to the app (off by default, Plan 14).
+    SetTakeRecording(bool),
+    /// Play a mono recording until it ends or another sound starts (Plan 14).
+    PlayTake {
+        sample_rate_hz: u32,
+        samples: Arc<[f32]>,
+    },
+    StopTake,
     StartLoopbackCalibration,
     /// Used by tests / hot-plug verification to simulate endpoint loss cleanly.
     SimulateDeviceLoss(String),
@@ -494,8 +514,13 @@ pub struct AudioWorkerCore<B: AudioBackend> {
     render_buf: Vec<f32>,
     capture_scratch: Vec<f32>,
     tick_counter: u64,
+    record_takes: bool,
+    event_backlog: usize,
     shutdown: bool,
 }
+
+/// Unread events above which take audio is dropped: about 20 s of events, or 4 MB of audio.
+pub const MAX_TAKE_EVENT_BACKLOG: usize = 8_192;
 
 impl<B: AudioBackend> AudioWorkerCore<B> {
     #[must_use]
@@ -544,6 +569,8 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             render_buf: vec![0.0_f32; 512 * 2],
             capture_scratch: vec![0.0_f32; 2048],
             tick_counter: 0,
+            record_takes: false,
+            event_backlog: 0,
             shutdown: false,
         }
     }
@@ -556,6 +583,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
     #[must_use]
     pub fn timing_model(&self) -> Option<&DeviceTimingModel> {
         self.timing_model.as_ref()
+    }
+
+    /// Tells the worker how many events the app has not read yet. Above
+    /// [`MAX_TAKE_EVENT_BACKLOG`] it stops sending take audio, so memory stays bounded
+    /// while the window is not being drawn.
+    pub const fn set_event_backlog(&mut self, events: usize) {
+        self.event_backlog = events;
     }
 
     #[must_use]
@@ -752,7 +786,14 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     m.manual_offset_sec = self.manual_offset_sec;
                 }
             }
+            AudioCommand::SetTakeRecording(on) => self.record_takes = on,
+            AudioCommand::PlayTake {
+                sample_rate_hz,
+                samples,
+            } => self.transport.play_take(sample_rate_hz, samples),
+            AudioCommand::StopTake => self.transport.stop_take(),
             AudioCommand::StartLoopbackCalibration => {
+                self.transport.stop_take();
                 if let (Some(out_sr), Some(in_sr)) = (
                     self.active_output.as_ref().map(|o| o.sample_rate_hz),
                     self.active_input.as_ref().map(|i| i.sample_rate_hz),
@@ -1242,10 +1283,18 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             self.tracker_generation_id = Some(active_gen_for_slice);
         }
 
-        let scorable = self.transport.is_playing()
+        let singing = self.transport.is_playing()
             && !self.transport.is_count_in_active()
-            && !self.transport.is_reference_tone_active()
             && self.transport.mode() != PracticeMode::ListenOnly;
+        let scorable = singing && !self.transport.is_reference_tone_active();
+        if singing && self.record_takes && self.event_backlog <= MAX_TAKE_EVENT_BACKLOG {
+            events.push(AudioEvent::TakeAudio {
+                generation_id: active_gen_for_slice,
+                sample_rate_hz: in_sr,
+                start_frame: slice_start_frame,
+                samples: slice.to_vec(),
+            });
+        }
         let song_pos_fallback = self.presented_position_sec;
 
         let mut latest = self.latest_pitch;
@@ -1288,7 +1337,9 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             duration_sec: self.transport.duration_sec(),
             generation_id: self.presented_generation_id,
             count_in_active: self.transport.is_count_in_active(),
-            reference_tone_active: self.transport.is_reference_tone_active(),
+            reference_tone_active: self.transport.is_reference_tone_active()
+                || self.transport.is_take_playing(),
+            take_playing: self.transport.is_take_playing(),
             semitone_shift: self.transport.semitone_shift(),
             playback_speed: self.transport.playback_speed(),
             mode: self.transport.mode(),
@@ -1972,6 +2023,7 @@ fn run_audio_worker(cmd_rx: Receiver<AudioCommand>, event_tx: Sender<AudioEvent>
             }
         }
 
+        core.set_event_backlog(event_tx.len());
         core.step(&mut events, false);
         for ev in events.drain(..) {
             let _ = event_tx.send(ev);

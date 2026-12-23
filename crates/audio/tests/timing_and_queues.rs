@@ -8,13 +8,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, RingBuffer};
+use rusty_voice_audio::engine::MAX_TAKE_EVENT_BACKLOG;
 use rusty_voice_audio::engine::{process_input_callback_converted, process_output_callback_f32};
 use rusty_voice_audio::{
     ActiveInputStream, ActiveOutputStream, AudioBackend, AudioCommand, AudioError, AudioEvent,
     AudioWorkerCore, CapturedSample, MicStatus, MonitorSample, OutputFrame,
     OutputPresentationEvent, SharedCallbackState,
 };
-use rusty_voice_transport::{AudioSource, LoopRegion};
+use rusty_voice_transport::{AudioSource, LoopRegion, PracticeMode};
 
 struct FakeOutputEnd {
     consumer: Consumer<OutputFrame>,
@@ -1022,4 +1023,219 @@ fn ladder_step_restart_replays_loop_from_its_start_at_the_new_speed() {
         "completion {} belongs to the restarted pass (>= {restart_generation})",
         next[0]
     );
+}
+
+// ---- Plan 14 Task 2: take audio ----
+
+/// A core playing 3 s of silence with the microphone open, and no count-in.
+fn playing_core(ctrl: &FakeBackendControl) -> AudioWorkerCore<FakeAudioBackend> {
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    let silence = AudioSource::from_mono(ctrl.out_sr, &vec![0.0; ctrl.out_sr as usize * 3]);
+    for cmd in [
+        AudioCommand::LoadSource(silence),
+        AudioCommand::StartMicCapture,
+        AudioCommand::SetCountIn(false),
+        AudioCommand::Play,
+    ] {
+        core.handle_command(cmd, &mut events);
+    }
+    core.step(&mut events, false);
+    core
+}
+
+/// Quiet samples numbered from `first`, so a test can tell which ones arrived.
+fn numbered(first: usize, len: usize) -> Vec<f32> {
+    (first..first + len).map(|i| i as f32 * 1e-6).collect()
+}
+
+fn feed_mic(
+    ctrl: &FakeBackendControl,
+    core: &mut AudioWorkerCore<FakeAudioBackend>,
+    samples: &[f32],
+) -> Vec<AudioEvent> {
+    ctrl.run_input_callback(samples, Some(0));
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        core.step(&mut events, false);
+    }
+    events
+}
+
+/// Take audio as `(generation, first frame, samples)`.
+fn take_audio(events: &[AudioEvent]) -> Vec<(u64, i64, Vec<f32>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            AudioEvent::TakeAudio {
+                generation_id,
+                start_frame,
+                samples,
+                sample_rate_hz,
+            } => {
+                assert_eq!(*sample_rate_hz, 44_100, "takes use the microphone's rate");
+                Some((*generation_id, *start_frame, samples.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn no_microphone_audio_leaves_the_worker_unless_recording() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    let quiet = |core: &mut AudioWorkerCore<FakeAudioBackend>, cmd: Option<AudioCommand>| {
+        if let Some(cmd) = cmd {
+            core.handle_command(cmd, &mut Vec::new());
+        }
+        take_audio(&feed_mic(&ctrl, core, &numbered(0, 500))).is_empty()
+    };
+
+    assert!(quiet(&mut core, None), "off by default");
+    assert!(!quiet(
+        &mut core,
+        Some(AudioCommand::SetTakeRecording(true))
+    ));
+    assert!(quiet(
+        &mut core,
+        Some(AudioCommand::SetMode(PracticeMode::ListenOnly))
+    ));
+    core.handle_command(AudioCommand::SetMode(PracticeMode::SingAlong), &mut vec![]);
+    assert!(quiet(&mut core, Some(AudioCommand::Pause)));
+    core.handle_command(AudioCommand::Play, &mut vec![]);
+    assert!(quiet(
+        &mut core,
+        Some(AudioCommand::SetTakeRecording(false))
+    ));
+}
+
+#[test]
+fn recorded_audio_matches_the_microphone_and_skips_the_count_in() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 48_000 * 3);
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    let silence = AudioSource::from_mono(48_000, &vec![0.0; 48_000 * 3]);
+    for cmd in [
+        AudioCommand::SetTakeRecording(true),
+        AudioCommand::LoadSource(silence),
+        AudioCommand::StartMicCapture,
+        AudioCommand::SetCountIn(true),
+        AudioCommand::Play,
+    ] {
+        core.handle_command(cmd, &mut events);
+    }
+    let during_count_in = feed_mic(&ctrl, &mut core, &numbered(0, 500));
+    assert!(take_audio(&during_count_in).is_empty());
+
+    // Rendering has now passed the 2 s count-in.
+    let sung = numbered(500, 3_000);
+    let heard = take_audio(&feed_mic(&ctrl, &mut core, &sung));
+    let samples: Vec<f32> = heard.iter().flat_map(|(_, _, s)| s.clone()).collect();
+    assert_eq!(samples, sung);
+    for pair in heard.windows(2) {
+        assert_eq!(pair[1].1, pair[0].1 + pair[0].2.len() as i64);
+    }
+}
+
+#[test]
+fn each_loop_pass_records_only_its_own_samples() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    core.handle_command(AudioCommand::SetTakeRecording(true), &mut Vec::new());
+    let shared = Arc::clone(core.shared());
+    let first = shared.presented_generation_id.load(Ordering::Acquire);
+
+    ctrl.run_input_callback(&numbered(0, 700), Some(0));
+    shared
+        .presented_generation_id
+        .store(first + 1, Ordering::Release);
+    let heard = take_audio(&feed_mic(&ctrl, &mut core, &numbered(700, 300)));
+
+    let of = |generation| -> Vec<f32> {
+        heard
+            .iter()
+            .filter(|(g, _, _)| *g == generation)
+            .flat_map(|(_, _, s)| s.clone())
+            .collect()
+    };
+    assert_eq!(of(first), numbered(0, 700));
+    assert_eq!(of(first + 1), numbered(700, 300));
+}
+
+#[test]
+fn take_audio_is_dropped_when_events_are_not_read() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    core.handle_command(AudioCommand::SetTakeRecording(true), &mut Vec::new());
+
+    core.set_event_backlog(MAX_TAKE_EVENT_BACKLOG + 1);
+    let unread = feed_mic(&ctrl, &mut core, &numbered(0, 500));
+    assert!(take_audio(&unread).is_empty());
+    assert!(
+        unread.iter().any(|e| matches!(e, AudioEvent::Telemetry(_))),
+        "other events still flow"
+    );
+
+    core.set_event_backlog(0);
+    let read = take_audio(&feed_mic(&ctrl, &mut core, &numbered(500, 500)));
+    assert_eq!(
+        read.first().map(|(_, _, s)| s[0]),
+        Some(numbered(500, 1)[0])
+    );
+}
+
+#[test]
+fn a_playing_take_counts_as_a_reference_tone() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    core.handle_command(
+        AudioCommand::PlayTake {
+            sample_rate_hz: 48_000,
+            samples: vec![0.5; 48_000].into(),
+        },
+        &mut events,
+    );
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!(t.take_playing);
+    assert!(t.reference_tone_active, "so warm-ups and range ignore it");
+    assert!(!t.playing);
+
+    core.handle_command(AudioCommand::StopTake, &mut events);
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!(!t.take_playing && !t.reference_tone_active);
+}
+
+/// A tone, exercise or calibration needs the output to itself.
+#[test]
+fn a_tone_or_calibration_stops_a_take() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    let tone = AudioCommand::TriggerReferenceTone {
+        midi: 57.0,
+        duration_sec: 0.5,
+    };
+    for (name, sound) in [
+        ("reference tone", tone),
+        ("test tone", AudioCommand::TriggerTestTone),
+        ("calibration", AudioCommand::StartLoopbackCalibration),
+    ] {
+        core.handle_command(
+            AudioCommand::PlayTake {
+                sample_rate_hz: 48_000,
+                samples: vec![0.5; 480_000].into(),
+            },
+            &mut events,
+        );
+        core.handle_command(sound, &mut events);
+        core.step(&mut events, true);
+        let t = latest_telemetry(&events).expect("telemetry");
+        assert!(!t.take_playing, "{name}");
+    }
 }

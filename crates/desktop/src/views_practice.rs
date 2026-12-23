@@ -10,7 +10,7 @@ use rusty_voice_scoring::{
 };
 use rusty_voice_transport::{LoopRegion, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
-use crate::controller::{ActiveTab, AppController};
+use crate::controller::{ActiveTab, AppController, TAKES_NOTICE};
 use crate::piano_roll::{draw_piano_roll, draw_song_overview, update_vertical_scale_for_rest};
 
 pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
@@ -646,6 +646,12 @@ fn show_phrase_summary_panel(ctrl: &mut AppController, ui: &mut Ui) {
 
 fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
     ui.heading("Like-for-Like Attempt Comparison (HIS-01)");
+    if ctrl.record_takes {
+        ui.label(TAKES_NOTICE);
+    }
+    if ctrl.telemetry.take_playing && ui.button("Stop Take").clicked() {
+        ctrl.stop_take();
+    }
     // Progress for this phrase (Plan 10): pitch and timing over like-for-like
     // attempts, tempo over the same phrase at any speed.
     let progress = ctrl.phrase_progress();
@@ -671,6 +677,8 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
 
     let mut reopen_id: Option<String> = None;
     let mut delete_id: Option<String> = None;
+    let mut play_take_id: Option<String> = None;
+    let mut delete_take_id: Option<String> = None;
 
     egui::ScrollArea::vertical()
         .id_salt("attempts_scroll")
@@ -708,6 +716,15 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
                     if ui.small_button("Delete").clicked() {
                         delete_id = Some(att.id.clone());
                     }
+                    if ctrl.has_take(&att.id) {
+                        let number = matching.len() - idx;
+                        if ui.small_button(format!("Play Take {number}")).clicked() {
+                            play_take_id = Some(att.id.clone());
+                        }
+                        if ui.small_button(format!("Delete Take {number}")).clicked() {
+                            delete_take_id = Some(att.id.clone());
+                        }
+                    }
                 });
             }
         });
@@ -717,6 +734,12 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
     }
     if let Some(id) = delete_id {
         ctrl.delete_attempt(&id);
+    }
+    if let Some(id) = play_take_id {
+        ctrl.play_take(&id);
+    }
+    if let Some(id) = delete_take_id {
+        ctrl.delete_take(&id);
     }
 }
 

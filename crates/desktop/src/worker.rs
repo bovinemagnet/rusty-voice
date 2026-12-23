@@ -14,7 +14,8 @@ use rusty_voice_library::{
 };
 
 use crate::ports::{
-    AnalysisRequest, DecodeRequest, ImportRequest, WorkerEvent, WorkerPort, WorkerSubmitError,
+    AnalysisRequest, DecodeRequest, ImportRequest, SaveTakeRequest, WorkerEvent, WorkerPort,
+    WorkerSubmitError,
 };
 
 /// Bounded request queue capacity for offline song analysis.
@@ -27,6 +28,7 @@ pub const WORKER_EVENT_BOUND: usize = 256;
 enum IoRequest {
     Import(ImportRequest),
     Decode(DecodeRequest),
+    SaveTake(SaveTakeRequest),
 }
 
 /// Production background worker pool with one analysis thread and one I/O thread
@@ -68,7 +70,7 @@ impl BackgroundWorker {
                 while let Ok(req) = analysis_rx.recv() {
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
@@ -81,7 +83,7 @@ impl BackgroundWorker {
                     }) {
                         Ok(d) => d,
                         Err(DecodeError::Cancelled) => {
-                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                                 job_id: req.job_id,
                                 track_id: req.track_id,
                             });
@@ -104,7 +106,7 @@ impl BackgroundWorker {
 
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
@@ -152,7 +154,7 @@ impl BackgroundWorker {
                     let (result, stems_opt) = match analysis_out {
                         Ok(pair) => pair,
                         Err(AnalysisError::Cancelled) => {
-                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                                 job_id: req.job_id,
                                 track_id: req.track_id,
                             });
@@ -175,7 +177,7 @@ impl BackgroundWorker {
 
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
@@ -210,10 +212,16 @@ impl BackgroundWorker {
             .name("rusty-voice-io-worker".into())
             .spawn(move || {
                 while let Ok(req) = io_rx.recv() {
-                    if io_shutdown.load(Ordering::Acquire) {
-                        break;
+                    // On exit the queue is emptied without doing the work, except that the
+                    // recording of a pass already saved is still written (Plan 14).
+                    if io_shutdown.load(Ordering::Acquire) && !matches!(req, IoRequest::SaveTake(_))
+                    {
+                        continue;
                     }
                     match req {
+                        IoRequest::SaveTake(save) => {
+                            let _ = ev_tx.send(save.run());
+                        }
                         IoRequest::Import(ireq) => {
                             if ireq.cancel_flag.load(Ordering::Acquire) {
                                 let _ = ev_tx.try_send(WorkerEvent::ImportCancelled {
@@ -235,7 +243,7 @@ impl BackgroundWorker {
                                 })
                                 .is_err()
                             {
-                                break;
+                                continue;
                             }
                         }
                         IoRequest::Decode(dreq) => {
@@ -267,7 +275,7 @@ impl BackgroundWorker {
                                         })
                                         .is_err()
                                     {
-                                        break;
+                                        continue;
                                     }
                                 }
                                 Err(DecodeError::Cancelled) => {
@@ -285,7 +293,7 @@ impl BackgroundWorker {
                                         })
                                         .is_err()
                                     {
-                                        break;
+                                        continue;
                                     }
                                 }
                             }
@@ -333,6 +341,16 @@ impl WorkerPort for BackgroundWorker {
             return Err(WorkerSubmitError::Disconnected);
         };
         tx.try_send(IoRequest::Decode(req)).map_err(|e| match e {
+            TrySendError::Full(_) => WorkerSubmitError::QueueFull,
+            TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
+        })
+    }
+
+    fn submit_save_take(&self, req: SaveTakeRequest) -> Result<(), WorkerSubmitError> {
+        let Some(tx) = &self.io_tx else {
+            return Err(WorkerSubmitError::Disconnected);
+        };
+        tx.try_send(IoRequest::SaveTake(req)).map_err(|e| match e {
             TrySendError::Full(_) => WorkerSubmitError::QueueFull,
             TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
         })

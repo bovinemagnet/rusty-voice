@@ -23,6 +23,6 @@ pub use controller::{ActiveTab, AppController, SessionState, parse_manual_range}
 pub use ports::{
     AnalysisRequest, AudioPort, ClockPort, DecodeRequest, DeterministicClock, FakeAudioHandle,
     FakeAudioPort, FakeFilePicker, FakeFilePickerHandle, FakeWorkerHandle, FakeWorkerPort,
-    FilePickerPort, ImportRequest, RfdFilePicker, SystemClock, WorkerEvent, WorkerPort,
-    WorkerSubmitError,
+    FilePickerPort, ImportRequest, RfdFilePicker, SaveTakeRequest, SystemClock, WorkerEvent,
+    WorkerPort, WorkerSubmitError,
 };

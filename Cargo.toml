@@ -48,3 +48,10 @@ rusty-voice-separator = { path = "crates/separator" }
 rusty-voice-analysis = { path = "crates/analysis" }
 rusty-voice-library = { path = "crates/library" }
 rusty-voice-audio = { path = "crates/audio" }
+
+# Unoptimised, these crates took about 8 s to analyse a 6 s mix, which made UI tests
+# time out on busy machines. Debug assertions and overflow checks stay on.
+[profile.dev.package]
+rusty-voice-analysis = { opt-level = 2 }
+rusty-voice-pitch = { opt-level = 2 }
+rusty-voice-separator = { opt-level = 2 }

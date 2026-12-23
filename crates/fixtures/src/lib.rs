@@ -6,7 +6,7 @@ pub mod corpus_eval;
 
 use std::f64::consts::PI;
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use rusty_voice_pitch::StreamingPitchTracker;
@@ -57,7 +57,7 @@ pub fn write_wav_pcm16(
     let block_align = channels * 2;
     let byte_rate = sample_rate_hz * u32::from(block_align);
 
-    let mut f = File::create(path)?;
+    let mut f = BufWriter::new(File::create(path)?);
     f.write_all(b"RIFF")?;
     f.write_all(&riff_size.to_le_bytes())?;
     f.write_all(b"WAVE")?;
@@ -75,7 +75,7 @@ pub fn write_wav_pcm16(
         let q = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
         f.write_all(&q.to_le_bytes())?;
     }
-    Ok(())
+    f.flush()
 }
 
 /// Writes a 24-bit PCM WAV file (mono or stereo) to `path` (PRD Section 9 gate).
@@ -90,7 +90,7 @@ pub fn write_wav_pcm24(
     let block_align = channels * 3;
     let byte_rate = sample_rate_hz * u32::from(block_align);
 
-    let mut f = File::create(path)?;
+    let mut f = BufWriter::new(File::create(path)?);
     f.write_all(b"RIFF")?;
     f.write_all(&riff_size.to_le_bytes())?;
     f.write_all(b"WAVE")?;
@@ -109,7 +109,7 @@ pub fn write_wav_pcm24(
         let bytes = q.to_le_bytes();
         f.write_all(&bytes[0..3])?;
     }
-    Ok(())
+    f.flush()
 }
 
 /// Simulates microphone capture with a known loopback latency, sample-rate

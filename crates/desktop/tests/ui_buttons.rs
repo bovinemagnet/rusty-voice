@@ -496,7 +496,14 @@ fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "Export Redacted Diagnostics");
     wait_visible(d, "path_redacted");
 
-    // 7. "Delete All Local Data…" -> "Cancel" preserves data; "Yes, Delete All" deletes it.
+    // 7. "Record Takes" switch; the shared journey covers the takes themselves.
+    assert_eq!(is_checked(d, "Record Takes"), Some(false));
+    click(d, "Record Takes");
+    assert_eq!(is_checked(d, "Record Takes"), Some(true));
+    click(d, "Record Takes");
+    assert_eq!(is_checked(d, "Record Takes"), Some(false));
+
+    // 8. "Delete All Local Data…" -> "Cancel" preserves data; "Yes, Delete All" deletes it.
     click(d, "Delete All Local Data…");
     wait_visible(d, "Yes, Delete All");
     click(d, "Cancel");

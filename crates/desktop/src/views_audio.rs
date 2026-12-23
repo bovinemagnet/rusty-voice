@@ -6,7 +6,7 @@ use egui::Ui;
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::midi_to_note_name;
 
-use crate::controller::AppController;
+use crate::controller::{AppController, takes_readout};
 
 pub fn show_audio_view(ctrl: &mut AppController, ui: &mut Ui) {
     ui.heading("Audio Setup, Timing Calibration & Privacy (AUD-01..04)");
@@ -241,7 +241,22 @@ pub fn show_audio_view(ctrl: &mut AppController, ui: &mut Ui) {
     // 3. Local Data, Disposable Cache & Privacy (Section 8)
     ui.group(|ui| {
         ui.strong("Local Data, Disposable Cache & Privacy");
-        ui.weak("100% local processing. Original audio files stay read-only. Raw microphone audio is never saved to disk.");
+        ui.weak("100% local processing. Original audio files stay read-only. Microphone audio is saved only while Record Takes is on, and only on this computer.");
+
+        ui.horizontal_wrapped(|ui| {
+            let unavailable = ctrl.take_recording_unavailable_reason();
+            let mut on = ctrl.record_takes;
+            if ui
+                .add_enabled(
+                    unavailable.is_none(),
+                    egui::Checkbox::new(&mut on, "Record Takes"),
+                )
+                .changed()
+            {
+                ctrl.set_record_takes(on);
+            }
+            ui.weak(unavailable.map_or_else(|| takes_readout(ctrl.takes_bytes()), Into::into));
+        });
 
         let used_mb = ctrl.stem_cache.total_bytes() as f64 / (1024.0 * 1024.0);
         ui.horizontal_wrapped(|ui| {

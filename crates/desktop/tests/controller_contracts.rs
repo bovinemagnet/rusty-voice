@@ -11,13 +11,14 @@ use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer, read_midi_parts,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
+use rusty_voice_desktop::controller::open_storage;
 use rusty_voice_desktop::{
     ActiveTab, AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeWorkerHandle,
     FakeWorkerPort, RustyVoiceApp, WorkerEvent,
 };
 use rusty_voice_fixtures::{smf_bytes, synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::{
-    LibraryDb, StemCache, TrackAnalysisStatus, decode_audio_file, scan_and_probe_paths,
+    LibraryDb, StemCache, TakeStore, TrackAnalysisStatus, decode_audio_file, scan_and_probe_paths,
 };
 use rusty_voice_pitch::PitchEstimate;
 use rusty_voice_scoring::{
@@ -1968,4 +1969,768 @@ fn finishing_an_analysis_discards_an_unsaved_midi_melody() {
     h.ctrl.import_melody_midi(&midi);
     finish_reanalysis(&mut h);
     assert_eq!(targets(&h), [(55.0, 0.5, 1.5)]);
+}
+
+// ---- Plan 14 Task 3: take recording ----
+
+/// The rate of the simulated microphone. Low, so long takes stay small.
+const TAKE_RATE: u32 = 100;
+
+/// A practice track open with take recording on.
+fn take_harness() -> TestHarness {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let store = take_store(&h);
+    h.ctrl.use_take_store(store);
+    h.ctrl.set_record_takes(true);
+    h
+}
+
+fn take_store(h: &TestHarness) -> TakeStore {
+    TakeStore::open(h._tmp.path().join("takes")).unwrap()
+}
+
+fn push_take_audio(h: &TestHarness, generation_id: u64, start_frame: i64, samples: &[f32]) {
+    h.audio.push_event(AudioEvent::TakeAudio {
+        generation_id,
+        sample_rate_hz: TAKE_RATE,
+        start_frame,
+        samples: samples.to_vec(),
+    });
+}
+
+/// Plays and sings the note on `generation_id`, with `samples` as the microphone audio.
+fn sing_with_audio(h: &mut TestHarness, generation_id: u64, samples: &[f32]) {
+    h.ctrl.play();
+    push_playing_telemetry(h, generation_id, 1.0);
+    push_take_audio(h, generation_id, 1_000, samples);
+    push_sung_frames(h, generation_id, 1.0, 0.0, 2.5);
+    h.ctrl.poll_background_events();
+}
+
+/// Does the I/O worker's part for every take waiting to be written.
+fn write_takes(h: &mut TestHarness) {
+    for req in h.worker.take_save_requests() {
+        h.worker.push_event(req.run());
+    }
+    h.ctrl.poll_background_events();
+}
+
+/// One saved pass and its written take, returning the attempt's ID.
+fn record_a_take(h: &mut TestHarness, generation_id: u64) -> String {
+    sing_with_audio(h, generation_id, &[0.5; 40]);
+    h.ctrl.pause();
+    write_takes(h);
+    let id = h.ctrl.track_attempts[0].id.clone();
+    assert!(h.ctrl.has_take(&id));
+    id
+}
+
+/// Take files on disk, finished or not.
+fn take_files(h: &TestHarness) -> usize {
+    std::fs::read_dir(h._tmp.path().join("takes")).map_or(0, Iterator::count)
+}
+
+const TAKE_DROPPED: &str = "Some audio was missing, so this pass was saved without its recording.";
+
+#[test]
+fn takes_are_off_by_default_and_nothing_is_written() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let store = take_store(&h);
+    h.ctrl.use_take_store(store);
+    assert!(!h.ctrl.record_takes);
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert!(h.worker.take_save_requests().is_empty());
+    assert!(
+        !h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::SetTakeRecording(true)))
+    );
+}
+
+#[test]
+fn a_saved_attempt_keeps_its_take() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5, -0.5, 2.0, -2.0]);
+    push_take_audio(&h, 2, 1_004, &[0.25]);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let id = h.ctrl.track_attempts[0].id.clone();
+    assert!(!h.ctrl.has_take(&id), "not offered until it is written");
+    write_takes(&mut h);
+
+    assert!(h.ctrl.has_take(&id));
+    assert_eq!(h.ctrl.takes_bytes(), 44 + 2 * 5);
+    let bytes = std::fs::read(take_store(&h).path(&id).unwrap()).unwrap();
+    let samples: Vec<i16> = bytes[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    assert_eq!(samples, [16_384, -16_384, 32_767, -32_767, 8_192]);
+}
+
+#[test]
+fn a_pass_that_is_not_saved_keeps_no_take() {
+    let mut h = take_harness();
+    h.ctrl.set_practice_mode(PracticeMode::ListenOnly);
+    let mut tel = h.base_telemetry();
+    tel.mode = PracticeMode::ListenOnly;
+    tel.playing = true;
+    tel.generation_id = 2;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    push_take_audio(&h, 2, 0, &[0.5; 40]);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert!(h.worker.take_save_requests().is_empty(), "listen-only");
+
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(57, 0, 5)])]);
+    h.ctrl.import_melody_midi(&midi);
+    sing_with_audio(&mut h, 3, &[0.5; 40]);
+    h.ctrl.pause();
+    assert!(h.ctrl.track_attempts.is_empty());
+    assert!(h.worker.take_save_requests().is_empty(), "unsaved melody");
+}
+
+#[test]
+fn a_new_pass_drops_the_previous_audio() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.audio.push_event(AudioEvent::LoopPassCompleted {
+        completed_generation_id: 2,
+        new_generation_id: 3,
+    });
+    push_take_audio(&h, 3, 1_040, &[0.25; 10]);
+    push_sung_frames(&h, 3, 1.0, 0.0, 2.5);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let lengths: Vec<usize> = h
+        .worker
+        .take_save_requests()
+        .iter()
+        .map(|r| r.samples.len())
+        .collect();
+    assert_eq!(lengths, [40, 10]);
+}
+
+#[test]
+fn late_audio_after_a_pass_ends_starts_no_take() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests().len(), 1);
+    push_take_audio(&h, 2, 1_040, &[0.9; 40]);
+    h.ctrl.poll_background_events();
+
+    // The next pass gets only its own audio, even before telemetry names its generation.
+    sing_with_audio(&mut h, 3, &[0.1; 5]);
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests()[0].samples.len(), 5);
+}
+
+#[test]
+fn changing_octave_mid_pass_drops_the_audio_so_far() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.set_octave_shift(-1);
+    h.ctrl.set_octave_shift(0);
+    push_take_audio(&h, 2, 1_040, &[0.25; 7]);
+    push_sung_frames(&h, 2, 1.0, 0.0, 2.5);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests()[0].samples.len(), 7);
+}
+
+#[test]
+fn a_gap_or_fault_drops_the_take_but_keeps_the_attempt() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    push_take_audio(&h, 2, 1_050, &[0.5; 40]);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert!(h.worker.take_save_requests().is_empty(), "ten frames lost");
+    assert_eq!(h.ctrl.status_banner.as_deref(), Some(TAKE_DROPPED));
+
+    sing_with_audio(&mut h, 3, &[0.5; 40]);
+    h.audio.push_event(AudioEvent::StreamDiscontinuity {
+        reason: "Overflow.".into(),
+        generation_id: 3,
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.track_attempts.len(), 2);
+    assert!(h.worker.take_save_requests().is_empty(), "overrun");
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.starts_with("Overflow."), "{banner}");
+    assert!(banner.contains(TAKE_DROPPED), "{banner}");
+}
+
+#[test]
+fn a_take_stops_growing_at_ten_minutes() {
+    let mut h = take_harness();
+    let ten_minutes = 600 * TAKE_RATE as usize;
+    sing_with_audio(&mut h, 2, &vec![0.5; ten_minutes - 10]);
+    push_take_audio(&h, 2, 1_000 + ten_minutes as i64 - 10, &[0.5; 30]);
+    push_take_audio(&h, 2, 1_020 + ten_minutes as i64, &[0.5; 30]);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests()[0].samples.len(), ten_minutes);
+}
+
+#[test]
+fn turning_recording_off_mid_pass_discards_the_audio() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.set_record_takes(false);
+    push_take_audio(&h, 2, 1_040, &[0.5; 40]);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert!(h.worker.take_save_requests().is_empty());
+    let sent: Vec<bool> = h
+        .audio
+        .take_commands()
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::SetTakeRecording(on) => Some(*on),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [true, false]);
+}
+
+#[test]
+fn deleting_an_attempt_track_profile_or_everything_deletes_takes() {
+    type Delete = fn(&mut AppController, &str);
+    let ways: [(&str, Delete); 5] = [
+        ("take", |c, id| c.delete_take(id)),
+        ("attempt", |c, id| c.delete_attempt(id)),
+        ("track", |c, _| {
+            let track = c.track_items[0].track.id.clone();
+            c.delete_track_data(&track);
+        }),
+        ("profile", |c, _| c.delete_active_profile()),
+        ("everything", |c, _| c.delete_all_local_data()),
+    ];
+    for (what, delete) in ways {
+        let mut h = take_harness();
+        let singer = h.ctrl.active_profile_id.clone();
+        h.ctrl.add_profile("Second");
+        h.ctrl.switch_profile(singer);
+        let id = record_a_take(&mut h, 2);
+        assert_eq!(take_files(&h), 1);
+
+        delete(&mut h.ctrl, &id);
+
+        assert_eq!(take_files(&h), 0, "{what}");
+        assert!(!h.ctrl.has_take(&id), "{what}");
+        assert_eq!(h.ctrl.takes_bytes(), 0, "{what}");
+        let kept = h.ctrl.db.get_attempt(&id).unwrap().is_some();
+        assert_eq!(kept, what == "take", "{what}");
+    }
+}
+
+#[test]
+fn deleting_an_attempt_before_its_take_is_written_leaves_no_audio() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    let id = h.ctrl.track_attempts[0].id.clone();
+    h.ctrl.delete_attempt(&id);
+    write_takes(&mut h);
+    assert_eq!(take_files(&h), 0);
+    assert!(!h.ctrl.has_take(&id));
+}
+
+#[test]
+fn a_take_that_cannot_be_written_keeps_the_attempt_and_says_so() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    std::fs::remove_dir_all(h._tmp.path().join("takes")).unwrap();
+    write_takes(&mut h);
+    let id = h.ctrl.track_attempts[0].id.clone();
+    assert!(!h.ctrl.has_take(&id));
+    let error = h.ctrl.last_error.clone().unwrap_or_default();
+    assert!(
+        error.starts_with("This pass was saved without its recording"),
+        "{error}"
+    );
+}
+
+#[test]
+fn orphaned_takes_are_removed_at_start_up() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    let store = take_store(&h);
+    store.save("no-such-attempt", TAKE_RATE, &[1, 2]).unwrap();
+
+    h.ctrl.use_take_store(store.clone());
+
+    assert!(store.path("no-such-attempt").is_none());
+    assert!(h.ctrl.has_take(&id));
+}
+
+#[test]
+fn a_database_that_cannot_be_opened_leaves_takes_alone() {
+    let tmp = TempDir::new().unwrap();
+    let store = TakeStore::open(tmp.path().join("takes")).unwrap();
+    store.save("from-before", TAKE_RATE, &[1, 2]).unwrap();
+    // A folder where the database should be cannot be opened as one.
+    std::fs::create_dir(tmp.path().join("library.sqlite")).unwrap();
+
+    let (_, takes, error) = open_storage(tmp.path());
+
+    assert!(error.is_some());
+    assert!(takes.is_none(), "no store, so nothing can be swept");
+    assert!(store.path("from-before").is_some());
+
+    std::fs::remove_dir(tmp.path().join("library.sqlite")).unwrap();
+    let (_, takes, error) = open_storage(tmp.path());
+    assert!(takes.is_some() && error.is_none());
+}
+
+#[test]
+fn without_a_take_store_recording_is_unavailable() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    assert!(h.ctrl.take_recording_unavailable_reason().is_some());
+    h.ctrl.set_record_takes(true);
+    assert!(!h.ctrl.record_takes);
+
+    let store = take_store(&h);
+    h.ctrl.use_take_store(store);
+    assert!(h.ctrl.take_recording_unavailable_reason().is_none());
+}
+
+#[test]
+fn recording_choice_is_sent_after_a_restart_and_delete_all_turns_it_off() {
+    let sent_on = |audio: &FakeAudioHandle| {
+        audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::SetTakeRecording(true)))
+    };
+    let mut h = take_harness();
+    h.audio.take_commands();
+    // Saving the display preferences must not lose the choice.
+    h.ctrl.save_ui_preferences();
+    h.ctrl.record_takes = false;
+    let store = take_store(&h);
+    h.ctrl.use_take_store(store.clone());
+    assert!(h.ctrl.record_takes);
+    assert!(sent_on(&h.audio));
+
+    h.ctrl.delete_all_local_data();
+    assert!(!h.ctrl.record_takes);
+    h.audio.take_commands();
+    h.ctrl.use_take_store(store);
+    assert!(!h.ctrl.record_takes);
+    assert!(!sent_on(&h.audio));
+}
+
+#[test]
+fn clearing_the_cache_keeps_takes() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    h.ctrl.clear_stem_cache();
+    assert!(take_store(&h).path(&id).is_some());
+}
+
+#[test]
+fn diagnostics_do_not_mention_takes() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    h.ctrl.export_redacted_diagnostics();
+    let report = h.ctrl.last_diagnostic_preview.clone().unwrap();
+    assert!(
+        !report.contains(&id) && !report.contains("take"),
+        "{report}"
+    );
+}
+
+// ---- Plan 14 Task 4: playing takes ----
+
+/// Does the I/O worker's part for every file waiting to be read.
+fn read_files(h: &mut TestHarness) {
+    for req in h.worker.take_decode_requests() {
+        if req.cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        let event = match decode_audio_file(&req.source_path) {
+            Ok(decoded) => WorkerEvent::DecodeCompleted {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                decoded: Box::new(decoded),
+                seek_sec: req.seek_sec,
+            },
+            Err(e) => WorkerEvent::DecodeFailed {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                error: e.to_string(),
+            },
+        };
+        h.worker.push_event(event);
+    }
+    h.ctrl.poll_background_events();
+}
+
+/// Lengths of the takes sent to the audio engine, and whether one was stopped last.
+fn sent_takes(h: &TestHarness) -> (Vec<usize>, bool) {
+    let commands = h.audio.take_commands();
+    let played = commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::PlayTake { samples, .. } => Some(samples.len()),
+            _ => None,
+        })
+        .collect();
+    let stopped = commands.iter().any(|c| matches!(c, AudioCommand::StopTake));
+    (played, stopped)
+}
+
+#[test]
+fn playing_a_take_pauses_the_song() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 3, 1.0);
+    h.ctrl.poll_background_events();
+    h.audio.take_commands();
+
+    h.ctrl.play_take(&id);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::Pause))
+    );
+    read_files(&mut h);
+    let commands = h.audio.take_commands();
+    let Some(AudioCommand::PlayTake {
+        sample_rate_hz,
+        samples,
+    }) = commands.last()
+    else {
+        panic!("take not played");
+    };
+    assert_eq!(*sample_rate_hz, TAKE_RATE);
+    assert_eq!(samples.len(), 40);
+    assert!((samples[0] - 0.5).abs() < 1e-3);
+
+    h.ctrl.stop_take();
+    assert!(sent_takes(&h).1);
+    h.ctrl.play_take("no-such-attempt");
+    assert!(h.worker.take_decode_requests().is_empty());
+}
+
+#[test]
+fn a_take_and_a_track_load_do_not_disturb_each_other() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    let track = h.ctrl.track_items[0].track.id.clone();
+    let song_sec = h.ctrl.loaded_track.as_ref().unwrap().duration_sec;
+    h.audio.take_commands();
+
+    h.ctrl.open_track_for_practice(&track, None);
+    h.ctrl.play_take(&id);
+    assert!(h.ctrl.loading_track_id.is_some());
+    read_files(&mut h);
+
+    assert!(h.ctrl.loading_track_id.is_none(), "the track still opened");
+    let commands = h.audio.take_commands();
+    let loaded: Vec<f64> = commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::LoadSource(s) => Some(s.duration_sec()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(loaded.len(), 1);
+    assert!(
+        (loaded[0] - song_sec).abs() < 0.01,
+        "the song, not the take"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::PlayTake { .. }))
+    );
+}
+
+#[test]
+fn starting_something_else_cancels_a_take_still_loading() {
+    type Start = fn(&mut AppController, &str);
+    let starts: [(&str, Start); 4] = [
+        ("open", |c, t| c.open_track_for_practice(t, None)),
+        ("play", |c, _| c.play()),
+        ("restart", |c, _| c.restart_phrase()),
+        ("stop", |c, _| c.stop_take()),
+    ];
+    for (what, start) in starts {
+        let mut h = take_harness();
+        let id = record_a_take(&mut h, 2);
+        let track = h.ctrl.track_items[0].track.id.clone();
+        h.ctrl.play_take(&id);
+        start(&mut h.ctrl, &track);
+        h.audio.take_commands();
+        // The worker may have finished reading before it saw the cancellation.
+        for req in h.worker.take_decode_requests() {
+            let decoded = decode_audio_file(&req.source_path).unwrap();
+            h.worker.push_event(WorkerEvent::DecodeCompleted {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                decoded: Box::new(decoded),
+                seek_sec: None,
+            });
+        }
+        h.ctrl.poll_background_events();
+        assert!(sent_takes(&h).0.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn deleting_a_playing_take_stops_it() {
+    let mut h = take_harness();
+    let first = record_a_take(&mut h, 2);
+    let second = record_a_take(&mut h, 3);
+    h.ctrl.play_take(&second);
+    read_files(&mut h);
+    h.audio.take_commands();
+
+    h.ctrl.delete_take(&first);
+    assert!(!sent_takes(&h).1, "another take plays on");
+    h.ctrl.delete_attempt(&second);
+    assert!(sent_takes(&h).1);
+}
+
+#[test]
+fn a_take_that_cannot_be_read_says_so() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    std::fs::write(take_store(&h).path(&id).unwrap(), b"not audio").unwrap();
+    h.ctrl.play_take(&id);
+    read_files(&mut h);
+    assert!(sent_takes(&h).0.is_empty());
+    let error = h.ctrl.last_error.clone().unwrap_or_default();
+    assert!(error.starts_with("Failed to read the recording"), "{error}");
+    assert!(h.ctrl.loaded_track.is_some(), "the song stays open");
+}
+
+// ---- Plan 14: findings from the security review ----
+
+#[cfg(unix)]
+#[test]
+fn delete_all_does_not_claim_success_while_a_recording_remains() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    record_a_take(&mut h, 2);
+    let folder = h._tmp.path().join("takes");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    h.ctrl.delete_all_local_data();
+    set_mode(0o755);
+
+    assert_eq!(take_files(&h), 1, "the folder could not be changed");
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("ecordings could not be deleted"),
+        "{banner}"
+    );
+
+    h.ctrl.delete_all_local_data();
+    assert_eq!(take_files(&h), 0);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("All local Rusty Voice data deleted.")
+    );
+}
+
+#[test]
+fn delete_all_without_a_take_store_forgets_the_choice_and_says_takes_were_not_checked() {
+    let mut h = TestHarness::new();
+    let mut prefs = h.ctrl.db.load_ui_preferences().unwrap();
+    prefs.record_takes = true;
+    h.ctrl.db.save_ui_preferences(&prefs).unwrap();
+
+    h.ctrl.delete_all_local_data();
+
+    assert!(!h.ctrl.db.load_ui_preferences().unwrap().record_takes);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("ecordings could not be deleted"),
+        "{banner}"
+    );
+}
+
+/// What one singer sang must never be scored or recorded as another's (HIS-01, PRO-01).
+#[test]
+fn changing_singer_mid_pass_discards_what_was_sung() {
+    type Change = fn(&mut AppController, String);
+    let changes: [(&str, Change); 3] = [
+        ("switch", |c, other| c.switch_profile(other)),
+        ("add", |c, _| c.add_profile("Third")),
+        ("delete", |c, _| c.delete_active_profile()),
+    ];
+    for (what, change) in changes {
+        let mut h = take_harness();
+        let first = h.ctrl.active_profile_id.clone();
+        h.ctrl.add_profile("Second");
+        let second = h.ctrl.active_profile_id.clone();
+        h.ctrl.switch_profile(first.clone());
+        sing_with_audio(&mut h, 2, &[0.5; 40]);
+
+        change(&mut h.ctrl, second);
+        assert_ne!(h.ctrl.active_profile_id, first);
+        // The rest of the pass belongs to neither singer.
+        push_take_audio(&h, 2, 1_040, &[0.5; 40]);
+        push_sung_frames(&h, 2, 1.0, 0.0, 2.5);
+        h.ctrl.poll_background_events();
+        h.ctrl.pause();
+
+        assert!(h.worker.take_save_requests().is_empty(), "{what}");
+        assert!(h.ctrl.db.attempt_ids().unwrap().is_empty(), "{what}");
+
+        sing_with_audio(&mut h, 3, &[0.5; 40]);
+        h.ctrl.pause();
+        assert_eq!(h.worker.take_save_requests().len(), 1, "{what}: next pass");
+    }
+
+    // Choosing the singer who is already active changes nothing.
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests().len(), 1);
+}
+
+#[test]
+fn delete_all_waits_for_a_recording_still_being_written() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    h.ctrl.delete_all_local_data();
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("still being finished"), "{banner}");
+
+    write_takes(&mut h);
+    assert_eq!(take_files(&h), 0);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("All local Rusty Voice data deleted.")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_all_does_not_claim_success_while_the_stem_cache_remains() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    let folder = h._tmp.path().join("stems");
+    std::fs::write(folder.join("song.rvstem"), b"stem").unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o555);
+    h.ctrl.delete_all_local_data();
+    set_mode(0o755);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("stem cache could not be"), "{banner}");
+}
+
+const DELETED: Option<&str> = Some("All local Rusty Voice data deleted.");
+
+/// An import that is still scanning must not bring songs back after everything is deleted.
+#[test]
+fn delete_all_ignores_an_import_still_scanning() {
+    let mut h = take_harness();
+    let wav = h.make_wav("late.wav", 220.0, 1.0);
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let late = h.worker.take_import_requests().remove(0);
+    h.ctrl.delete_all_local_data();
+    assert!(late.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!h.ctrl.import_in_progress);
+
+    // The scan had already finished when it was cancelled.
+    let batch = scan_and_probe_paths(&late.paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: late.request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    assert!(h.ctrl.track_items.is_empty());
+    assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+
+    // Importing afterwards works as usual.
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let next = h.worker.take_import_requests().remove(0);
+    let batch = scan_and_probe_paths(&next.paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: next.request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.track_items.len(), 1);
+}
+
+/// An analysis can pass its last cancellation check just before it stores the separated
+/// vocals, so they may appear after the cache was cleared.
+#[test]
+fn delete_all_removes_stems_from_an_analysis_that_was_finishing() {
+    let mut h = take_harness();
+    let track = h.ctrl.track_items[0].track.clone();
+    h.ctrl
+        .enqueue_analysis(&track, rusty_voice_analysis::AnalysisInputMode::FullMix, 1);
+    h.ctrl.pump_analysis_queue();
+    let job = h.worker.take_analysis_requests().remove(0);
+    h.ctrl.delete_all_local_data();
+    assert!(job.cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(banner.contains("still being finished"), "{banner}");
+
+    let stems = h._tmp.path().join("stems").join("late.rvstem");
+    std::fs::write(&stems, b"stem").unwrap();
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: job.job_id,
+        track_id: job.track_id,
+        result: Box::new(synthetic_analysis_for(Vec::new(), 44_100, 3.0)),
+        stem_cache_path: Some(stems.to_string_lossy().into_owned()),
+    });
+    h.ctrl.poll_background_events();
+    assert!(!stems.exists());
+    assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+}
+
+#[cfg(unix)]
+#[test]
+fn delete_all_reports_a_late_recording_that_could_not_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    h.ctrl.delete_all_local_data();
+    for request in h.worker.take_save_requests() {
+        h.worker.push_event(request.run());
+    }
+    let folder = h._tmp.path().join("takes");
+    let set_mode = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // The folder can be neither listed nor changed, so what is left is unknown.
+    set_mode(0o000);
+    h.ctrl.poll_background_events();
+    set_mode(0o755);
+    assert_eq!(take_files(&h), 1);
+    let banner = h.ctrl.status_banner.clone().unwrap();
+    assert!(
+        banner.contains("ecordings could not be deleted"),
+        "{banner}"
+    );
 }
