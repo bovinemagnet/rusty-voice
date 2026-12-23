@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use rusty_voice_analysis::{AnalysisInputMode, AnalysisResult};
 use rusty_voice_audio::{AudioCommand, AudioEngine, AudioEvent, DeviceInventory};
-use rusty_voice_library::{DecodedAudio, ScannedImportBatch};
+use rusty_voice_library::{DecodedAudio, ScannedImportBatch, TakeStore};
 use uuid::Uuid;
 
 /// Port for sending commands to and polling events from the audio engine.
@@ -65,6 +65,29 @@ pub struct DecodeRequest {
     pub cancel_flag: Arc<AtomicBool>,
 }
 
+/// Request to write the recording of a saved attempt (Plan 14).
+#[derive(Debug, Clone)]
+pub struct SaveTakeRequest {
+    pub store: TakeStore,
+    pub attempt_id: String,
+    pub sample_rate_hz: u32,
+    pub samples: Vec<i16>,
+}
+
+impl SaveTakeRequest {
+    /// Writes the take and reports how it went.
+    #[must_use]
+    pub fn run(self) -> WorkerEvent {
+        let saved = self
+            .store
+            .save(&self.attempt_id, self.sample_rate_hz, &self.samples);
+        WorkerEvent::TakeSaved {
+            attempt_id: self.attempt_id,
+            error: saved.err().map(|e| e.to_string()),
+        }
+    }
+}
+
 /// Events emitted from the background worker pool back to the controller.
 pub enum WorkerEvent {
     AnalysisProgress {
@@ -109,6 +132,10 @@ pub enum WorkerEvent {
         request_id: u64,
         track_id: String,
     },
+    TakeSaved {
+        attempt_id: String,
+        error: Option<String>,
+    },
 }
 
 /// Error returned when submitting work to a bounded worker channel fails.
@@ -123,6 +150,7 @@ pub trait WorkerPort: Send {
     fn submit_analysis(&self, req: AnalysisRequest) -> Result<(), WorkerSubmitError>;
     fn submit_import(&self, req: ImportRequest) -> Result<(), WorkerSubmitError>;
     fn submit_decode(&self, req: DecodeRequest) -> Result<(), WorkerSubmitError>;
+    fn submit_save_take(&self, req: SaveTakeRequest) -> Result<(), WorkerSubmitError>;
     fn poll_events(&self) -> Vec<WorkerEvent>;
     fn update_cache_budget(&self, budget_bytes: u64);
 }
@@ -263,6 +291,7 @@ struct FakeWorkerState {
     analysis_requests: Vec<AnalysisRequest>,
     import_requests: Vec<ImportRequest>,
     decode_requests: Vec<DecodeRequest>,
+    save_requests: Vec<SaveTakeRequest>,
     pending_events: VecDeque<WorkerEvent>,
     cache_budgets: Vec<u64>,
     reject_analysis_full: bool,
@@ -310,6 +339,12 @@ impl FakeWorkerHandle {
                 .expect("fake worker mutex")
                 .decode_requests,
         )
+    }
+
+    /// Takes the controller asked to have written.
+    #[must_use]
+    pub fn take_save_requests(&self) -> Vec<SaveTakeRequest> {
+        std::mem::take(&mut self.state.lock().expect("fake worker mutex").save_requests)
     }
 
     pub fn set_reject_analysis_full(&self, reject: bool) {
@@ -370,6 +405,15 @@ impl WorkerPort for FakeWorkerPort {
             .lock()
             .expect("fake worker mutex")
             .decode_requests
+            .push(req);
+        Ok(())
+    }
+
+    fn submit_save_take(&self, req: SaveTakeRequest) -> Result<(), WorkerSubmitError> {
+        self.state
+            .lock()
+            .expect("fake worker mutex")
+            .save_requests
             .push(req);
         Ok(())
     }

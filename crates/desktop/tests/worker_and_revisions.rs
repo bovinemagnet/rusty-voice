@@ -373,3 +373,39 @@ fn background_worker_drop_completes_cleanly_even_when_event_channel_is_saturated
         .recv_timeout(Duration::from_secs(3))
         .expect("BackgroundWorker::drop must not deadlock when bounded event channel is full");
 }
+
+/// Pausing and quitting at once must not lose the recording of a saved pass (Plan 14).
+#[test]
+fn a_take_waiting_when_the_app_quits_is_still_written() {
+    use rusty_voice_desktop::worker::BackgroundWorker;
+    use rusty_voice_desktop::{DecodeRequest, SaveTakeRequest, WorkerPort};
+    use rusty_voice_library::TakeStore;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let wav = write_demo_wav(&tmp, "busy.wav", 220.0);
+    let cache = StemCache::open(tmp.path().join("stems"), 16 * 1024 * 1024).unwrap();
+    let store = TakeStore::open(tmp.path().join("takes")).unwrap();
+    let worker = BackgroundWorker::spawn_with_bounds(cache, 1);
+    for id in 1..=3_u64 {
+        worker
+            .submit_decode(DecodeRequest {
+                request_id: id,
+                track_id: format!("t-{id}"),
+                source_path: wav.clone(),
+                seek_sec: None,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            })
+            .unwrap();
+    }
+    worker
+        .submit_save_take(SaveTakeRequest {
+            store: store.clone(),
+            attempt_id: "last".into(),
+            sample_rate_hz: 48_000,
+            samples: vec![1, 2, 3],
+        })
+        .unwrap();
+    drop(worker);
+    assert!(store.path("last").is_some());
+}

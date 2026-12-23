@@ -2,7 +2,7 @@
 //! audio commands/events, background workers, practice sessions, melody editing,
 //! and singer profiles without requiring an OS window or audio hardware (Plan 1).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +15,7 @@ use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventor
 use rusty_voice_library::{
     AttemptRecord, AttemptSettingsSnapshot, CalibrationRecord, DecodedAudio, LibraryDb,
     LibraryFilter, LibrarySort, PracticePreset, ReanalysisPublishMode, ScannedImportBatch,
-    StemCache, TrackAnalysisStatus, TrackListItem, TrackRecord, UiPreferences,
+    StemCache, TakeStore, TrackAnalysisStatus, TrackListItem, TrackRecord, UiPreferences,
     commit_scanned_batch, rescan_library,
 };
 use rusty_voice_scoring::{
@@ -33,7 +33,7 @@ use rusty_voice_transport::{
 use crate::piano_roll::{PianoRollViewState, TracePoint};
 use crate::ports::{
     AnalysisRequest, AudioPort, ClockPort, DecodeRequest, FilePickerPort, ImportRequest,
-    RfdFilePicker, SystemClock, WorkerEvent, WorkerPort,
+    RfdFilePicker, SaveTakeRequest, SystemClock, WorkerEvent, WorkerPort,
 };
 use crate::worker::BackgroundWorker;
 
@@ -55,6 +55,20 @@ pub enum SessionState {
     ActiveScoring,
     Paused,
     Interrupted,
+}
+
+/// Longest recording kept of one pass: about 58 MB in memory at 48 kHz (Plan 14).
+const MAX_TAKE_SEC: usize = 600;
+const TAKE_DROPPED: &str = "Some audio was missing, so this pass was saved without its recording.";
+const TAKE_NOT_WRITTEN: &str = "This pass was saved without its recording";
+
+/// Microphone audio of the pass being sung, held only while takes are recorded (Plan 14).
+struct PassTake {
+    sample_rate_hz: u32,
+    /// Capture frame expected next, to notice missing samples.
+    next_frame: i64,
+    samples: Vec<i16>,
+    has_gap: bool,
 }
 
 pub struct AppController {
@@ -129,6 +143,13 @@ pub struct AppController {
     pub last_finalized_generation_id: Option<u64>,
     pub live_trace: Vec<TracePoint>,
     pub pass_samples: Vec<SingerSample>,
+    /// Whether each saved pass keeps its recording; change it with `set_record_takes`.
+    pub record_takes: bool,
+    take_store: Option<TakeStore>,
+    pass_take: Option<PassTake>,
+    /// Attempts with a written take, so drawing the history reads no files.
+    takes: HashSet<String>,
+    takes_bytes: u64,
     leakage_samples: Vec<SingerSample>,
     pub pass_faults: Vec<AttemptFault>,
     pub last_score_summary: Option<PhraseScoreSummary>,
@@ -168,20 +189,8 @@ impl AppController {
         let data_dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("rusty-voice");
-        let db_path = data_dir.join("library.sqlite");
         let cache_dir = data_dir.join("disposable_stem_cache");
-
-        let mut startup_err = None;
-        let db = match LibraryDb::open(&db_path) {
-            Ok(db) => db,
-            Err(e) => {
-                startup_err = Some(format!(
-                    "Failed to open library database at {}: {e}. Running with temporary session storage.",
-                    db_path.display()
-                ));
-                LibraryDb::open_in_memory().expect("failed to open fallback SQLite")
-            }
-        };
+        let (db, takes, startup_err) = open_storage(&data_dir);
         let stem_cache =
             StemCache::open(cache_dir, 512 * 1024 * 1024).expect("failed to initialize stem cache");
         let audio = Box::new(rusty_voice_audio::AudioEngine::spawn());
@@ -189,6 +198,9 @@ impl AppController {
         let clock = Box::new(SystemClock);
 
         let mut ctrl = Self::new_with_ports(db, stem_cache, audio, worker, clock);
+        if let Some(store) = takes {
+            ctrl.use_take_store(store);
+        }
         if startup_err.is_some() {
             ctrl.last_error = startup_err;
         }
@@ -351,6 +363,11 @@ impl AppController {
             last_finalized_generation_id: None,
             live_trace: Vec::new(),
             pass_samples: Vec::new(),
+            record_takes: false,
+            take_store: None,
+            pass_take: None,
+            takes: HashSet::new(),
+            takes_bytes: 0,
             leakage_samples: Vec::new(),
             pass_faults: Vec::new(),
             last_score_summary: None,
@@ -705,6 +722,7 @@ impl AppController {
                     self.loaded_raw_contour.clear();
                     self.session_state = SessionState::Idle;
                 }
+                self.remove_orphaned_takes();
                 self.refresh_library();
             }
             Err(e) => {
@@ -907,7 +925,7 @@ impl AppController {
         self.audition_vocal_only = false;
         self.active_loop = None;
         self.live_trace.clear();
-        self.pass_samples.clear();
+        self.discard_pass();
         self.leakage_samples.clear();
         self.pass_faults.clear();
         self.last_score_summary = None;
@@ -1084,7 +1102,7 @@ impl AppController {
             return;
         }
         self.octave_shift = clamped;
-        self.pass_samples.clear();
+        self.discard_pass();
         let moved_semitones = 12.0 * f64::from(clamped - previous);
         self.piano_roll.view_low_midi += moved_semitones;
         self.piano_roll.view_high_midi += moved_semitones;
@@ -1223,6 +1241,8 @@ impl AppController {
     ///
     /// Returns the summary produced by this call, or `None` when nothing was scored.
     pub fn finalize_pass_score(&mut self, persist: bool) -> Option<PhraseScoreSummary> {
+        // Kept only if this pass is saved below.
+        let take = self.pass_take.take();
         // Never score or persist in ListenOnly mode (PRA-02, Plan 1 & 2).
         if self.telemetry.mode == PracticeMode::ListenOnly {
             return None;
@@ -1326,6 +1346,9 @@ impl AppController {
                 match self.db.list_attempts(&self.active_profile_id, &track.id) {
                     Ok(attempts) => self.track_attempts = attempts,
                     Err(e) => self.record_error("Saved attempt but failed to reload history", e),
+                }
+                if let Some(take) = take {
+                    self.save_take(attempt.id, take, !faults.is_empty());
                 }
             }
         }
@@ -1465,6 +1488,7 @@ impl AppController {
             self.record_error("Failed to delete saved attempt", e);
             return;
         }
+        self.remove_orphaned_takes();
         if let Some(track) = &self.loaded_track {
             match self.db.list_attempts(&self.active_profile_id, &track.id) {
                 Ok(attempts) => self.track_attempts = attempts,
@@ -1473,13 +1497,163 @@ impl AppController {
         }
     }
 
+    // --- Take recording (Plan 14) ---
+
+    /// Makes take recording available, keeping takes in `store`. Takes whose attempt is
+    /// gone are removed, and the singer's saved choice is applied.
+    pub fn use_take_store(&mut self, store: TakeStore) {
+        self.take_store = Some(store);
+        self.remove_orphaned_takes();
+        if self.db.load_ui_preferences().is_ok_and(|p| p.record_takes) {
+            self.record_takes = true;
+            self.audio.send(AudioCommand::SetTakeRecording(true));
+        }
+    }
+
+    /// Why takes cannot be recorded, or `None` when they can.
+    #[must_use]
+    pub const fn take_recording_unavailable_reason(&self) -> Option<&'static str> {
+        if self.take_store.is_some() {
+            None
+        } else {
+            Some("Takes cannot be recorded because local storage could not be opened.")
+        }
+    }
+
+    /// Chooses whether each saved pass keeps its recording, and remembers the choice.
+    /// Turning it off mid-pass discards what was held.
+    pub fn set_record_takes(&mut self, on: bool) {
+        if self.take_store.is_none() {
+            return;
+        }
+        self.record_takes = on;
+        self.pass_take = None;
+        self.audio.send(AudioCommand::SetTakeRecording(on));
+        self.save_ui_preferences();
+    }
+
+    /// Whether the attempt has a recording that is ready to play.
+    #[must_use]
+    pub fn has_take(&self, attempt_id: &str) -> bool {
+        self.takes.contains(attempt_id)
+    }
+
+    /// Space used by all takes.
+    #[must_use]
+    pub const fn takes_bytes(&self) -> u64 {
+        self.takes_bytes
+    }
+
+    /// Deletes an attempt's recording and keeps its score.
+    pub fn delete_take(&mut self, attempt_id: &str) {
+        let Some(store) = &self.take_store else {
+            return;
+        };
+        if let Err(e) = store.delete(attempt_id) {
+            self.record_error("Failed to delete the recording", e);
+        }
+        self.refresh_takes();
+    }
+
+    /// Adds microphone audio to the current pass's take.
+    fn collect_take(
+        &mut self,
+        generation_id: u64,
+        sample_rate_hz: u32,
+        start_frame: i64,
+        samples: &[f32],
+    ) {
+        if !self.record_takes
+            || generation_id != self.current_generation_id
+            || self.last_finalized_generation_id == Some(generation_id)
+        {
+            return;
+        }
+        let take = self.pass_take.get_or_insert_with(|| PassTake {
+            sample_rate_hz,
+            next_frame: start_frame,
+            samples: Vec::new(),
+            has_gap: false,
+        });
+        take.has_gap |= take.next_frame != start_frame || take.sample_rate_hz != sample_rate_hz;
+        take.next_frame = start_frame + samples.len() as i64;
+        let room = (MAX_TAKE_SEC * sample_rate_hz as usize).saturating_sub(take.samples.len());
+        take.samples.extend(
+            samples
+                .iter()
+                .take(room)
+                .map(|s| (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16),
+        );
+    }
+
+    /// Hands the recording of a saved attempt to the I/O worker.
+    fn save_take(&mut self, attempt_id: String, take: PassTake, had_fault: bool) {
+        let Some(store) = self.take_store.clone() else {
+            return;
+        };
+        if take.has_gap || had_fault {
+            self.status_banner = Some(TAKE_DROPPED.into());
+            return;
+        }
+        let request = SaveTakeRequest {
+            store,
+            attempt_id,
+            sample_rate_hz: take.sample_rate_hz,
+            samples: take.samples,
+        };
+        if let Err(e) = self.worker.submit_save_take(request) {
+            self.record_error(TAKE_NOT_WRITTEN, format!("{e:?}"));
+        }
+    }
+
+    fn finish_saving_take(&mut self, attempt_id: &str, error: Option<String>) {
+        if let Some(e) = error {
+            self.record_error(TAKE_NOT_WRITTEN, e);
+        }
+        // The attempt may have been deleted while its take was being written.
+        if matches!(self.db.get_attempt(attempt_id), Ok(None)) {
+            self.delete_take(attempt_id);
+        } else {
+            self.refresh_takes();
+        }
+    }
+
+    /// Removes takes whose attempt is no longer in the library. Nothing is removed when
+    /// the attempts cannot be read, because every take would then look orphaned.
+    fn remove_orphaned_takes(&mut self) {
+        let Some(store) = &self.take_store else {
+            return;
+        };
+        let removed = match self.db.attempt_ids() {
+            Ok(ids) => store.retain(&ids).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = removed {
+            self.record_error("Failed to delete recordings that are no longer needed", e);
+        }
+        self.refresh_takes();
+    }
+
+    fn refresh_takes(&mut self) {
+        if let Some(store) = &self.take_store {
+            self.takes = store.attempt_ids().unwrap_or_default();
+            self.takes_bytes = store.total_bytes();
+        }
+    }
+
+    /// Forgets what the singer has sung so far in this pass.
+    fn discard_pass(&mut self) {
+        self.pass_samples.clear();
+        self.pass_take = None;
+    }
+
     /// Persists accessibility/display preferences across restarts (Plan 4).
     pub fn save_ui_preferences(&mut self) {
         let prefs = UiPreferences {
             reduced_motion: self.piano_roll.reduced_motion,
             high_contrast: self.piano_roll.high_contrast,
             label_scale: self.piano_roll.label_scale,
-            record_takes: false,
+            record_takes: self.record_takes,
         };
         if let Err(e) = self.db.save_ui_preferences(&prefs) {
             self.record_error("Failed to persist accessibility preferences", e);
@@ -1581,7 +1755,7 @@ impl AppController {
         self.status_banner = Some(message + " Save Revision to keep them.");
         self.midi_parts.clear();
         self.piano_roll.selected_note_id = None;
-        self.pass_samples.clear();
+        self.discard_pass();
     }
 
     /// Lines an imported melody up with the recording: its first note moves to the
@@ -1593,7 +1767,7 @@ impl AppController {
             .as_mut()
             .is_some_and(|ed| ed.start_at(playhead_sec))
         {
-            self.pass_samples.clear();
+            self.discard_pass();
         }
     }
 
@@ -1741,6 +1915,7 @@ impl AppController {
             self.record_error("Failed to delete singer profile", e);
             return;
         }
+        self.remove_orphaned_takes();
         self.profiles.retain(|p| p.id != del_id);
         self.active_profile_id = self.profiles[0].id.clone();
         self.sync_manual_range_fields();
@@ -2020,6 +2195,8 @@ impl AppController {
             self.record_error("Failed to delete local database records", e);
             return;
         }
+        self.remove_orphaned_takes();
+        self.set_record_takes(false);
         if let Err(e) = self.stem_cache.clear() {
             self.record_error("Deleted DB records but failed to clear stem cache", e);
         }
@@ -2222,6 +2399,9 @@ impl AppController {
                     self.session_state = SessionState::Idle;
                     self.record_error("Failed to open audio file", error);
                 }
+                WorkerEvent::TakeSaved { attempt_id, error } => {
+                    self.finish_saving_take(&attempt_id, error);
+                }
                 WorkerEvent::DecodeCancelled {
                     request_id,
                     track_id: _,
@@ -2253,7 +2433,7 @@ impl AppController {
                         self.current_generation_id = tel.generation_id;
                         self.last_finalized_generation_id = None;
                         self.live_trace.clear();
-                        self.pass_samples.clear();
+                        self.discard_pass();
                         self.leakage_samples.clear();
                         self.pass_faults.clear();
                     }
@@ -2412,12 +2592,17 @@ impl AppController {
                     self.current_generation_id = new_generation_id;
                     self.last_finalized_generation_id = None;
                     self.live_trace.clear();
-                    self.pass_samples.clear();
+                    self.discard_pass();
                     self.leakage_samples.clear();
                     self.pass_faults.clear();
                     self.advance_progressive_tempo(finished.as_ref(), true);
                 }
-                AudioEvent::TakeAudio { .. } => {}
+                AudioEvent::TakeAudio {
+                    generation_id,
+                    sample_rate_hz,
+                    start_frame,
+                    samples,
+                } => self.collect_take(generation_id, sample_rate_hz, start_frame, &samples),
                 AudioEvent::CalibrationCompleted(res) => {
                     self.calibration_status_msg = Some(res.reason.clone());
                     if res.accepted
@@ -2462,10 +2647,40 @@ impl AppController {
                     }
                     self.live_trace.clear();
                     self.monitoring_enabled_ui = false;
-                    self.status_banner = Some(reason);
+                    // The overrun is the news; add what happened to the recording, if anything.
+                    self.status_banner = Some(match self.status_banner.take() {
+                        Some(note) if note == TAKE_DROPPED => format!("{reason} {note}"),
+                        _ => reason,
+                    });
                 }
             }
         }
+    }
+}
+
+/// Opens the library and the folder of takes in `data_dir`, with any problem to report.
+///
+/// If the database cannot be opened the app runs on temporary storage, and gets no take
+/// folder: with no attempts to match, every existing take would look orphaned (Plan 14).
+pub fn open_storage(data_dir: &Path) -> (LibraryDb, Option<TakeStore>, Option<String>) {
+    let db_path = data_dir.join("library.sqlite");
+    match LibraryDb::open(&db_path) {
+        Ok(db) => match TakeStore::open(data_dir.join("takes")) {
+            Ok(takes) => (db, Some(takes), None),
+            Err(e) => (
+                db,
+                None,
+                Some(format!("Failed to open the folder of takes: {e}")),
+            ),
+        },
+        Err(e) => (
+            LibraryDb::open_in_memory().expect("failed to open fallback SQLite"),
+            None,
+            Some(format!(
+                "Failed to open library database at {}: {e}. Running with temporary session storage.",
+                db_path.display()
+            )),
+        ),
     }
 }
 
