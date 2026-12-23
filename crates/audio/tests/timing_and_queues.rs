@@ -1209,3 +1209,33 @@ fn a_playing_take_counts_as_a_reference_tone() {
     let t = latest_telemetry(&events).expect("telemetry");
     assert!(!t.take_playing && !t.reference_tone_active);
 }
+
+/// A tone, exercise or calibration needs the output to itself.
+#[test]
+fn a_tone_or_calibration_stops_a_take() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    let tone = AudioCommand::TriggerReferenceTone {
+        midi: 57.0,
+        duration_sec: 0.5,
+    };
+    for (name, sound) in [
+        ("reference tone", tone),
+        ("test tone", AudioCommand::TriggerTestTone),
+        ("calibration", AudioCommand::StartLoopbackCalibration),
+    ] {
+        core.handle_command(
+            AudioCommand::PlayTake {
+                sample_rate_hz: 48_000,
+                samples: vec![0.5; 480_000].into(),
+            },
+            &mut events,
+        );
+        core.handle_command(sound, &mut events);
+        core.step(&mut events, true);
+        let t = latest_telemetry(&events).expect("telemetry");
+        assert!(!t.take_playing, "{name}");
+    }
+}

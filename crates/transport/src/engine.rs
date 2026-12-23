@@ -534,6 +534,7 @@ impl TransportEngine {
         duration_sec: f64,
         output_sample_rate_hz: u32,
     ) {
+        self.stop_take();
         self.reference_tone = Some(ReferenceTone::for_midi(
             midi,
             duration_sec,
@@ -542,7 +543,7 @@ impl TransportEngine {
     }
 
     /// Plays a mono recording over the output, at the master volume, until it ends or the
-    /// song starts (Plan 14).
+    /// song or another sound starts (Plan 14).
     pub fn play_take(&mut self, sample_rate_hz: u32, samples: Arc<[f32]>) {
         self.take = Some(TakePlayback {
             sample_rate_hz,

@@ -182,7 +182,7 @@ pub enum AudioCommand {
     SetManualOffsetMs(f64),
     /// Send the microphone samples of each scored pass to the app (off by default, Plan 14).
     SetTakeRecording(bool),
-    /// Play a mono recording until it ends or the song starts (Plan 14).
+    /// Play a mono recording until it ends or another sound starts (Plan 14).
     PlayTake {
         sample_rate_hz: u32,
         samples: Arc<[f32]>,
@@ -793,6 +793,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             } => self.transport.play_take(sample_rate_hz, samples),
             AudioCommand::StopTake => self.transport.stop_take(),
             AudioCommand::StartLoopbackCalibration => {
+                self.transport.stop_take();
                 if let (Some(out_sr), Some(in_sr)) = (
                     self.active_output.as_ref().map(|o| o.sample_rate_hz),
                     self.active_input.as_ref().map(|i| i.sample_rate_hz),

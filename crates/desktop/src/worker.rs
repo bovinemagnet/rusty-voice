@@ -70,7 +70,7 @@ impl BackgroundWorker {
                 while let Ok(req) = analysis_rx.recv() {
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
@@ -83,7 +83,7 @@ impl BackgroundWorker {
                     }) {
                         Ok(d) => d,
                         Err(DecodeError::Cancelled) => {
-                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                                 job_id: req.job_id,
                                 track_id: req.track_id,
                             });
@@ -106,7 +106,7 @@ impl BackgroundWorker {
 
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
@@ -154,7 +154,7 @@ impl BackgroundWorker {
                     let (result, stems_opt) = match analysis_out {
                         Ok(pair) => pair,
                         Err(AnalysisError::Cancelled) => {
-                            let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                            let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                                 job_id: req.job_id,
                                 track_id: req.track_id,
                             });
@@ -177,7 +177,7 @@ impl BackgroundWorker {
 
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
-                        let _ = a_ev_tx.try_send(WorkerEvent::AnalysisCancelled {
+                        let _ = a_ev_tx.send(WorkerEvent::AnalysisCancelled {
                             job_id: req.job_id,
                             track_id: req.track_id,
                         });
