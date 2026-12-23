@@ -12,6 +12,7 @@ use rusty_voice_analysis::{
     MidiPart, ReanalysisReview, read_midi_parts, write_midi,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventory, MicStatus};
+use rusty_voice_library::db::DbError;
 use rusty_voice_library::{
     AttemptRecord, AttemptSettingsSnapshot, CalibrationRecord, DecodedAudio, ImportFailure,
     LibraryDb, LibraryFilter, LibrarySort, PracticePreset, ReanalysisPublishMode,
@@ -499,8 +500,9 @@ impl AppController {
 
     /// Refreshes library items from SQLite; on read error, keeps the last good
     /// in-memory list and surfaces an actionable error instead of clearing it (Plan 1).
+    /// Reads the whole library again, melodies included, which is slow for a large one.
+    /// When only one track has changed, use `refresh_track`.
     pub fn refresh_library(&mut self) {
-        let comfortable = self.active_profile().and_then(|p| p.comfortable_range);
         let tracks = match self.db.list_tracks() {
             Ok(t) => t,
             Err(e) => {
@@ -508,27 +510,61 @@ impl AppController {
                 return;
             }
         };
-        let mut items = Vec::with_capacity(tracks.len());
-        for t in tracks {
-            let notes = match self.db.get_latest_melody_revision(&t.id) {
-                Ok(rev) => rev.map(|r| r.notes),
-                Err(e) => {
-                    self.record_error("Failed to read melody revision", e);
-                    None
-                }
-            };
-            let range_summary = notes.as_deref().map(compute_range_summary);
-            let fit_summary = notes
-                .as_deref()
-                .zip(comfortable)
-                .map(|(n, r)| compute_fit_summary(n, r));
-            items.push(TrackListItem {
-                track: t,
-                range_summary,
-                fit_summary,
-            });
+        self.track_items = tracks.into_iter().map(|t| self.list_item(t)).collect();
+    }
+
+    /// Reads one track again and updates only its row (Plan 17).
+    fn refresh_track(&mut self, track_id: &str) {
+        let track = match self.db.get_track(track_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                self.track_items.retain(|i| i.track.id != track_id);
+                return;
+            }
+            Err(e) => {
+                self.record_error("Failed to load library track", e);
+                return;
+            }
+        };
+        match self.track_items.iter().position(|i| i.track.id == track_id) {
+            Some(at) => self.track_items[at] = self.list_item(track),
+            // The library could not be read earlier.
+            None => self.refresh_library(),
         }
-        self.track_items = items;
+    }
+
+    fn list_item(&mut self, track: TrackRecord) -> TrackListItem {
+        let comfortable = self.active_profile().and_then(|p| p.comfortable_range);
+        let notes = match self.db.get_latest_melody_revision(&track.id) {
+            Ok(rev) => rev.map(|r| r.notes),
+            Err(e) => {
+                self.record_error("Failed to read melody revision", e);
+                None
+            }
+        };
+        let range_summary = notes.as_deref().map(compute_range_summary);
+        let fit_summary = notes
+            .as_deref()
+            .zip(comfortable)
+            .map(|(n, r)| compute_fit_summary(n, r));
+        TrackListItem {
+            track,
+            range_summary,
+            fit_summary,
+        }
+    }
+
+    /// Stores a track's status and shows it in the list.
+    fn set_track_status(
+        &mut self,
+        track_id: &str,
+        status: TrackAnalysisStatus,
+    ) -> Result<(), DbError> {
+        self.db.set_track_analysis_status(track_id, status)?;
+        if let Some(item) = self.track_items.iter_mut().find(|i| i.track.id == track_id) {
+            item.track.analysis_status = status;
+        }
+        Ok(())
     }
 
     pub fn enqueue_analysis(
@@ -537,10 +573,7 @@ impl AppController {
         mode: AnalysisInputMode,
         priority: u32,
     ) {
-        if let Err(e) = self
-            .db
-            .set_track_analysis_status(&track.id, TrackAnalysisStatus::Queued)
-        {
+        if let Err(e) = self.set_track_status(&track.id, TrackAnalysisStatus::Queued) {
             self.record_error("Failed to mark track as queued", e);
             return;
         }
@@ -587,7 +620,7 @@ impl AppController {
         if let Err(e) = self.db.restore_track_analysis_status(track_id) {
             self.record_error("Failed to reset cancelled track status", e);
         }
-        self.refresh_library();
+        self.refresh_track(track_id);
     }
 
     /// Marks the job as failed. It can be retried, and is queued again after a restart.
@@ -599,7 +632,7 @@ impl AppController {
         {
             self.record_error("Failed to persist failed analysis status", e);
         }
-        self.refresh_library();
+        self.refresh_track(track_id);
     }
 
     /// Clears a finished job, once its result is stored.
@@ -612,10 +645,7 @@ impl AppController {
 
     pub fn retry_job(&mut self, track_id: &str) {
         if self.analysis_queue.retry(track_id) {
-            if let Err(e) = self
-                .db
-                .set_track_analysis_status(track_id, TrackAnalysisStatus::Queued)
-            {
+            if let Err(e) = self.set_track_status(track_id, TrackAnalysisStatus::Queued) {
                 self.record_error("Failed to update retried track status", e);
             }
             if let Some(job) = self
@@ -664,9 +694,7 @@ impl AppController {
                     self.cancel_flags.insert(track.id.clone(), flag);
                     self.active_job_tokens.insert(track.id.clone(), job_id);
                     self.running_analyses.insert(job_id);
-                    if let Err(e) = self
-                        .db
-                        .set_track_analysis_status(&track.id, TrackAnalysisStatus::Analysing)
+                    if let Err(e) = self.set_track_status(&track.id, TrackAnalysisStatus::Analysing)
                     {
                         self.record_error("Failed to update analysing status", e);
                     }
@@ -2602,7 +2630,7 @@ impl AppController {
                                         .into(),
                                 );
                             }
-                            self.refresh_library();
+                            self.refresh_track(&track_id);
                             continue;
                         }
                     }
@@ -2627,7 +2655,7 @@ impl AppController {
                             self.record_error("Failed to save analysis result", e);
                         }
                     }
-                    self.refresh_library();
+                    self.refresh_track(&track_id);
                 }
                 WorkerEvent::AnalysisFailed {
                     job_id,

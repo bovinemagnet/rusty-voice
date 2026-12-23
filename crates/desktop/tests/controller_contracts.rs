@@ -19,7 +19,8 @@ use rusty_voice_desktop::{
 };
 use rusty_voice_fixtures::{smf_bytes, synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::{
-    LibraryDb, StemCache, TakeStore, TrackAnalysisStatus, decode_audio_file, scan_and_probe_paths,
+    LibraryDb, StemCache, TakeStore, TrackAnalysisStatus, TrackListItem, decode_audio_file,
+    scan_and_probe_paths,
 };
 use rusty_voice_pitch::PitchEstimate;
 use rusty_voice_scoring::{
@@ -3181,4 +3182,149 @@ fn delete_all_stops_every_import_and_ignores_what_they_had_read() {
     assert!(h.ctrl.track_items.is_empty());
     assert!(h.ctrl.db.list_tracks().unwrap().is_empty());
     assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+}
+
+// --- Plan 17: updating one track's row ---
+
+/// The list must be what reading the whole library again would show. Leaves the list as
+/// it was, so that a stale row is not repaired by checking it.
+fn assert_list_is_current(h: &mut TestHarness, after: &str) {
+    let shown = h.ctrl.track_items.clone();
+    h.ctrl.refresh_library();
+    let current = std::mem::replace(&mut h.ctrl.track_items, shown);
+    assert_eq!(
+        format!("{:#?}", h.ctrl.track_items),
+        format!("{current:#?}"),
+        "{after}"
+    );
+}
+
+/// Imports this many tracks and starts analysing one of them.
+fn import_tracks(h: &mut TestHarness, count: u8) {
+    let paths: Vec<_> = (0..count)
+        .map(|n| {
+            let name = format!("{}.wav", char::from(b'a' + n));
+            h.make_wav(&name, 200.0 + 10.0 * f64::from(n), 0.5)
+        })
+        .collect();
+    h.ctrl
+        .commit_import_batch(scan_and_probe_paths(&paths, &AtomicBool::new(false)));
+    h.ctrl.pump_analysis_queue();
+}
+
+fn row<'a>(h: &'a TestHarness, track_id: &str) -> &'a TrackListItem {
+    let mut items = h.ctrl.track_items.iter();
+    items.find(|i| i.track.id == track_id).unwrap()
+}
+
+/// Ends the running analysis with a melody of one note, and returns its track's ID.
+fn finish_next_analysis(h: &mut TestHarness, midi: f64) -> String {
+    let job = h.worker.take_analysis_requests().remove(0);
+    let note = NoteEvent::new(1, 0.1, 0.4, 44_100, midi, ConfidenceClass::Reliable, 0.95);
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: job.job_id,
+        track_id: job.track_id.clone(),
+        result: Box::new(synthetic_analysis_for(vec![note], 44_100, 0.5)),
+        stem_cache_path: None,
+    });
+    h.ctrl.poll_background_events();
+    job.track_id
+}
+
+/// Fails the running analysis, and returns its track's ID.
+fn fail_next_analysis(h: &mut TestHarness) -> String {
+    let job = h.worker.take_analysis_requests().remove(0);
+    h.worker.push_event(WorkerEvent::AnalysisFailed {
+        job_id: job.job_id,
+        track_id: job.track_id.clone(),
+        error: "no melody".into(),
+    });
+    h.ctrl.poll_background_events();
+    job.track_id
+}
+
+/// The track being analysed.
+fn running_track(h: &TestHarness) -> String {
+    let mut jobs = h.ctrl.analysis_queue.jobs().iter();
+    let running = jobs.find(|j| matches!(j.state, AnalysisJobState::Running { .. }));
+    running.unwrap().track_id.clone()
+}
+
+/// LIB-03: the cost of finishing one analysis must not grow with the library. Another
+/// track's melody is made unreadable, so reading it again would be reported.
+#[test]
+fn finishing_an_analysis_reads_no_other_melody() {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 4);
+    finish_next_analysis(&mut h, 57.0);
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let damaged = other
+        .execute("UPDATE melody_revisions SET notes_json = 'damaged'", [])
+        .unwrap();
+    assert_eq!(damaged, 1);
+
+    let finished = finish_next_analysis(&mut h, 60.0);
+    assert_eq!(h.ctrl.last_error, None, "after a finished analysis");
+    assert!(row(&h, &finished).range_summary.is_some());
+    fail_next_analysis(&mut h);
+    assert_eq!(h.ctrl.last_error, None, "after a failed analysis");
+    let last = running_track(&h);
+    h.ctrl.cancel_job(&last);
+    assert_eq!(h.ctrl.last_error, None, "after a cancelled analysis");
+}
+
+/// LIB-03, LIB-04: the status filter reads the listed status, so it must follow the queue.
+#[test]
+fn the_list_follows_every_job_of_every_track() {
+    let mut h = TestHarness::new();
+    h.ctrl.manual_low_text = "A2".into();
+    h.ctrl.manual_high_text = "C4".into();
+    h.ctrl.save_manual_range();
+    import_tracks(&mut h, 3);
+    assert_list_is_current(&mut h, "the first job started");
+
+    // The next job starts as this one ends.
+    let finished = finish_next_analysis(&mut h, 57.0);
+    assert_list_is_current(&mut h, "an analysis finished and the next started");
+    assert!(row(&h, &finished).fit_summary.is_some());
+    let next = running_track(&h);
+    assert_eq!(track_status(&h, &next), TrackAnalysisStatus::Analysing);
+
+    let failed = fail_next_analysis(&mut h);
+    assert_list_is_current(&mut h, "an analysis failed");
+    h.ctrl.retry_job(&failed);
+    assert_list_is_current(&mut h, "a failed analysis was queued again");
+    let running = running_track(&h);
+    h.ctrl.cancel_job(&running);
+    assert_list_is_current(&mut h, "a running analysis was cancelled");
+
+    let track = row(&h, &finished).track.clone();
+    h.ctrl
+        .enqueue_analysis(&track, AnalysisInputMode::FullMix, 50);
+    assert_list_is_current(&mut h, "an analysed track was queued again");
+}
+
+/// ANA-04: a melody waiting for review keeps the row of the melody in use.
+#[test]
+fn a_reanalysis_waiting_for_review_leaves_the_list_current() {
+    let (mut h, id) = waiting_review();
+    assert_list_is_current(&mut h, "a reanalysis waits for review");
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+}
+
+/// A track missing from the list, because the library could not be read earlier, or from
+/// the database is put right when its job ends.
+#[test]
+fn a_job_ending_puts_right_a_row_missing_from_the_list_or_the_database() {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 3);
+    h.ctrl.track_items.clear();
+    finish_next_analysis(&mut h, 57.0);
+    assert_eq!(h.ctrl.track_items.len(), 3);
+
+    let gone = running_track(&h);
+    h.ctrl.db.delete_track_data(&gone).unwrap();
+    h.ctrl.cancel_job(&gone);
+    assert_eq!(h.ctrl.track_items.len(), 2);
+    assert_list_is_current(&mut h, "a deleted track's job was cancelled");
 }
