@@ -655,3 +655,73 @@ fn legacy_attempt_without_octave_loads_as_written() {
     written.melody_revision_id = rev_id;
     assert!(loaded.is_comparable_to(&written));
 }
+
+// ---- Plan 15: opening a library made before schema version 2 ----
+
+#[test]
+fn a_version_1_library_keeps_its_records_when_upgraded() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("v1.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!("schema_v1.sql")).unwrap();
+        let analysis = sample_analysis(48_000);
+        let summary = score_phrase(&[], &[], ScoringConfig::default(), &[]);
+        conn.execute_batch(
+            "INSERT INTO tracks VALUES ('t1', '/virtual/t1.wav', 'hash', 'Song', 'Singer',
+                 'Album', 10.0, 48000, 'WAV', 1, 'ready', 4);
+             INSERT INTO profiles VALUES ('p1', 'Alto', 45, 72, 48, 69, NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO analyses VALUES ('a1', 't1', ?1, NULL, '2026-12-15T00:00:00Z')",
+            [serde_json::to_string(&analysis).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO melody_revisions VALUES ('r1', 'a1', 't1', NULL, ?1, 1, '2026-12-15T00:01:00Z')",
+            [serde_json::to_string(&analysis.notes).unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO attempts VALUES ('x1', 'p1', 't1', 'r1', -2, ?1, 1.0, 2.0, 0,
+                 'completed', ?2, '2026-12-15T00:02:00Z')",
+            [
+                serde_json::to_string(&Difficulty::Beginner).unwrap(),
+                serde_json::to_string(&summary).unwrap(),
+            ],
+        )
+        .unwrap();
+    }
+
+    // Opening again must not repeat the upgrade.
+    for _ in 0..2 {
+        let db = LibraryDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            db.get_track("t1").unwrap().unwrap().analysis_status,
+            TrackAnalysisStatus::Ready
+        );
+        assert_eq!(db.list_profiles().unwrap()[0].name, "Alto");
+        let revision = db.get_latest_melody_revision("t1").unwrap().unwrap();
+        assert!(revision.user_modified);
+        assert_eq!(revision.notes.len(), 1);
+        let attempt = db.get_attempt("x1").unwrap().unwrap();
+        assert_eq!(attempt.semitone_shift, -2);
+        assert_eq!(attempt.difficulty, Difficulty::Beginner);
+        // Scored at the tolerance of its difficulty; the rest was not recorded then.
+        assert_eq!(
+            attempt.settings_snapshot,
+            AttemptSettingsSnapshot {
+                scoring_tolerance_cents: Difficulty::Beginner.tolerance_cents(),
+                ..AttemptSettingsSnapshot::default()
+            }
+        );
+
+        // The tables added by version 2 are usable.
+        db.save_pending_reanalysis("t1", &sample_analysis(48_000), None, "2026-12-23T00:00:00Z")
+            .unwrap();
+        assert!(db.get_pending_reanalysis("t1").unwrap().is_some());
+        db.save_ui_preferences(&UiPreferences::default()).unwrap();
+    }
+}
