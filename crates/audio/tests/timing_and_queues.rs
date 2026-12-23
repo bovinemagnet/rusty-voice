@@ -1184,3 +1184,28 @@ fn take_audio_is_dropped_when_events_are_not_read() {
         Some(numbered(500, 1)[0])
     );
 }
+
+#[test]
+fn a_playing_take_counts_as_a_reference_tone() {
+    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
+    let mut core = playing_core(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    core.handle_command(
+        AudioCommand::PlayTake {
+            sample_rate_hz: 48_000,
+            samples: vec![0.5; 48_000].into(),
+        },
+        &mut events,
+    );
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!(t.take_playing);
+    assert!(t.reference_tone_active, "so warm-ups and range ignore it");
+    assert!(!t.playing);
+
+    core.handle_command(AudioCommand::StopTake, &mut events);
+    core.step(&mut events, true);
+    let t = latest_telemetry(&events).expect("telemetry");
+    assert!(!t.take_playing && !t.reference_tone_active);
+}

@@ -150,6 +150,9 @@ pub struct AppController {
     /// Attempts with a written take, so drawing the history reads no files.
     takes: HashSet<String>,
     takes_bytes: u64,
+    /// The request reading the take to play, and its cancel flag.
+    loading_take: Option<(u64, Arc<AtomicBool>)>,
+    last_played_take: Option<String>,
     leakage_samples: Vec<SingerSample>,
     pub pass_faults: Vec<AttemptFault>,
     pub last_score_summary: Option<PhraseScoreSummary>,
@@ -258,6 +261,7 @@ impl AppController {
             generation_id: 1,
             count_in_active: false,
             reference_tone_active: false,
+            take_playing: false,
             semitone_shift: 0,
             playback_speed: 1.0,
             mode: PracticeMode::SingAlong,
@@ -368,6 +372,8 @@ impl AppController {
             pass_take: None,
             takes: HashSet::new(),
             takes_bytes: 0,
+            loading_take: None,
+            last_played_take: None,
             leakage_samples: Vec::new(),
             pass_faults: Vec::new(),
             last_score_summary: None,
@@ -821,6 +827,7 @@ impl AppController {
         }
         self.prioritize_job(&track.id);
 
+        self.cancel_loading_take();
         // Cancel any previous in-flight decode request so a slower earlier selection
         // cannot overwrite the newer selection.
         if let Some((_, _, old_flag)) = self.active_decode_request.take() {
@@ -996,6 +1003,7 @@ impl AppController {
     // --- Transport & Practice Commands ---
 
     pub fn play(&mut self) {
+        self.cancel_loading_take();
         self.audio.send(AudioCommand::Play);
     }
 
@@ -1020,6 +1028,7 @@ impl AppController {
     }
 
     pub fn restart_phrase(&mut self) {
+        self.cancel_loading_take();
         self.audio.send(AudioCommand::RestartPhrase);
     }
 
@@ -1555,6 +1564,56 @@ impl AppController {
         self.refresh_takes();
     }
 
+    /// Plays an attempt's recording on its own, pausing the song.
+    pub fn play_take(&mut self, attempt_id: &str) {
+        let Some(path) = self.take_store.as_ref().and_then(|s| s.path(attempt_id)) else {
+            return;
+        };
+        self.stop_take();
+        if self.telemetry.playing {
+            self.pause();
+        }
+        let request_id = self.next_io_request_id;
+        self.next_io_request_id += 1;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let request = DecodeRequest {
+            request_id,
+            track_id: attempt_id.into(),
+            source_path: path,
+            seek_sec: None,
+            cancel_flag: Arc::clone(&cancel_flag),
+        };
+        if self.worker.submit_decode(request).is_ok() {
+            self.loading_take = Some((request_id, cancel_flag));
+            self.last_played_take = Some(attempt_id.into());
+        } else {
+            self.record_error(
+                "Failed to read the recording",
+                "please try again in a moment",
+            );
+        }
+    }
+
+    /// Stops a take that is playing or still being read.
+    pub fn stop_take(&mut self) {
+        self.cancel_loading_take();
+        self.last_played_take = None;
+        self.audio.send(AudioCommand::StopTake);
+    }
+
+    fn cancel_loading_take(&mut self) {
+        if let Some((_, cancel_flag)) = self.loading_take.take() {
+            cancel_flag.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether `request_id` was reading the take to play, which it then no longer is.
+    fn finished_loading_take(&mut self, request_id: u64) -> bool {
+        self.loading_take
+            .take_if(|(id, _)| *id == request_id)
+            .is_some()
+    }
+
     /// Adds microphone audio to the current pass's take.
     fn collect_take(
         &mut self,
@@ -1638,6 +1697,13 @@ impl AppController {
         if let Some(store) = &self.take_store {
             self.takes = store.attempt_ids().unwrap_or_default();
             self.takes_bytes = store.total_bytes();
+        }
+        if self
+            .last_played_take
+            .as_ref()
+            .is_some_and(|id| !self.takes.contains(id))
+        {
+            self.stop_take();
         }
     }
 
@@ -2371,6 +2437,18 @@ impl AppController {
                     decoded,
                     seek_sec,
                 } => {
+                    if self.finished_loading_take(request_id) {
+                        self.audio.send(AudioCommand::PlayTake {
+                            sample_rate_hz: decoded.sample_rate_hz,
+                            samples: decoded
+                                .stereo_interleaved
+                                .iter()
+                                .step_by(2)
+                                .copied()
+                                .collect(),
+                        });
+                        continue;
+                    }
                     // Ignore stale decode completions if the user selected another track.
                     if self
                         .active_decode_request
@@ -2387,6 +2465,10 @@ impl AppController {
                     track_id: _,
                     error,
                 } => {
+                    if self.finished_loading_take(request_id) {
+                        self.record_error("Failed to read the recording", error);
+                        continue;
+                    }
                     if self
                         .active_decode_request
                         .as_ref()

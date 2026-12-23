@@ -2353,3 +2353,171 @@ fn diagnostics_do_not_mention_takes() {
         "{report}"
     );
 }
+
+// ---- Plan 14 Task 4: playing takes ----
+
+/// Does the I/O worker's part for every file waiting to be read.
+fn read_files(h: &mut TestHarness) {
+    for req in h.worker.take_decode_requests() {
+        if req.cancel_flag.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
+        let event = match decode_audio_file(&req.source_path) {
+            Ok(decoded) => WorkerEvent::DecodeCompleted {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                decoded: Box::new(decoded),
+                seek_sec: req.seek_sec,
+            },
+            Err(e) => WorkerEvent::DecodeFailed {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                error: e.to_string(),
+            },
+        };
+        h.worker.push_event(event);
+    }
+    h.ctrl.poll_background_events();
+}
+
+/// Lengths of the takes sent to the audio engine, and whether one was stopped last.
+fn sent_takes(h: &TestHarness) -> (Vec<usize>, bool) {
+    let commands = h.audio.take_commands();
+    let played = commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::PlayTake { samples, .. } => Some(samples.len()),
+            _ => None,
+        })
+        .collect();
+    let stopped = commands.iter().any(|c| matches!(c, AudioCommand::StopTake));
+    (played, stopped)
+}
+
+#[test]
+fn playing_a_take_pauses_the_song() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 3, 1.0);
+    h.ctrl.poll_background_events();
+    h.audio.take_commands();
+
+    h.ctrl.play_take(&id);
+    assert!(
+        h.audio
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, AudioCommand::Pause))
+    );
+    read_files(&mut h);
+    let commands = h.audio.take_commands();
+    let Some(AudioCommand::PlayTake {
+        sample_rate_hz,
+        samples,
+    }) = commands.last()
+    else {
+        panic!("take not played");
+    };
+    assert_eq!(*sample_rate_hz, TAKE_RATE);
+    assert_eq!(samples.len(), 40);
+    assert!((samples[0] - 0.5).abs() < 1e-3);
+
+    h.ctrl.stop_take();
+    assert!(sent_takes(&h).1);
+    h.ctrl.play_take("no-such-attempt");
+    assert!(h.worker.take_decode_requests().is_empty());
+}
+
+#[test]
+fn a_take_and_a_track_load_do_not_disturb_each_other() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    let track = h.ctrl.track_items[0].track.id.clone();
+    let song_sec = h.ctrl.loaded_track.as_ref().unwrap().duration_sec;
+    h.audio.take_commands();
+
+    h.ctrl.open_track_for_practice(&track, None);
+    h.ctrl.play_take(&id);
+    assert!(h.ctrl.loading_track_id.is_some());
+    read_files(&mut h);
+
+    assert!(h.ctrl.loading_track_id.is_none(), "the track still opened");
+    let commands = h.audio.take_commands();
+    let loaded: Vec<f64> = commands
+        .iter()
+        .filter_map(|c| match c {
+            AudioCommand::LoadSource(s) => Some(s.duration_sec()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(loaded.len(), 1);
+    assert!(
+        (loaded[0] - song_sec).abs() < 0.01,
+        "the song, not the take"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, AudioCommand::PlayTake { .. }))
+    );
+}
+
+#[test]
+fn starting_something_else_cancels_a_take_still_loading() {
+    type Start = fn(&mut AppController, &str);
+    let starts: [(&str, Start); 4] = [
+        ("open", |c, t| c.open_track_for_practice(t, None)),
+        ("play", |c, _| c.play()),
+        ("restart", |c, _| c.restart_phrase()),
+        ("stop", |c, _| c.stop_take()),
+    ];
+    for (what, start) in starts {
+        let mut h = take_harness();
+        let id = record_a_take(&mut h, 2);
+        let track = h.ctrl.track_items[0].track.id.clone();
+        h.ctrl.play_take(&id);
+        start(&mut h.ctrl, &track);
+        h.audio.take_commands();
+        // The worker may have finished reading before it saw the cancellation.
+        for req in h.worker.take_decode_requests() {
+            let decoded = decode_audio_file(&req.source_path).unwrap();
+            h.worker.push_event(WorkerEvent::DecodeCompleted {
+                request_id: req.request_id,
+                track_id: req.track_id,
+                decoded: Box::new(decoded),
+                seek_sec: None,
+            });
+        }
+        h.ctrl.poll_background_events();
+        assert!(sent_takes(&h).0.is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn deleting_a_playing_take_stops_it() {
+    let mut h = take_harness();
+    let first = record_a_take(&mut h, 2);
+    let second = record_a_take(&mut h, 3);
+    h.ctrl.play_take(&second);
+    read_files(&mut h);
+    h.audio.take_commands();
+
+    h.ctrl.delete_take(&first);
+    assert!(!sent_takes(&h).1, "another take plays on");
+    h.ctrl.delete_attempt(&second);
+    assert!(sent_takes(&h).1);
+}
+
+#[test]
+fn a_take_that_cannot_be_read_says_so() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    std::fs::write(take_store(&h).path(&id).unwrap(), b"not audio").unwrap();
+    h.ctrl.play_take(&id);
+    read_files(&mut h);
+    assert!(sent_takes(&h).0.is_empty());
+    let error = h.ctrl.last_error.clone().unwrap_or_default();
+    assert!(error.starts_with("Failed to read the recording"), "{error}");
+    assert!(h.ctrl.loaded_track.is_some(), "the song stays open");
+}

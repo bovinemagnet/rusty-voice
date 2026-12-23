@@ -69,7 +69,11 @@ pub struct AudioTelemetry {
     pub duration_sec: f64,
     pub generation_id: u64,
     pub count_in_active: bool,
+    /// A reference tone or a take is playing, so the microphone may be hearing it.
     pub reference_tone_active: bool,
+    /// A recorded take is playing (Plan 14).
+    #[serde(default)]
+    pub take_playing: bool,
     pub semitone_shift: i8,
     /// Song seconds presented per real second (1.0 = original tempo).
     pub playback_speed: f64,
@@ -178,6 +182,12 @@ pub enum AudioCommand {
     SetManualOffsetMs(f64),
     /// Send the microphone samples of each scored pass to the app (off by default, Plan 14).
     SetTakeRecording(bool),
+    /// Play a mono recording until it ends or the song starts (Plan 14).
+    PlayTake {
+        sample_rate_hz: u32,
+        samples: Arc<[f32]>,
+    },
+    StopTake,
     StartLoopbackCalibration,
     /// Used by tests / hot-plug verification to simulate endpoint loss cleanly.
     SimulateDeviceLoss(String),
@@ -777,6 +787,11 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 }
             }
             AudioCommand::SetTakeRecording(on) => self.record_takes = on,
+            AudioCommand::PlayTake {
+                sample_rate_hz,
+                samples,
+            } => self.transport.play_take(sample_rate_hz, samples),
+            AudioCommand::StopTake => self.transport.stop_take(),
             AudioCommand::StartLoopbackCalibration => {
                 if let (Some(out_sr), Some(in_sr)) = (
                     self.active_output.as_ref().map(|o| o.sample_rate_hz),
@@ -1321,7 +1336,9 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             duration_sec: self.transport.duration_sec(),
             generation_id: self.presented_generation_id,
             count_in_active: self.transport.is_count_in_active(),
-            reference_tone_active: self.transport.is_reference_tone_active(),
+            reference_tone_active: self.transport.is_reference_tone_active()
+                || self.transport.is_take_playing(),
+            take_playing: self.transport.is_take_playing(),
             semitone_shift: self.transport.semitone_shift(),
             playback_speed: self.transport.playback_speed(),
             mode: self.transport.mode(),

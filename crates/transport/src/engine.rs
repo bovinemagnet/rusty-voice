@@ -3,6 +3,7 @@
 //! (PRA-01, PRA-02, PRA-03, PRA-04).
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use rusty_voice_scoring::midi_to_hz;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,27 @@ impl AudioSource {
     }
 }
 
+/// A recorded take being played back at its own rate (Plan 14).
+#[derive(Debug, Clone)]
+struct TakePlayback {
+    sample_rate_hz: u32,
+    samples: Arc<[f32]>,
+    /// Position in `samples`, fractional when the output rate differs.
+    position: f64,
+}
+
+impl TakePlayback {
+    /// The next output sample, or `None` once the take has ended.
+    fn next_sample(&mut self, output_sample_rate_hz: u32) -> Option<f32> {
+        let index = self.position as usize;
+        let here = *self.samples.get(index)?;
+        let next = self.samples.get(index + 1).copied().unwrap_or(here);
+        let between = (self.position - index as f64) as f32;
+        self.position += f64::from(self.sample_rate_hz) / f64::from(output_sample_rate_hz);
+        Some(here + (next - here) * between)
+    }
+}
+
 /// Active reference tone synthesizer state (PRA-04, PRO-02).
 #[derive(Debug, Clone)]
 pub struct ReferenceTone {
@@ -229,6 +251,7 @@ pub struct TransportEngine {
     count_in_remaining_out_samples: usize,
     count_in_total_out_samples: usize,
     reference_tone: Option<ReferenceTone>,
+    take: Option<TakePlayback>,
     shifter_left: PitchShifter,
     shifter_right: PitchShifter,
     scratch_in_l: Vec<f32>,
@@ -262,6 +285,7 @@ impl TransportEngine {
             count_in_remaining_out_samples: 0,
             count_in_total_out_samples: 0,
             reference_tone: None,
+            take: None,
             shifter_left: PitchShifter::new(2048, 4),
             shifter_right: PitchShifter::new(2048, 4),
             scratch_in_l: Vec::with_capacity(4096),
@@ -275,6 +299,7 @@ impl TransportEngine {
     pub fn load_source(&mut self, source: AudioSource) {
         self.source = Some(source);
         self.playing = false;
+        self.stop_take();
         self.position_frame_f64 = 0.0;
         self.loop_region = None;
         self.count_in_remaining_out_samples = 0;
@@ -465,6 +490,7 @@ impl TransportEngine {
         {
             self.position_frame_f64 = loop_reg.start_frame as f64;
         }
+        self.stop_take();
         self.playing = true;
         if self.count_in_enabled && self.mode != PracticeMode::ListenOnly {
             let two_sec = (f64::from(output_sample_rate_hz) * 2.0).round() as usize;
@@ -515,6 +541,25 @@ impl TransportEngine {
         ));
     }
 
+    /// Plays a mono recording over the output, at the master volume, until it ends or the
+    /// song starts (Plan 14).
+    pub fn play_take(&mut self, sample_rate_hz: u32, samples: Arc<[f32]>) {
+        self.take = Some(TakePlayback {
+            sample_rate_hz,
+            samples,
+            position: 0.0,
+        });
+    }
+
+    pub fn stop_take(&mut self) {
+        self.take = None;
+    }
+
+    #[must_use]
+    pub const fn is_take_playing(&self) -> bool {
+        self.take.is_some()
+    }
+
     fn bump_generation(&mut self) {
         self.generation_id = self.generation_id.wrapping_add(1).max(1);
         self.shifter_left.reset();
@@ -549,6 +594,24 @@ impl TransportEngine {
                 let s = tone.next_sample(output_sample_rate_hz) * self.master_volume;
                 out_stereo[f * 2] += s;
                 out_stereo[f * 2 + 1] += s;
+            }
+        }
+
+        // Only while the song is stopped: playing it stops the take.
+        if let Some(take) = self.take.as_mut()
+            && output_sample_rate_hz > 0
+        {
+            let mut ended = false;
+            for frame in out_stereo.as_chunks_mut::<2>().0 {
+                let Some(s) = take.next_sample(output_sample_rate_hz) else {
+                    ended = true;
+                    break;
+                };
+                let s = s * self.master_volume;
+                *frame = frame.map(|x| (x + s).clamp(-1.0, 1.0));
+            }
+            if ended {
+                self.take = None;
             }
         }
 
@@ -929,6 +992,61 @@ mod tests {
         let meta = eng.render_block(&mut buf, sr);
         assert!(meta.looped_in_block);
         assert!(meta.generation_id > gen_after_play);
+    }
+
+    /// Plan 14: a take keeps its pitch and length whatever the output rate.
+    #[test]
+    fn a_take_plays_at_its_own_rate_and_then_stops() {
+        for (take_sr, out_sr) in [(44_100_u32, 48_000_u32), (48_000, 44_100), (48_000, 48_000)] {
+            let mut eng = TransportEngine::new();
+            eng.set_master_volume(1.0);
+            eng.set_playback_speed(0.7);
+            let take: Vec<f32> = (0..take_sr / 2)
+                .map(|i| (2.0 * PI * 220.0 * f64::from(i) / f64::from(take_sr)).sin() as f32 * 0.5)
+                .collect();
+            eng.play_take(take_sr, take.into());
+            assert!(eng.is_take_playing());
+
+            // Half a second, with or without a song loaded.
+            let half = out_sr as usize / 2;
+            let heard = render_left(&mut eng, half, out_sr);
+            let hz = zero_crossing_hz(&heard[2_000..half - 2_000], out_sr);
+            assert!((hz - 220.0).abs() < 3.0, "{take_sr}->{out_sr}: {hz} Hz");
+            let peak = heard.iter().fold(0.0_f32, |p, s| p.max(s.abs()));
+            assert!(
+                (peak - 0.5).abs() < 0.02,
+                "{take_sr}->{out_sr}: peak {peak}"
+            );
+            let after = render_left(&mut eng, 512, out_sr);
+            assert!(after[8..].iter().all(|&s| s == 0.0));
+            assert!(!eng.is_take_playing());
+        }
+    }
+
+    #[test]
+    fn playing_the_song_or_loading_a_source_stops_a_take() {
+        let sr = 48_000;
+        let take: Arc<[f32]> = vec![0.5; sr as usize].into();
+        let song = AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize]);
+        let mut eng = TransportEngine::new();
+        eng.load_source(song.clone());
+        type Stop = fn(&mut TransportEngine, AudioSource);
+        let stops: [(&str, Stop); 3] = [
+            ("play", |e, _| e.play(48_000)),
+            ("load", |e, s| e.load_source(s)),
+            ("stop", |e, _| e.stop_take()),
+        ];
+        for (what, stop) in stops {
+            eng.pause();
+            eng.play_take(sr, Arc::clone(&take));
+            assert!(render_left(&mut eng, 256, sr).iter().any(|&s| s > 0.1));
+            stop(&mut eng, song.clone());
+            assert!(!eng.is_take_playing(), "{what}");
+            assert!(
+                render_left(&mut eng, 256, sr).iter().all(|&s| s == 0.0),
+                "{what}"
+            );
+        }
     }
 
     #[test]

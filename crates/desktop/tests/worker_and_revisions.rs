@@ -160,6 +160,7 @@ fn slow_import_and_track_switch_during_decode_stay_responsive_and_ignore_stale_d
         generation_id: 2,
         count_in_active: false,
         reference_tone_active: false,
+        take_playing: false,
         semitone_shift: 0,
         playback_speed: 1.0,
         mode: rusty_voice_transport::PracticeMode::SingAlong,
