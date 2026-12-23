@@ -4,6 +4,7 @@
 
 pub mod eval;
 pub mod melody;
+pub mod midi;
 pub mod queue;
 pub mod revision;
 pub mod segmentation;
@@ -15,6 +16,7 @@ pub use eval::{
 pub use melody::{
     AnalysisError, AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer,
 };
+pub use midi::{MidiNote, MidiPart, read_midi_parts, write_midi};
 pub use queue::{AnalysisJob, AnalysisJobState, AnalysisQueue};
 pub use revision::{MelodyEditor, MelodyRevision, ReanalysisReview};
 pub use rusty_voice_separator::{
