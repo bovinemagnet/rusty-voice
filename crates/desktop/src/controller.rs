@@ -57,6 +57,18 @@ pub enum SessionState {
     Interrupted,
 }
 
+/// Shown on the Practice tab while passes are being recorded (AUD-02, Plan 14).
+pub const TAKES_NOTICE: &str = "● Recording takes: each saved pass keeps its microphone audio.";
+
+/// Space used by takes, for the privacy settings (Plan 14).
+#[must_use]
+pub fn takes_readout(bytes: u64) -> String {
+    format!(
+        "Keeps your microphone audio for each saved pass. Takes use {:.1} MiB.",
+        bytes as f64 / (1024.0 * 1024.0)
+    )
+}
+
 /// Longest recording kept of one pass: about 58 MB in memory at 48 kHz (Plan 14).
 const MAX_TAKE_SEC: usize = 600;
 const TAKE_DROPPED: &str = "Some audio was missing, so this pass was saved without its recording.";

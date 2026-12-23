@@ -53,6 +53,9 @@ pub struct Evidence {
     pub saved_loop: Option<(f64, f64)>,
     pub approved_notes: usize,
     pub pending_reviews: usize,
+    /// Recordings of passes kept on disk (Plan 14).
+    #[serde(default)]
+    pub takes: usize,
 }
 pub trait UiDriver {
     fn frontend(&self) -> &str;
@@ -74,9 +77,10 @@ pub enum Scenario {
     ProgressTrend,
     Warmup,
     MidiMelody,
+    TakeRecording,
 }
 impl Scenario {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ImportTransport,
         Self::ProfileRestart,
         Self::ScoredHistory,
@@ -87,6 +91,7 @@ impl Scenario {
         Self::ProgressTrend,
         Self::Warmup,
         Self::MidiMelody,
+        Self::TakeRecording,
     ];
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -151,6 +156,24 @@ fn choose_file(
             button: button.into(),
             file: file.into(),
         },
+    )
+}
+/// One scored pass from Play to Pause.
+fn sing_pass(d: &mut dyn UiDriver, log: &mut Vec<Action>) -> Result<(), String> {
+    click(d, log, "▶ Play (Space)")?;
+    act(d, log, Action::Sing)?;
+    click(d, log, "⏸ Pause (Space)")?;
+    d.wait_visible("Overall:")
+}
+/// Checks how many attempts and recordings are stored.
+fn expect_kept(d: &dyn UiDriver, attempts: usize, takes: usize, claim: &str) -> Result<(), String> {
+    let e = d.evidence()?;
+    check(
+        (e.attempts, e.takes) == (attempts, takes),
+        &format!(
+            "{claim}: found {} attempts and {} takes",
+            e.attempts, e.takes
+        ),
     )
 }
 fn open_fixture(d: &mut dyn UiDriver, log: &mut Vec<Action>) -> Result<(), String> {
@@ -236,6 +259,46 @@ fn journey(
             check(
                 d.evidence()?.original_unchanged,
                 "original fixture was changed",
+            )?;
+        }
+        Scenario::TakeRecording => {
+            // Keep, play and delete recordings of scored passes (Plan 14). A take is
+            // offered once its file is written, so each step waits for that first.
+            open_fixture(d, log)?;
+            act(d, log, Action::ClickContaining("Note #1 ".into()))?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "Approve Reliable")?;
+            click(d, log, "Save Revision")?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            click(d, log, "Audio & Privacy")?;
+            click(d, log, "Record Takes")?;
+            click(d, log, "Practice")?;
+            d.wait_visible("Recording takes")?;
+
+            sing_pass(d, log)?;
+            d.wait_visible("Play Take 1")?;
+            expect_kept(d, 1, 1, "a saved pass keeps its recording")?;
+            click(d, log, "Play Take 1")?;
+            d.wait_visible("Stop Take")?;
+            click(d, log, "Stop Take")?;
+            click(d, log, "Delete")?;
+            expect_kept(d, 0, 0, "Delete removes the recording too")?;
+
+            sing_pass(d, log)?;
+            d.wait_visible("Play Take 1")?;
+            click(d, log, "Delete Take 1")?;
+            expect_kept(d, 1, 0, "Delete Take keeps the score")?;
+
+            click(d, log, "Audio & Privacy")?;
+            click(d, log, "Record Takes")?;
+            click(d, log, "Practice")?;
+            sing_pass(d, log)?;
+            expect_kept(d, 2, 0, "nothing is recorded once switched off")?;
+            check(
+                !d.elements()
+                    .iter()
+                    .any(|e| e.name.contains("Recording takes")),
+                "the notice stayed after switching off",
             )?;
         }
         Scenario::ProfileRestart => {

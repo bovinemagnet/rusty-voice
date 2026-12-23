@@ -25,6 +25,6 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Rusty Voice uses your microphone locally during practice, range exercises, and audio setup to display live pitch feedback. Raw microphone audio is never saved to disk or uploaded.</string>
+  <string>Rusty Voice uses your microphone locally during practice, range exercises, and audio setup to display live pitch feedback. Microphone audio is never uploaded, and is saved on this Mac only if you turn on Record Takes.</string>
 </dict>
 </plist>
