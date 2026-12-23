@@ -455,6 +455,40 @@ fn every_cancelled_analysis_is_reported() {
     assert_eq!(cancelled, [1, 2, 3]);
 }
 
+/// Plan 16: closing during a scan keeps the tracks already listed and their analysis, and
+/// scanning again does not add them twice.
+#[test]
+fn closing_during_a_scan_keeps_the_tracks_found_so_far() {
+    let tmp = TempDir::new().unwrap();
+    let wav = write_demo_wav(&tmp, "found.wav", 220.0);
+    let batch = || scan_and_probe_paths(std::slice::from_ref(&wav), &AtomicBool::new(false));
+    {
+        let (mut ctrl, _audio, worker) = make_controller(&tmp);
+        ctrl.import_analysis_mode = AnalysisInputMode::IsolatedVocal;
+        ctrl.handle_import_paths(std::slice::from_ref(&wav));
+        let request_id = worker.take_import_requests()[0].request_id;
+        worker.push_event(WorkerEvent::ImportProgress {
+            request_id,
+            batch: batch(),
+        });
+        ctrl.poll_background_events();
+        assert!(ctrl.import_in_progress);
+    }
+
+    let (mut restarted, _audio, worker) = make_controller(&tmp);
+    assert_eq!(restarted.track_items.len(), 1);
+    restarted.poll_background_events();
+    let analyses = worker.take_analysis_requests();
+    assert_eq!(analyses.len(), 1);
+    assert_eq!(analyses[0].mode, AnalysisInputMode::IsolatedVocal);
+    restarted.commit_import_batch(batch());
+    assert_eq!(restarted.track_items.len(), 1);
+    assert_eq!(
+        restarted.status_banner.as_deref(),
+        Some("Imported 0 tracks (1 unchanged, 0 unsupported ignored, 0 failed).")
+    );
+}
+
 /// A folder that takes far longer to scan (about 30 s) than these tests need.
 fn endless_import(tmp: &TempDir, request_id: u64) -> rusty_voice_desktop::ImportRequest {
     let tiny = tmp.path().join("tiny.wav");

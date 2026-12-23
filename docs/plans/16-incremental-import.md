@@ -41,11 +41,22 @@ Not included: a control to stop an import, and the cost of `refresh_library` aft
 - [x] **Worker.** Red: a song loads before a scan submitted earlier has ended; groups arrive before the end; quitting stops the scan; a cancelled import is reported when events are not being read.
 - [x] Full validation, and both UI suites with `ui_compare`.
 
+## Tests
+
+Test seams: `scan_paths` takes its cancellation check and file callback as arguments; the controller runs on `FakeWorkerPort` events and a temporary database, with a trigger to make one write fail; the worker tests use the real `BackgroundWorker` and check the order of its events.
+
+- `crates/library/tests/codec_matrix.rs`: `scanning_hands_over_files_as_they_are_found`, `importing_again_reports_returned_and_moved_tracks_and_adds_no_copies`.
+- `crates/library/tests/db_contracts.rs`: `a_failed_transaction_leaves_nothing_behind`.
+- `crates/desktop/tests/controller_contracts.rs`: `tracks_can_be_used_while_the_folder_is_still_scanned`, `an_import_in_groups_ends_with_the_whole_result`, `a_group_that_cannot_be_saved_is_reported_and_leaves_nothing_behind`, `each_import_keeps_the_mode_it_started_with`, `import_progress_does_not_replace_another_message`, `delete_all_stops_every_import_and_ignores_what_they_had_read`.
+- `crates/desktop/tests/worker_and_revisions.rs`: `a_song_loads_and_tracks_arrive_while_a_folder_is_scanned`, `quitting_stops_a_scan`, `a_full_event_queue_loses_no_files_and_no_cancelled_import`, `closing_during_a_scan_keeps_the_tracks_found_so_far`.
+
+The shared UI journeys import through the same path in both frontends.
+
 ## Red steps observed
 
 - Scanner and database: the three new tests failed against stubs. The repeated copies were seen separately: scanning a changed file three times gave four rows.
 - Controller: five of the six tests failed while the new event was ignored. `import_progress_does_not_replace_another_message` passed, because no count was shown yet.
-- Worker: all three failed on the old worker. Closing it waited for the whole scan, over three minutes for a test folder of two million entries.
+- Worker: the three thread tests failed on the old worker. `quitting_stops_a_scan` failed there waiting for the first group, before it reached the quitting check; making the new worker ignore quitting shows that the check itself works. `closing_during_a_scan_keeps_the_tracks_found_so_far` was added after the code and passed at once.
 - Each of these breakages was then made on purpose and caught: always replacing the message, listing in arrival order, not showing a moved file's new path, keeping part of a failed group, using the current mode instead of the import's own, losing files or a cancellation when the event queue is full, and scanning on after quitting. The mode breakage was missed at first, so that test was made stricter.
 
 ## Known limitations
