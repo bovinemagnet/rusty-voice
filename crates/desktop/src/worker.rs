@@ -6,12 +6,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use rusty_voice_analysis::{AnalysisError, AnalysisResult, SeparatedStems, SongAnalyzer};
-use rusty_voice_library::{
-    DecodeError, StemCache, decode_audio_file_cancellable, scan_and_probe_paths,
-};
+use rusty_voice_library::{DecodeError, StemCache, decode_audio_file_cancellable, scan_paths};
 
 use crate::ports::{
     AnalysisRequest, DecodeRequest, ImportRequest, SaveTakeRequest, WorkerEvent, WorkerPort,
@@ -20,29 +19,32 @@ use crate::ports::{
 
 /// Bounded request queue capacity for offline song analysis.
 pub const ANALYSIS_QUEUE_BOUND: usize = 8;
-/// Bounded request queue capacity for import/decode I/O work.
+/// Bounded request queue capacity for decode I/O work, and for imports.
 pub const IO_QUEUE_BOUND: usize = 16;
+/// Shortest time between two groups of files from one import (Plan 16).
+const IMPORT_GROUP_INTERVAL: Duration = Duration::from_millis(250);
 /// Bounded event queue capacity back to the controller.
 pub const WORKER_EVENT_BOUND: usize = 256;
 
 enum IoRequest {
-    Import(ImportRequest),
     Decode(DecodeRequest),
     SaveTake(SaveTakeRequest),
 }
 
-/// Production background worker pool with one analysis thread and one I/O thread
-/// (import scanning + playback decoding), bounded channels, cooperative
+/// Production background worker pool with one analysis thread, one import thread and one
+/// I/O thread (playback decoding + saving takes), bounded channels, cooperative
 /// cancellation (including during decoding), shared stem-cache budget
 /// configuration, and deadlock-free bounded shutdown.
 pub struct BackgroundWorker {
     analysis_tx: Option<Sender<AnalysisRequest>>,
     io_tx: Option<Sender<IoRequest>>,
+    import_tx: Option<Sender<ImportRequest>>,
     ev_rx: Option<Receiver<WorkerEvent>>,
     shutdown_flag: Arc<AtomicBool>,
     cache_budget_bytes: Arc<AtomicU64>,
     analysis_handle: Option<JoinHandle<()>>,
     io_handle: Option<JoinHandle<()>>,
+    import_handle: Option<JoinHandle<()>>,
 }
 
 impl BackgroundWorker {
@@ -55,6 +57,7 @@ impl BackgroundWorker {
     pub fn spawn_with_bounds(stem_cache: StemCache, event_bound: usize) -> Self {
         let (analysis_tx, analysis_rx) = bounded::<AnalysisRequest>(ANALYSIS_QUEUE_BOUND);
         let (io_tx, io_rx) = bounded::<IoRequest>(IO_QUEUE_BOUND);
+        let (import_tx, import_rx) = bounded::<ImportRequest>(IO_QUEUE_BOUND);
         let (ev_tx, ev_rx) = bounded::<WorkerEvent>(event_bound.max(1));
         let shutdown_flag = Arc::new(AtomicBool::new(false));
         let cache_budget_bytes = Arc::new(AtomicU64::new(stem_cache.budget_bytes()));
@@ -207,6 +210,18 @@ impl BackgroundWorker {
             })
             .expect("failed to spawn analysis worker");
 
+        // Imports have their own thread, so a song can be loaded during a long scan.
+        let i_ev_tx = ev_tx.clone();
+        let i_shutdown = Arc::clone(&shutdown_flag);
+        let import_handle = thread::Builder::new()
+            .name("rusty-voice-import-worker".into())
+            .spawn(move || {
+                while let Ok(req) = import_rx.recv() {
+                    run_import(&req, &i_shutdown, &i_ev_tx);
+                }
+            })
+            .expect("failed to spawn import worker");
+
         let io_shutdown = Arc::clone(&shutdown_flag);
         let io_handle = thread::Builder::new()
             .name("rusty-voice-io-worker".into())
@@ -221,30 +236,6 @@ impl BackgroundWorker {
                     match req {
                         IoRequest::SaveTake(save) => {
                             let _ = ev_tx.send(save.run());
-                        }
-                        IoRequest::Import(ireq) => {
-                            if ireq.cancel_flag.load(Ordering::Acquire) {
-                                let _ = ev_tx.try_send(WorkerEvent::ImportCancelled {
-                                    request_id: ireq.request_id,
-                                });
-                                continue;
-                            }
-                            let batch = scan_and_probe_paths(&ireq.paths, &ireq.cancel_flag);
-                            if ireq.cancel_flag.load(Ordering::Acquire)
-                                || io_shutdown.load(Ordering::Acquire)
-                            {
-                                let _ = ev_tx.try_send(WorkerEvent::ImportCancelled {
-                                    request_id: ireq.request_id,
-                                });
-                            } else if ev_tx
-                                .send(WorkerEvent::ImportCompleted {
-                                    request_id: ireq.request_id,
-                                    batch,
-                                })
-                                .is_err()
-                            {
-                                continue;
-                            }
                         }
                         IoRequest::Decode(dreq) => {
                             if dreq.cancel_flag.load(Ordering::Acquire) {
@@ -306,13 +297,42 @@ impl BackgroundWorker {
         Self {
             analysis_tx: Some(analysis_tx),
             io_tx: Some(io_tx),
+            import_tx: Some(import_tx),
             ev_rx: Some(ev_rx),
             shutdown_flag,
             cache_budget_bytes,
             analysis_handle: Some(analysis_handle),
             io_handle: Some(io_handle),
+            import_handle: Some(import_handle),
         }
     }
+}
+
+/// Scans for one import, reporting files in groups and then how it ended.
+fn run_import(req: &ImportRequest, shutdown: &AtomicBool, ev_tx: &Sender<WorkerEvent>) {
+    let request_id = req.request_id;
+    let stopped = || shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire);
+    let mut last_sent: Option<Instant> = None;
+    let rest = scan_paths(&req.paths, stopped, |found| {
+        if last_sent.is_some_and(|at| at.elapsed() < IMPORT_GROUP_INTERVAL) {
+            return;
+        }
+        let batch = std::mem::take(found);
+        match ev_tx.try_send(WorkerEvent::ImportProgress { request_id, batch }) {
+            // The events are not being read: these files go with the next group.
+            Err(TrySendError::Full(WorkerEvent::ImportProgress { batch, .. })) => *found = batch,
+            _ => last_sent = Some(Instant::now()),
+        }
+    });
+    // Waits for room, because the controller needs to know that the import has ended.
+    let _ = ev_tx.send(if stopped() {
+        WorkerEvent::ImportCancelled { request_id }
+    } else {
+        WorkerEvent::ImportCompleted {
+            request_id,
+            batch: rest,
+        }
+    });
 }
 
 impl WorkerPort for BackgroundWorker {
@@ -327,10 +347,10 @@ impl WorkerPort for BackgroundWorker {
     }
 
     fn submit_import(&self, req: ImportRequest) -> Result<(), WorkerSubmitError> {
-        let Some(tx) = &self.io_tx else {
+        let Some(tx) = &self.import_tx else {
             return Err(WorkerSubmitError::Disconnected);
         };
-        tx.try_send(IoRequest::Import(req)).map_err(|e| match e {
+        tx.try_send(req).map_err(|e| match e {
             TrySendError::Full(_) => WorkerSubmitError::QueueFull,
             TrySendError::Disconnected(_) => WorkerSubmitError::Disconnected,
         })
@@ -379,11 +399,15 @@ impl Drop for BackgroundWorker {
         // any worker blocked in a bounded `ev_tx.send(...)` unblocks immediately.
         self.analysis_tx.take();
         self.io_tx.take();
+        self.import_tx.take();
         self.ev_rx.take();
         if let Some(h) = self.analysis_handle.take() {
             let _ = h.join();
         }
         if let Some(h) = self.io_handle.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.import_handle.take() {
             let _ = h.join();
         }
     }

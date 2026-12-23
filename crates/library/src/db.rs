@@ -518,6 +518,24 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Runs `work` so that its writes are all kept or, if it fails, all undone.
+    pub fn in_transaction<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        self.conn.execute_batch("SAVEPOINT sp_group;")?;
+        let done = work().and_then(|out| {
+            self.conn.execute_batch("RELEASE SAVEPOINT sp_group;")?;
+            Ok(out)
+        });
+        if done.is_err() {
+            let _ = self
+                .conn
+                .execute_batch("ROLLBACK TO SAVEPOINT sp_group; RELEASE SAVEPOINT sp_group;");
+        }
+        done
+    }
+
     // --- Tracks ---
 
     pub fn upsert_track(&self, track: &TrackRecord) -> Result<(), DbError> {
@@ -564,6 +582,21 @@ impl LibraryDb {
             .query_row(
                 "SELECT id, source_path, content_hash, title, artist, album, duration_sec, sample_rate_hz, format_label, available, analysis_status, subjective_comfort_rating FROM tracks WHERE source_path = ?1",
                 params![path],
+                row_to_track,
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn find_track_by_path_and_hash(
+        &self,
+        path: &str,
+        hash: &str,
+    ) -> Result<Option<TrackRecord>, DbError> {
+        self.conn
+            .query_row(
+                "SELECT id, source_path, content_hash, title, artist, album, duration_sec, sample_rate_hz, format_label, available, analysis_status, subjective_comfort_rating FROM tracks WHERE source_path = ?1 AND content_hash = ?2",
+                params![path, hash],
                 row_to_track,
             )
             .optional()

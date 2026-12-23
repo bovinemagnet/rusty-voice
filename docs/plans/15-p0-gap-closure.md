@@ -1,6 +1,6 @@
 # Plan 15 — Close P0 test gaps
 
-Status (23 December 2026): implemented on `feature/p0-gap-closure`, headless-tested only; no real microphone or output tried. Requirements: LIB-03, ANA-04, AUD-01, AUD-04, PRA-01, PRA-04, SCO-01, HIS-01 and the PRD's mandatory regressions for seek, pause and reconnect. Depends on Plans 1–3 and 14.
+Status (23 December 2026): merged (PR #9), headless-tested only; no real microphone or output tried. Requirements: LIB-03, ANA-04, AUD-01, AUD-04, PRA-01, PRA-04, SCO-01, HIS-01 and the PRD's mandatory regressions for seek, pause and reconnect. Depends on Plans 1–3 and 14.
 
 **Goal:** Write the regression tests that Plans 1–3 still listed as open, and fix the defects they find. No new features.
 
@@ -48,7 +48,7 @@ The status lines in Plans 1–4 dated from 17 December. Checked against the code
 
 These are still open. Each changes behaviour or saved data, so none was started:
 
-- **Imports arrive as one batch**, and are saved on the UI thread. The PRD's first journey has tracks appearing as they are read. `refresh_library` also reads every track's melody each time.
+- **Imports arrive as one batch** (since done in [Plan 16](16-incremental-import.md)), and are saved on the UI thread. The PRD's first journey has tracks appearing as they are read. `refresh_library` also reads every track's melody each time.
 - **Cache keys have no settings hash.** Adding one invalidates existing stem caches.
 - **The 256-frame fallback** in route signatures. Changing it invalidates saved calibrations on affected devices.
 - **After a pause, `Play` may skip up to the length of the output queue** (about 0.2 s), because the song resumes from the position already queued rather than the one heard. Seen in the code, not measured.

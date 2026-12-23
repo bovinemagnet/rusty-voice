@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rusty_voice_library::{
     DecodeError, LibraryDb, compute_file_sha256, decode_audio_file, decode_audio_file_cancellable,
-    import_paths, probe_audio_file, rescan_library,
+    import_paths, probe_audio_file, rescan_library, scan_paths,
 };
 use tempfile::TempDir;
 
@@ -325,4 +325,92 @@ fn decode_audio_file_cancellable_interrupts_mid_file_without_completing() {
     .unwrap_err();
     assert!(matches!(err, DecodeError::Cancelled));
     assert!(checks >= 3);
+}
+
+/// Writes a short WAV whose contents depend on `freq_hz`.
+fn write_tone(path: &Path, freq_hz: f64) {
+    let pcm = synth_i16_tone(freq_hz, 48_000, 4_800, 1);
+    write_wav_pcm(path, 48_000, 1, 16, &pcm);
+}
+
+/// LIB-01: each file can be used as soon as it has been read.
+#[test]
+fn scanning_hands_over_files_as_they_are_found() {
+    let tmp = TempDir::new().unwrap();
+    let good = [tmp.path().join("a.wav"), tmp.path().join("b.wav")];
+    write_tone(&good[0], 220.0);
+    write_tone(&good[1], 330.0);
+    let broken = tmp.path().join("broken.flac");
+    fs::write(&broken, b"fLaC_CORRUPT").unwrap();
+    let notes = tmp.path().join("notes.txt");
+    fs::write(&notes, b"text").unwrap();
+    let missing = tmp.path().join("missing.wav");
+    let paths = [
+        good[0].clone(),
+        broken.clone(),
+        notes,
+        missing.clone(),
+        good[1].clone(),
+    ];
+
+    // Taking what was found so far leaves only the rest.
+    let mut taken = Vec::new();
+    let rest = scan_paths(
+        &paths,
+        || false,
+        |found| {
+            if found.probed.len() + found.failures.len() == 2 {
+                taken.push(std::mem::take(found));
+            }
+        },
+    );
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].probed[0].path, good[0]);
+    assert_eq!(taken[0].failures[0].path, broken);
+    assert_eq!(taken[1].failures[0].path, missing);
+    assert_eq!(taken[1].probed[0].path, good[1]);
+    assert_eq!(taken[1].ignored_unsupported, 1);
+    assert!(rest.probed.is_empty() && rest.failures.is_empty());
+
+    // Cancelling part-way reads no further files, in a list or in a folder.
+    for paths in [&good[..], &[tmp.path().to_path_buf()]] {
+        let read = std::cell::Cell::new(0);
+        scan_paths(paths, || read.get() == 1, |_| read.set(read.get() + 1));
+        assert_eq!(read.get(), 1);
+    }
+}
+
+/// LIB-02: an import says which existing tracks it changed, and adds no copies of a
+/// file whose contents changed once.
+#[test]
+fn importing_again_reports_returned_and_moved_tracks_and_adds_no_copies() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("music");
+    fs::create_dir(&folder).unwrap();
+    let first = folder.join("song.wav");
+    write_tone(&first, 220.0);
+    let db = LibraryDb::open_in_memory().unwrap();
+    let import = || import_paths(&db, std::slice::from_ref(&folder)).unwrap();
+    let id = import().imported[0].id.clone();
+    assert!(import().updated.is_empty(), "nothing changed");
+
+    db.set_track_availability(&id, false).unwrap();
+    let returned = import().updated;
+    assert_eq!(returned.len(), 1);
+    assert!(returned[0].id == id && returned[0].available);
+
+    let moved = folder.join("moved.wav");
+    fs::rename(&first, &moved).unwrap();
+    let relinked = import().updated;
+    assert_eq!(relinked.len(), 1);
+    assert_eq!(relinked[0].id, id);
+    assert_eq!(relinked[0].source_path, moved.to_string_lossy());
+
+    write_tone(&moved, 330.0);
+    assert_eq!(import().imported.len(), 1, "new contents are a new track");
+    for _ in 0..2 {
+        let again = import();
+        assert_eq!((again.imported.len(), again.skipped_unchanged), (0, 1));
+    }
+    assert_eq!(db.list_tracks().unwrap().len(), 2);
 }

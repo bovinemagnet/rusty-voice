@@ -43,6 +43,8 @@ pub struct ImportReport {
     pub skipped_unchanged: usize,
     pub ignored_unsupported: usize,
     pub failures: Vec<ImportFailure>,
+    /// Tracks already in the library that were found at a new path or are available again.
+    pub updated: Vec<TrackRecord>,
 }
 
 /// Computes SHA-256 hash of a file read-only without modifying the original.
@@ -65,80 +67,82 @@ pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
 /// `WalkDir` traversal errors, read errors, and decode errors, and checks
 /// `cancel_flag` cooperatively between entries.
 pub fn scan_and_probe_paths(paths: &[PathBuf], cancel_flag: &AtomicBool) -> ScannedImportBatch {
-    let mut batch = ScannedImportBatch::default();
-    let mut candidate_files: Vec<PathBuf> = Vec::new();
+    scan_paths(paths, || cancel_flag.load(Ordering::Acquire), |_| {})
+}
 
+/// Scans like [`scan_and_probe_paths`], calling `on_file` after each file with what has
+/// been found so far. It may take that; whatever is left at the end is returned.
+pub fn scan_paths(
+    paths: &[PathBuf],
+    cancelled: impl Fn() -> bool,
+    mut on_file: impl FnMut(&mut ScannedImportBatch),
+) -> ScannedImportBatch {
+    let mut found = ScannedImportBatch::default();
     for root in paths {
-        if cancel_flag.load(Ordering::Acquire) {
-            return batch;
+        if cancelled() {
+            return found;
         }
         if root.is_dir() {
             for entry_res in WalkDir::new(root).follow_links(false) {
-                if cancel_flag.load(Ordering::Acquire) {
-                    return batch;
+                if cancelled() {
+                    return found;
                 }
                 match entry_res {
-                    Ok(entry) => {
-                        if entry.file_type().is_file() {
-                            candidate_files.push(entry.into_path());
-                        }
+                    Ok(entry) if entry.file_type().is_file() => {
+                        read_file(entry.into_path(), &mut found);
                     }
+                    Ok(_) => continue,
                     Err(err) => {
-                        batch.failures.push(ImportFailure {
+                        found.failures.push(ImportFailure {
                             path: err.path().map_or_else(|| root.clone(), Path::to_path_buf),
                             reason: format!("Directory traversal error: {err}"),
                         });
                     }
                 }
+                on_file(&mut found);
             }
-        } else if root.is_file() {
-            candidate_files.push(root.clone());
+            continue;
+        }
+        if root.is_file() {
+            read_file(root.clone(), &mut found);
         } else {
-            batch.failures.push(ImportFailure {
+            found.failures.push(ImportFailure {
                 path: root.clone(),
                 reason: "Path does not exist.".to_string(),
             });
         }
+        on_file(&mut found);
     }
+    found
+}
 
-    for path in candidate_files {
-        if cancel_flag.load(Ordering::Acquire) {
-            return batch;
-        }
-        if !is_supported_extension(&path) {
-            batch.ignored_unsupported += 1;
-            continue;
-        }
-
-        let hash = match compute_file_sha256(&path) {
-            Ok(h) => h,
-            Err(e) => {
-                batch.failures.push(ImportFailure {
-                    path,
-                    reason: format!("Could not read file: {e}"),
-                });
-                continue;
-            }
-        };
-
-        match probe_audio_file(&path) {
-            Ok(metadata) => {
-                batch.probed.push(ProbedImportFile {
-                    path,
-                    content_hash: hash,
-                    metadata,
-                });
-            }
-            Err(e) => {
-                batch.failures.push(ImportFailure {
-                    path,
-                    reason: e.to_string(),
-                });
-            }
-        }
+/// Hashes and probes one file, adding the outcome to `found`.
+fn read_file(path: PathBuf, found: &mut ScannedImportBatch) {
+    if !is_supported_extension(&path) {
+        found.ignored_unsupported += 1;
+        return;
     }
-
-    batch
+    let content_hash = match compute_file_sha256(&path) {
+        Ok(h) => h,
+        Err(e) => {
+            found.failures.push(ImportFailure {
+                path,
+                reason: format!("Could not read file: {e}"),
+            });
+            return;
+        }
+    };
+    match probe_audio_file(&path) {
+        Ok(metadata) => found.probed.push(ProbedImportFile {
+            path,
+            content_hash,
+            metadata,
+        }),
+        Err(e) => found.failures.push(ImportFailure {
+            path,
+            reason: e.to_string(),
+        }),
+    }
 }
 
 /// Commits a pre-scanned [`ScannedImportBatch`] into `db`, handling unchanged
@@ -152,18 +156,19 @@ pub fn commit_scanned_batch(
         skipped_unchanged: 0,
         ignored_unsupported: batch.ignored_unsupported,
         failures: batch.failures,
+        updated: Vec::new(),
     };
 
     for item in batch.probed {
         let path_str = item.path.to_string_lossy().to_string();
 
         // Check if path already exists with identical content hash -> skip unchanged (LIB-02).
-        if let Some(mut existing) = db.find_track_by_path(&path_str)?
-            && existing.content_hash == item.content_hash
-        {
+        // A path has several tracks once its contents have changed.
+        if let Some(mut existing) = db.find_track_by_path_and_hash(&path_str, &item.content_hash)? {
             if !existing.available {
                 existing.available = true;
                 db.upsert_track(&existing)?;
+                report.updated.push(existing);
             }
             report.skipped_unchanged += 1;
             continue;
@@ -176,6 +181,7 @@ pub fn commit_scanned_batch(
             moved.source_path = path_str;
             moved.available = true;
             db.upsert_track(&moved)?;
+            report.updated.push(moved);
             report.skipped_unchanged += 1;
             continue;
         }

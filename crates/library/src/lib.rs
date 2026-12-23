@@ -22,6 +22,6 @@ pub use decoder::{
 pub use query::{LibraryFilter, LibrarySort, TrackListItem, filter_and_sort_tracks};
 pub use scanner::{
     ImportFailure, ImportReport, ProbedImportFile, ScannedImportBatch, commit_scanned_batch,
-    compute_file_sha256, import_paths, rescan_library, scan_and_probe_paths,
+    compute_file_sha256, import_paths, rescan_library, scan_and_probe_paths, scan_paths,
 };
 pub use takes::TakeStore;

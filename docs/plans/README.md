@@ -10,7 +10,7 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | --- | --- | --- | --- |
 | 1 | [Component test foundations](01-component-testing.md) | Headless application tests and reproducible CI | Implemented; written fixture procedure open |
 | 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronisation and reliable attempts | Largely implemented; 256-frame route fallback, lock detection, a stricter monitoring test and exact resume after a pause open; hardware evidence open |
-| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; incremental import, settings hash and part of the codec matrix open; corpus evidence open |
+| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; settings hash and part of the codec matrix open; corpus evidence open |
 | 4 | [Practice UX and release qualification](04-practice-and-release.md) | Complete journeys, accessibility, packaging evidence | Journeys implemented; installers, screen readers, hardware matrix and usability open |
 | Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out (passed on rerun with two test threads; cause not confirmed); performance and native measurements not run; egui stays default |
 | Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
@@ -22,9 +22,10 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | P1 | [Range warm-ups](12-range-warmups.md) | Scale warm-ups generated from the comfortable range, self-paced by held pitch | Merged (PR #6), headless-tested only; defaults await confirmation; no real-voice or native-window check |
 | P1 | [MIDI melody import and export](13-midi-melody.md) | Replace a track's melody from a MIDI file, line it up at the playhead, and save a melody as MIDI | Merged (PR #7), headless-tested only; defaults await confirmation; no third-party MIDI file or native dialogue tried |
 | P1 | [Local take recording](14-take-recording.md) | Optionally keep, play back and delete a recording of each scored pass | Merged (PR #8), headless-tested only; defaults await confirmation; no real microphone or output tried. As merged, `Play Take` was silent after a pause; fixed in Plan 15 |
-| P0 | [P0 gap closure](15-p0-gap-closure.md) | Missing regression tests for Plans 1–3, and six defects they found | Implemented on `feature/p0-gap-closure`, headless-tested only |
+| P0 | [P0 gap closure](15-p0-gap-closure.md) | Missing regression tests for Plans 1–3, and six defects they found | Merged (PR #9), headless-tested only |
+| P0 | [Incremental import](16-incremental-import.md) | Tracks appear, open and are analysed while their folder is still being scanned | Implemented on `feature/incremental-import`, headless-tested only; no large real folder tried |
 
-M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9), then longitudinal progress (Plan 10) and octave practice (Plan 11), both chosen 18 December 2026, then range-based warm-ups (Plan 12), also chosen 18 December 2026, then MIDI melody import and export (Plan 13), and local take recording (Plan 14), both from 23 December 2026. That completes the PRD's P1 list. Plan 15 returns to the P0 work that needs no hardware or corpus.
+M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9), then longitudinal progress (Plan 10) and octave practice (Plan 11), both chosen 18 December 2026, then range-based warm-ups (Plan 12), also chosen 18 December 2026, then MIDI melody import and export (Plan 13), and local take recording (Plan 14), both from 23 December 2026. That completes the PRD's P1 list. Plans 15 and 16 return to the P0 work that needs no hardware or corpus.
 
 ## Requirement coverage and gaps
 
@@ -32,7 +33,7 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 | PRD scope | Present implementation | Remaining work / evidence | Plan |
 | --- | --- | --- | --- |
-| LIB-01/02 | [scanner and relinking](../../crates/library/src/scanner.rs), Symphonia decoding, SQLite catalogue, background import and decode | Imports arrive as one batch; `commit_scanned_batch` and `refresh_library` run on the UI thread; codec matrix covers about half the combinations | 3 |
+| LIB-01/02 | [scanner and relinking](../../crates/library/src/scanner.rs), Symphonia decoding, SQLite catalogue, background import and decode | `refresh_library` reads every melody on the UI thread after each analysis; codec matrix covers about half the combinations | 3, 16 |
 | LIB-03 | [queue](../../crates/analysis/src/queue.rs), persisted jobs, bounded worker, one analysis slot | Library list is not refreshed when a job starts | 3 |
 | LIB-04, FIT-01 | Filters, range summaries, fit and key rankings, extreme-note navigation | Large-library responsiveness not measured | 3, 4 |
 | ANA-01/02 | [spectral center separator](../../crates/separator/src/spectral.rs), opt-in ONNX backend, harmonic/Viterbi estimator and quality states | No held-out human vocal corpus or measured full-mix acceptance; centred instruments remain an evaluation risk | 3, 7 |
@@ -46,6 +47,8 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 | Sections 3, 8–10 | Custom piano roll, reduced motion, contrast, accessible note list, cache/privacy controls, packaging templates, staged smoke check | Focus-preservation and large-label tests; built, signed installers; hardware, corpus, screen-reader and usability reports | 3, 4 |
 
 ## Validation record
+
+24 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/incremental-import` (Plan 16): `cargo test --workspace --locked` passed **400 tests**, no failures, 1 ignored. `ui_journeys` and `ui_buttons` together passed 18 with `--features ui-test` and 37 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default and `gpui,ui-test` features) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI has not run on this branch. CI on PR #9 passed on Linux, macOS and Windows before its merge at `c5cafed`.
 
 23 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/p0-gap-closure` (Plan 15): `cargo test --workspace --locked` passed **387 tests**, no failures, 1 ignored. `ui_journeys` and `ui_buttons` together passed 18 with `--features ui-test` and 37 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default and `gpui,ui-test` features) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI has not run on this branch. CI on PR #8 passed on Linux, macOS and Windows before its merge at `63b4726`.
 

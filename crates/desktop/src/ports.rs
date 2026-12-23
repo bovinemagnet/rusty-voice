@@ -110,6 +110,12 @@ pub enum WorkerEvent {
         job_id: u64,
         track_id: String,
     },
+    /// Files read since the last such event, while the import goes on (Plan 16).
+    ImportProgress {
+        request_id: u64,
+        batch: ScannedImportBatch,
+    },
+    /// The import has ended; `batch` holds what no `ImportProgress` has carried.
     ImportCompleted {
         request_id: u64,
         batch: ScannedImportBatch,
