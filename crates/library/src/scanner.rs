@@ -163,9 +163,8 @@ pub fn commit_scanned_batch(
         let path_str = item.path.to_string_lossy().to_string();
 
         // Check if path already exists with identical content hash -> skip unchanged (LIB-02).
-        if let Some(mut existing) = db.find_track_by_path(&path_str)?
-            && existing.content_hash == item.content_hash
-        {
+        // A path has several tracks once its contents have changed.
+        if let Some(mut existing) = db.find_track_by_path_and_hash(&path_str, &item.content_hash)? {
             if !existing.available {
                 existing.available = true;
                 db.upsert_track(&existing)?;

@@ -380,9 +380,10 @@ fn scanning_hands_over_files_as_they_are_found() {
     }
 }
 
-/// LIB-02: an import says which existing tracks it changed.
+/// LIB-02: an import says which existing tracks it changed, and adds no copies of a
+/// file whose contents changed once.
 #[test]
-fn importing_again_reports_returned_and_moved_tracks() {
+fn importing_again_reports_returned_and_moved_tracks_and_adds_no_copies() {
     let tmp = TempDir::new().unwrap();
     let folder = tmp.path().join("music");
     fs::create_dir(&folder).unwrap();
@@ -404,4 +405,12 @@ fn importing_again_reports_returned_and_moved_tracks() {
     assert_eq!(relinked.len(), 1);
     assert_eq!(relinked[0].id, id);
     assert_eq!(relinked[0].source_path, moved.to_string_lossy());
+
+    write_tone(&moved, 330.0);
+    assert_eq!(import().imported.len(), 1, "new contents are a new track");
+    for _ in 0..2 {
+        let again = import();
+        assert_eq!((again.imported.len(), again.skipped_unchanged), (0, 1));
+    }
+    assert_eq!(db.list_tracks().unwrap().len(), 2);
 }

@@ -588,6 +588,21 @@ impl LibraryDb {
             .map_err(DbError::from)
     }
 
+    pub fn find_track_by_path_and_hash(
+        &self,
+        path: &str,
+        hash: &str,
+    ) -> Result<Option<TrackRecord>, DbError> {
+        self.conn
+            .query_row(
+                "SELECT id, source_path, content_hash, title, artist, album, duration_sec, sample_rate_hz, format_label, available, analysis_status, subjective_comfort_rating FROM tracks WHERE source_path = ?1 AND content_hash = ?2",
+                params![path, hash],
+                row_to_track,
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
     pub fn find_track_by_hash(&self, hash: &str) -> Result<Option<TrackRecord>, DbError> {
         self.conn
             .query_row(
