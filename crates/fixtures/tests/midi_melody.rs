@@ -1,7 +1,9 @@
 //! MIDI melody reading and writing against hand-built files (Plan 13 Task 1).
 
-use rusty_voice_analysis::{MidiNote, MidiPart, read_midi_parts, write_midi};
-use rusty_voice_fixtures::smf_bytes;
+use rusty_voice_analysis::{
+    AnalysisInputMode, MidiNote, MidiPart, SongAnalyzer, read_midi_parts, write_midi,
+};
+use rusty_voice_fixtures::{smf_bytes, synth_vocal_tone};
 use rusty_voice_scoring::{ConfidenceClass, NoteEvent};
 
 const BEAT: u32 = 480;
@@ -248,4 +250,31 @@ fn written_file_has_expected_bytes_and_reads_back() {
     let part = read_one(&bytes);
     assert_eq!(part.name, "Tune");
     assert_eq!(ms(&part.notes), [(60, 500, 1_000), (62, 1_000, 1_500)]);
+}
+
+/// Saving trims a melody to the song's length, which must not alter what the
+/// analyser itself found in a song sung to its very end.
+#[test]
+fn analysed_notes_never_run_past_the_end_of_the_song() {
+    let mut found = 0;
+    for frames in [66_150_usize, 66_151, 66_290, 66_371, 66_480, 66_590] {
+        let mono = synth_vocal_tone(220.0, 2.0, 44_100, 0.4, 0.0);
+        let stereo: Vec<f32> = mono[..frames].iter().flat_map(|&s| [s, s]).collect();
+        let (result, _) = SongAnalyzer::default().analyze_stereo(
+            &stereo,
+            44_100,
+            AnalysisInputMode::IsolatedVocal,
+            |_| {},
+        );
+        let duration_sec = frames as f64 / 44_100.0;
+        for note in &result.notes {
+            found += 1;
+            assert!(
+                note.end_sec <= duration_sec,
+                "note ends at {} in a {duration_sec} s song",
+                note.end_sec
+            );
+        }
+    }
+    assert!(found >= 6, "every length should give a note");
 }

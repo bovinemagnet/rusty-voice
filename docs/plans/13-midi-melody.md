@@ -16,7 +16,7 @@ Status (23 December 2026): Tasks 1–5 implemented on `feature/p1-midi-melody` (
 
 1. **An import is a melody edit.** It replaces every note in the editor as one undoable step. Nothing is stored until `Save Revision`. Imported notes are `UserInserted`, approved and `Reliable`, so they are scored, counted in range fit and protected by the reanalysis review. No schema change.
 2. **The track must be analysed first**, because a revision belongs to an analysis. A track where no vocals were found qualifies. Without an analysis both MIDI buttons are disabled and a line explains why.
-3. **Lining up:** imported notes keep the file's own times. `Start Melody at Playhead` moves the whole melody so its first note starts at the playhead, as one undoable step. A different or drifting tempo is not corrected.
+3. **Lining up:** imported notes keep the file's own times. `Start Melody at Playhead` moves the whole melody so its first note starts at the playhead, as one undoable step. It also works on an extracted melody, whose notes then count as the singer's corrections. A different or drifting tempo is not corrected.
 4. **Parts** are split by MIDI track and channel. One part is used straight away; with several the singer chooses. Percussion (channel 10) is ignored. A part is named after its track, or `Track N`, with `channel N` added when a track holds several.
 5. **One note at a time:** notes starting within 0.03 s of each other are a chord and keep only the top note; otherwise a new note ends the one before it.
 6. **Left out, never moved:** notes outside C1–C7 (MIDI 24–96, the editor's limits) or shorter than 0.03 s (the editor's minimum) are dropped and counted in the message. No octave is changed.
@@ -77,7 +77,7 @@ Status (23 December 2026): Tasks 1–5 implemented on `feature/p1-midi-melody` (
 - `pub midi_parts: Vec<MidiPart>` (parts awaiting a choice); `import_melody_midi(&Path)`, `use_midi_part(usize)`, `start_melody_at_playhead()`, `export_melody_midi(&Path)`, `midi_export_file_name() -> String`, `midi_unavailable_reason() -> Option<&'static str>`, `melody_past_end_readout() -> Option<String>`, `melody_unsaved() -> bool`.
 - `FilePickerPort::pick_midi_file() -> Option<PathBuf>` and `save_midi_file(&str) -> Option<PathBuf>`; `FakeFilePickerHandle::queue_midi_path(Option<PathBuf>)` answers either, and `midi_prompt_count()` counts both.
 
-- [x] Red: `importing_a_single_part_replaces_the_melody_until_undone`; `several_parts_wait_for_a_choice`; `a_bad_midi_file_leaves_the_melody_alone`; `midi_needs_an_analysed_track`; `an_imported_melody_gives_a_no_vocals_track_a_range` (characterisation expected); `melody_starts_at_the_playhead`; `saving_drops_notes_past_the_end`; `a_pass_against_an_unsaved_melody_is_not_saved`; `importing_mid_pass_discards_its_samples`; `export_writes_midi_and_refuses_other_extensions`; `opening_another_track_forgets_waiting_parts`; `reanalysis_reviews_a_saved_import` and `finishing_analysis_discards_an_unsaved_import` (characterisation).
+- [x] Red: `importing_midi_with_a_single_part_replaces_the_melody_until_undone`; `midi_import_says_what_was_left_out`; `several_midi_parts_wait_for_a_choice`; `a_bad_midi_file_leaves_the_melody_alone`; `midi_needs_an_analysed_track`; `a_midi_melody_gives_a_track_without_vocals_a_range`; `midi_melody_starts_at_the_playhead`; `saving_a_midi_melody_drops_notes_past_the_end`; `a_pass_against_an_unsaved_midi_melody_is_not_saved`; `importing_or_moving_a_midi_melody_mid_pass_discards_its_samples`; `midi_export_writes_the_melody_and_refuses_other_extensions`; `midi_export_file_name_is_safe_on_every_platform`; `opening_a_track_forgets_waiting_midi_parts`; `reanalysis_reviews_a_saved_midi_melody`; `finishing_an_analysis_discards_an_unsaved_midi_melody` (characterisation); after review, `reanalysis_reviews_an_extracted_melody_moved_without_midi`.
 - [x] Green, then commit "Import and export melodies as MIDI in the controller (Plan 13 Task 3)".
 
 ### Task 4: Both frontends and the shared journey
@@ -98,6 +98,7 @@ Status (23 December 2026): Tasks 1–5 implemented on `feature/p1-midi-melody` (
 - Task 2: all 3 editor tests failed against stubs.
 - Task 3: 14 of 15 controller tests failed against stubs. `a_pass_against_an_unsaved_midi_melody_is_not_saved` failed on the saved attempt, which confirms the existing defect in decision 9. `finishing_an_analysis_discards_an_unsaved_midi_melody` is a characterisation test and was only meaningful once import worked. Removing the trim on save, or the reset of waiting parts, makes the matching test fail.
 - Task 4: the `MidiMelody` journey failed in egui and GPUI because `Import MIDI…` did not exist.
+- Review: moving and saving an extracted melody let reanalysis replace it without asking (ANA-04). `reanalysis_reviews_an_extracted_melody_moved_without_midi` failed, then passed once moved notes counted as edits. `analysed_notes_never_run_past_the_end_of_the_song` passed first time (characterisation): trimming on save does not alter what the analyser found.
 
 ## Known limitations
 
@@ -122,5 +123,6 @@ cargo run -p rusty-voice-desktop --features ui-test --example ui_compare -- comp
 ## Remaining validation (not covered by this plan's tests)
 
 - Real MIDI files from common editors and download sites: part names, tempo maps and how often a playhead shift is enough to line up with a commercial recording.
+- Slow strums: a chord spread over more than 0.03 s keeps a short lower note before its top note.
 - Opening an exported file in a notation or audio editor.
 - Native open and save dialogues on macOS, Windows and Linux; screen-reader checks of the new controls; screenshots.

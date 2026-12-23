@@ -1946,6 +1946,19 @@ fn reanalysis_reviews_a_saved_midi_melody() {
     assert_eq!(targets(&h), [(60.0, 0.0, 1.0), (62.0, 1.0, 2.0)]);
 }
 
+/// Moving the extracted melody is a correction too, so reanalysis must ask (ANA-04).
+#[test]
+fn reanalysis_reviews_an_extracted_melody_moved_without_midi() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    set_playhead(&mut h, 0.4);
+    h.ctrl.start_melody_at_playhead();
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.reanalysis_review.is_some());
+    assert_eq!(targets(&h)[0].1, 0.4);
+}
+
 /// Existing behaviour for any unsaved edit, recorded as a limitation of Plan 13.
 #[test]
 fn finishing_an_analysis_discards_an_unsaved_midi_melody() {

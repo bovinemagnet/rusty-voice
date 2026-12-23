@@ -268,6 +268,10 @@ impl MelodyEditor {
         for note in &mut self.current_notes {
             let (start, end) = (note.start_sec + offset, note.end_sec + offset);
             set_note_times(note, start, end);
+            if note.source == NoteSource::Automatic {
+                // A correction, so reanalysis asks before replacing it (ANA-04).
+                note.source = NoteSource::UserEdited;
+            }
         }
         true
     }
