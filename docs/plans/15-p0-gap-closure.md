@@ -24,14 +24,14 @@ The status lines in Plans 1–4 dated from 17 December. Checked against the code
 2. **A device loss or overrun in a short loop left later passes playing** for as long as the output queue lasted (about 0.2 s). Same cause and fix.
 3. **A reanalysis waiting for review showed "Analysing", and declining it left the track there for good.** The track now shows the status of the analysis in use.
 4. **Cancelling a reanalysis marked a track with a melody as "Unanalysed".** Same fix.
-5. **An analysis that could not be saved, for example on a full disk, was lost.** Its job was marked completed and removed first, and the track stayed on "Analysing". The job is now failed, can be retried, and is queued again after a restart. The melody in use is kept.
+5. **An analysis that could not be saved, for example on a full disk, was lost.** Its job was marked completed and removed first, and the track stayed on "Analysing". The job is now failed, can be retried, and is queued again after a restart. The melody in use is kept. A track that could not be read at that moment left its job running, which blocked the queue; it now fails too.
 6. **A late cancellation notice stopped a newer job for the same track.** Notices for replaced jobs are now ignored.
 
 ## Tests
 
 - [x] `crates/audio/tests/timing_and_queues.rs`: `tones_and_takes_are_heard_after_playback_stops`, `a_stopped_song_is_silent_and_adds_no_underruns`, `stopping_a_short_loop_silences_every_queued_pass`, `pausing_silences_queued_audio_and_drops_unread_microphone_samples`, `replacing_the_source_discards_the_old_audio_and_microphone_samples`, `reconnecting_at_another_rate_starts_clean`.
 - [x] `crates/audio/tests/callback_allocations.rs`: the output and input callback bodies make no allocator calls, including with full and empty queues.
-- [x] `crates/desktop/tests/controller_contracts.rs`: `a_reanalysis_waiting_for_review_or_declined_keeps_the_track_ready`, `replacing_after_review_uses_only_the_fresh_analysis`, `cancelling_a_reanalysis_keeps_the_melody_and_its_status`, `a_late_cancellation_does_not_stop_a_newer_job`, `an_analysis_that_cannot_be_saved_is_failed_and_can_be_retried`, `losing_the_device_saves_an_incomplete_attempt_once`.
+- [x] `crates/desktop/tests/controller_contracts.rs`: `a_reanalysis_waiting_for_review_or_declined_keeps_the_track_ready`, `replacing_after_review_uses_only_the_fresh_analysis`, `cancelling_a_reanalysis_keeps_the_melody_and_its_status`, `a_late_cancellation_does_not_stop_a_newer_job`, `an_analysis_that_cannot_be_saved_is_failed_and_can_be_retried`, `an_unreadable_track_fails_its_job_instead_of_blocking_the_queue`, `singing_again_after_a_pause_saves_two_attempts_and_no_empty_one`, `losing_the_device_saves_an_incomplete_attempt_once`.
 - [x] `crates/separator/src/spectral.rs`: `cancelling_part_way_stops_before_the_end`, `the_vocal_stem_is_not_delayed`.
 - [x] `crates/library/tests/db_contracts.rs`: `a_version_1_library_keeps_its_records_when_upgraded`, from the first commit's schema (`schema_v1.sql`).
 
@@ -39,8 +39,9 @@ The status lines in Plans 1–4 dated from 17 December. Checked against the code
 
 ## Red steps observed
 
-- Defects 1, 3, 4, 5 and 6: each test failed before its fix.
-- Defect 2: the first version of the test passed because its queue held too little of the loop. Once corrected it failed for the device loss, then passed with the fix.
+- Defects 1, 3, 4, 5 and 6: each test failed before its fix. For defect 1, every sound was silent after every kind of stop when run against the old engine.
+- Defect 2: the first version of the test passed because its queue held too little of the loop. Once corrected it failed for the device loss and the overrun, then passed with the fix.
+- Review added the unreadable-track and pause-and-sing-again tests after the fixes. The first fails when that branch no longer fails the job.
 - The other tests passed at once. Each was checked by breaking the code: cancelling only at the start, delaying the stem by 10 samples, skipping the new column, allocating in each callback, leaving out the flush on pause or on load, keeping the old timing after an output change, not saving on device loss, and merging instead of replacing. The load and output-change breakages were missed at first, so those two tests were made stricter.
 
 ## Awaiting the maintainer

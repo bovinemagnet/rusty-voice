@@ -2907,3 +2907,56 @@ fn losing_the_device_saves_an_incomplete_attempt_once() {
     let saved = h.ctrl.db.list_attempts(&profile, &id).unwrap();
     assert_eq!(saved.len(), 1, "stopping afterwards does not save it again");
 }
+
+/// A track that cannot be read must not leave its job running, which blocks the queue.
+#[test]
+fn an_unreadable_track_fails_its_job_instead_of_blocking_the_queue() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    let job_id = start_reanalysis(&mut h);
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    disk.execute_batch("UPDATE tracks SET duration_sec = 'damaged';")
+        .unwrap();
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id,
+        track_id: id.clone(),
+        result: Box::new(synthetic_analysis_for(Vec::new(), 44_100, 3.0)),
+        stem_cache_path: None,
+    });
+    h.ctrl.poll_background_events();
+    let job = &h.ctrl.analysis_queue.jobs()[0];
+    assert!(matches!(job.state, AnalysisJobState::Failed { .. }));
+
+    disk.execute_batch("UPDATE tracks SET duration_sec = 3.0;")
+        .unwrap();
+    h.ctrl.retry_job(&id);
+    h.ctrl.pump_analysis_queue();
+    assert_eq!(h.worker.take_analysis_requests().len(), 1);
+}
+
+/// The engine starts a generation when it pauses and another when it plays again.
+#[test]
+fn singing_again_after_a_pause_saves_two_attempts_and_no_empty_one() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    for generation_id in [2, 4] {
+        h.ctrl.play();
+        push_playing_telemetry(&h, generation_id, 1.0);
+        push_sung_frames(&h, generation_id, 1.0, 0.2, 2.6);
+        h.ctrl.poll_background_events();
+        h.ctrl.pause();
+        let mut paused = h.base_telemetry();
+        paused.playing = false;
+        paused.generation_id = generation_id + 1;
+        h.audio.push_event(AudioEvent::Telemetry(Box::new(paused)));
+        h.ctrl.poll_background_events();
+        h.ctrl.pause();
+    }
+    let attempts = &h.ctrl.track_attempts;
+    assert_eq!(attempts.len(), 2);
+    for attempt in attempts {
+        assert_eq!(attempt.completion_status, "completed");
+        assert!(attempt.summary.overall_score.unwrap() > 90.0);
+    }
+}
