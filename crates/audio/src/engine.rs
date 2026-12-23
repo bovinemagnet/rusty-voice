@@ -616,7 +616,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     .monitoring_enabled
                     .store(false, Ordering::Release);
                 self.transport.pause();
-                self.flush_for_discontinuity(self.transport.generation_id() + 1);
+                self.flush_for_discontinuity(self.transport.generation_id());
                 drop(self.active_output.take());
                 let (new_mon_prod, new_mon_cons) = RingBuffer::<MonitorSample>::new(16_384);
                 self.mon_prod = new_mon_prod;
@@ -681,8 +681,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             AudioCommand::Pause => {
                 self.transport.pause();
                 // Flush queued playback audio so paused transport does not keep playing buffered frames.
-                let next_gen = self.transport.generation_id().wrapping_add(1).max(1);
-                self.flush_for_discontinuity(next_gen);
+                self.flush_for_discontinuity(self.transport.generation_id());
             }
             AudioCommand::SeekSeconds(sec) => {
                 self.transport.seek_seconds(sec);
@@ -802,7 +801,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     self.shared
                         .monitoring_enabled
                         .store(false, Ordering::Release);
-                    let probe_gen = self.presented_generation_id.wrapping_add(1).max(1);
+                    let probe_gen = self.transport.generation_id();
                     self.flush_for_discontinuity(probe_gen);
                     let probe = generate_calibration_signal(out_sr);
                     let target_len = ((probe.samples.len() as f64 / f64::from(out_sr) + 0.30)
@@ -848,7 +847,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 self.shared
                     .monitoring_enabled
                     .store(false, Ordering::Release);
-                self.flush_for_discontinuity(gen_id.wrapping_add(1).max(1));
+                self.flush_for_discontinuity(self.transport.generation_id());
                 events.push(AudioEvent::StreamDiscontinuity {
                     reason:
                         "Audio capture buffer overflowed; scoring paused and monitoring disabled."
@@ -919,8 +918,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         drop(self.active_input.take());
         self.mic_status = MicStatus::Inactive;
         self.latest_pitch = None;
-        let next_gen = self.presented_generation_id.wrapping_add(1).max(1);
-        self.flush_for_discontinuity(next_gen);
+        self.flush_for_discontinuity(self.transport.generation_id());
         events.push(AudioEvent::DeviceLost { reason });
     }
 

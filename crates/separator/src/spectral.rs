@@ -350,6 +350,39 @@ mod tests {
         assert!(matches!(result, Err(SeparationError::Cancelled)));
     }
 
+    /// The flag is raised part-way through, as when a singer cancels a running job (LIB-03).
+    #[test]
+    fn cancelling_part_way_stops_before_the_end() {
+        let sr = 48_000_u32;
+        let stereo = lcg_stereo_noise(sr as usize * 4);
+        let cancel = AtomicBool::new(false);
+        let mut last = 0.0;
+        let result = SpectralCenterVocalSeparator.separate_stereo(&stereo, sr, &cancel, &mut |p| {
+            last = p;
+            if p > 0.25 {
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        assert!(matches!(result, Err(SeparationError::Cancelled)));
+        assert!(last < 0.35, "ran on to {last}");
+    }
+
+    /// The stem needs no alignment offset: a centred click stays where it was (PRA-01).
+    #[test]
+    fn the_vocal_stem_is_not_delayed() {
+        let sr = 48_000_u32;
+        for click in [5_000_usize, 20_123] {
+            let mut stereo = vec![0.0_f32; sr as usize];
+            stereo[click * 2] = 1.0;
+            stereo[click * 2 + 1] = 1.0;
+            let vocal = separate(&SpectralCenterVocalSeparator, &stereo, sr).vocal_mono;
+            let peak = (0..vocal.len())
+                .max_by(|&a, &b| vocal[a].abs().total_cmp(&vocal[b].abs()))
+                .unwrap();
+            assert_eq!(peak, click);
+        }
+    }
+
     #[test]
     fn dual_mono_input_returns_band_limited_mix() {
         // Identical L/R carries no side energy, so today's separator treats the whole

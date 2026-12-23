@@ -4,7 +4,7 @@
 //! Exercises the real preallocated `rtrb` ring buffers and callback functions
 //! without touching CPAL or physical audio hardware.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -39,6 +39,8 @@ struct FakeBackendControl {
     out_ring_cap: usize,
     in_ring_cap: usize,
     deny_input: bool,
+    /// Rate of streams opened from now on, if not zero.
+    reopen_sr: Arc<AtomicU32>,
     output_end: Arc<Mutex<Option<FakeOutputEnd>>>,
     input_end: Arc<Mutex<Option<FakeInputEnd>>>,
 }
@@ -51,8 +53,16 @@ impl FakeBackendControl {
             out_ring_cap,
             in_ring_cap: in_sr as usize,
             deny_input: false,
+            reopen_sr: Arc::default(),
             output_end: Arc::new(Mutex::new(None)),
             input_end: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn opened_rate(&self, first: u32) -> u32 {
+        match self.reopen_sr.load(Ordering::Acquire) {
+            0 => first,
+            rate => rate,
         }
     }
 
@@ -109,7 +119,7 @@ impl AudioBackend for FakeAudioBackend {
     ) -> Result<ActiveOutputStream<Self::OutputHandle>, AudioError> {
         let (producer, consumer) = RingBuffer::<OutputFrame>::new(self.ctrl.out_ring_cap);
         let (pres_prod, presentation_cons) = RingBuffer::<OutputPresentationEvent>::new(512);
-        let sr = self.ctrl.out_sr;
+        let sr = self.ctrl.opened_rate(self.ctrl.out_sr);
         *self.ctrl.output_end.lock().unwrap() = Some(FakeOutputEnd {
             consumer,
             monitor_cons,
@@ -141,7 +151,7 @@ impl AudioBackend for FakeAudioBackend {
             return Err(AudioError::StreamBuild("permission denied".into()));
         }
         let (producer, consumer) = RingBuffer::<CapturedSample>::new(self.ctrl.in_ring_cap);
-        let sr = self.ctrl.in_sr;
+        let sr = self.ctrl.opened_rate(self.ctrl.in_sr);
         *self.ctrl.input_end.lock().unwrap() = Some(FakeInputEnd {
             producer,
             shared,
@@ -1237,5 +1247,246 @@ fn a_tone_or_calibration_stops_a_take() {
         core.step(&mut events, true);
         let t = latest_telemetry(&events).expect("telemetry");
         assert!(!t.take_playing, "{name}");
+    }
+}
+
+// ---- Plan 15: flushing on pause, source replacement and reconnect ----
+
+/// Playing a loud source, with a full output queue and unread microphone samples.
+fn core_with_full_queues(ctrl: &FakeBackendControl) -> AudioWorkerCore<FakeAudioBackend> {
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    for cmd in [
+        AudioCommand::LoadSource(level_source(ctrl.out_sr, 0.8)),
+        AudioCommand::StartMicCapture,
+        AudioCommand::SetCountIn(false),
+        AudioCommand::SetMasterVolume(1.0),
+        AudioCommand::Play,
+    ] {
+        core.handle_command(cmd, &mut events);
+    }
+    core.step(&mut events, false);
+    assert!(ctrl.run_output_callback(256, Some(0), Some(0))[0] > 0.1);
+    ctrl.run_input_callback(&sine(440.0, ctrl.in_sr, 0, 8192), Some(0));
+    core
+}
+
+fn level_source(sr: u32, level: f32) -> AudioSource {
+    AudioSource::from_mono(sr, &vec![level; sr as usize * 3])
+}
+
+/// No pitch from the 440 Hz sung before the change may be reported after it.
+fn assert_no_stale_pitch(events: &[AudioEvent]) {
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AudioEvent::PitchFrame(p) if p.estimate.freq_hz.is_some()
+        )),
+        "pitch sung before the change was reported after it"
+    );
+}
+
+#[test]
+fn pausing_silences_queued_audio_and_drops_unread_microphone_samples() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let mut core = core_with_full_queues(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    let heard = ctrl.run_output_callback(2048, Some(0), Some(0));
+    assert!(heard.iter().all(|&s| s == 0.0));
+    core.step(&mut events, true);
+    assert_no_stale_pitch(&events);
+
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+    assert_no_stale_pitch(&events);
+    assert!(peak_heard(&ctrl, &mut core) > 0.1, "the song resumes");
+}
+
+#[test]
+fn replacing_the_source_discards_the_old_audio_and_microphone_samples() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let mut core = core_with_full_queues(&ctrl);
+    let mut events = Vec::new();
+    core.handle_command(
+        AudioCommand::LoadSource(level_source(48_000, -0.8)),
+        &mut events,
+    );
+    // The song stays silent, or plays the new source, from the moment it is replaced.
+    let heard = ctrl.run_output_callback(2048, Some(0), Some(0));
+    assert!(heard.iter().all(|&s| s <= 0.0), "the old source was heard");
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+    assert_no_stale_pitch(&events);
+    let heard = ctrl.run_output_callback(2048, Some(0), Some(0));
+    assert!(heard.iter().all(|&s| s <= 0.0), "the old source was heard");
+    assert!(heard.iter().any(|&s| s < -0.1), "the new source plays");
+}
+
+/// PRD mandatory regression: unplug, then reconnect at a different sample rate.
+#[test]
+fn reconnecting_at_another_rate_starts_clean() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let mut core = core_with_full_queues(&ctrl);
+    let mut events = Vec::new();
+    core.shared().output_fault.store(true, Ordering::Release);
+    core.step(&mut events, true);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AudioEvent::DeviceLost { .. }))
+    );
+    assert_no_stale_pitch(&events);
+
+    ctrl.reopen_sr.store(44_100, Ordering::Release);
+    events.clear();
+    core.handle_command(
+        AudioCommand::SelectOutputDevice { device_id: None },
+        &mut events,
+    );
+    let signature = &core.timing_model().unwrap().signature;
+    assert_eq!(signature.output_sample_rate_hz, 44_100);
+    core.handle_command(AudioCommand::StartMicCapture, &mut events);
+    core.step(&mut events, true);
+    let telemetry = latest_telemetry(&events).unwrap();
+    assert!(!telemetry.playing);
+    assert!(!telemetry.monitoring_enabled);
+    assert_eq!(telemetry.output_sample_rate_hz, 44_100);
+    let heard = ctrl.run_output_callback(2048, Some(0), Some(0));
+    assert!(heard.iter().all(|&s| s == 0.0));
+
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, true);
+    assert!(ctrl.run_output_callback(256, Some(0), Some(0))[0] > 0.1);
+    let signature = core.timing_model().unwrap().signature.clone();
+    assert_eq!(signature.output_sample_rate_hz, 44_100);
+    assert_eq!(signature.input_sample_rate_hz, 44_100);
+    assert_no_stale_pitch(&events);
+}
+
+/// Runs output blocks for half a second and returns the loudest sample heard.
+fn peak_heard(ctrl: &FakeBackendControl, core: &mut AudioWorkerCore<FakeAudioBackend>) -> f32 {
+    let mut events = Vec::new();
+    let mut peak = 0.0_f32;
+    for _ in 0..94 {
+        core.step(&mut events, false);
+        for s in ctrl.run_output_callback(256, Some(0), Some(0)) {
+            peak = peak.max(s.abs());
+        }
+    }
+    peak
+}
+
+/// Ways playback stops, other than the song ending.
+fn stop_playback(
+    how: &str,
+    ctrl: &FakeBackendControl,
+    core: &mut AudioWorkerCore<FakeAudioBackend>,
+) {
+    let mut events = Vec::new();
+    match how {
+        "pause" => core.handle_command(AudioCommand::Pause, &mut events),
+        "output change" => core.handle_command(
+            AudioCommand::SelectOutputDevice { device_id: None },
+            &mut events,
+        ),
+        "device loss" => {
+            core.handle_command(AudioCommand::SimulateDeviceLoss("x".into()), &mut events);
+        }
+        "overrun" => {
+            core.shared().overrun_count.fetch_add(1, Ordering::Relaxed);
+            core.step(&mut events, false);
+        }
+        "calibration" => {
+            core.handle_command(AudioCommand::StartLoopbackCalibration, &mut events);
+            for _ in 0..1_000 {
+                core.step(&mut events, false);
+                let _ = ctrl.run_output_callback(256, Some(0), Some(0));
+                ctrl.run_input_callback(&[0.0; 256], Some(0));
+                if events
+                    .iter()
+                    .any(|e| matches!(e, AudioEvent::CalibrationCompleted(_)))
+                {
+                    return;
+                }
+            }
+            panic!("calibration did not finish");
+        }
+        other => unreachable!("{other}"),
+    }
+}
+
+const STOPS: [&str; 5] = [
+    "pause",
+    "output change",
+    "device loss",
+    "overrun",
+    "calibration",
+];
+
+/// AUD-01, PRA-04 and Plan 14: these sounds are mostly used while the song is stopped.
+#[test]
+fn tones_and_takes_are_heard_after_playback_stops() {
+    for how in STOPS {
+        for (name, sound) in [
+            ("a test tone", AudioCommand::TriggerTestTone),
+            (
+                "a reference tone",
+                AudioCommand::TriggerReferenceTone {
+                    midi: 57.0,
+                    duration_sec: 0.4,
+                },
+            ),
+            (
+                "a take",
+                AudioCommand::PlayTake {
+                    sample_rate_hz: 48_000,
+                    samples: vec![0.5; 19_200].into(),
+                },
+            ),
+        ] {
+            let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+            let mut core = playing_core(&ctrl);
+            stop_playback(how, &ctrl, &mut core);
+            core.handle_command(sound, &mut Vec::new());
+            let peak = peak_heard(&ctrl, &mut core);
+            assert!(peak > 0.05, "{name} after {how} was silent");
+        }
+    }
+}
+
+/// Underruns are a release measurement, so a stopped song must not add to them.
+#[test]
+fn a_stopped_song_is_silent_and_adds_no_underruns() {
+    for how in STOPS {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let mut core = core_with_full_queues(&ctrl);
+        stop_playback(how, &ctrl, &mut core);
+        // The first block may find the queue flushed and not yet refilled.
+        let _ = ctrl.run_output_callback(256, Some(0), Some(0));
+        core.step(&mut Vec::new(), false);
+        let before = core.shared().underrun_count.load(Ordering::Relaxed);
+        assert_eq!(peak_heard(&ctrl, &mut core), 0.0, "{how}");
+        let after = core.shared().underrun_count.load(Ordering::Relaxed);
+        assert_eq!(after, before, "{how}");
+    }
+}
+
+/// The queue holds several passes of a short loop; all of them must go.
+#[test]
+fn stopping_a_short_loop_silences_every_queued_pass() {
+    for how in ["pause", "device loss", "overrun"] {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let mut core = core_with_full_queues(&ctrl);
+        let mut events = Vec::new();
+        let region = LoopRegion::from_seconds(0.0, 0.05, 48_000, true);
+        core.handle_command(AudioCommand::SetLoopRegion(Some(region)), &mut events);
+        core.handle_command(AudioCommand::RestartPhrase, &mut events);
+        core.step(&mut events, false);
+        assert!(ctrl.run_output_callback(256, Some(0), Some(0))[0] > 0.1);
+        // The flushed frames have gone, so this fills the queue with the loop.
+        core.step(&mut events, false);
+        stop_playback(how, &ctrl, &mut core);
+        assert_eq!(peak_heard(&ctrl, &mut core), 0.0, "{how}");
     }
 }

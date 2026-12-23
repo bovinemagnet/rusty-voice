@@ -29,6 +29,7 @@ rusty-voice-transport = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 rusty-voice-fixtures = { path = "../fixtures" }
 tempfile = { workspace = true }
 
