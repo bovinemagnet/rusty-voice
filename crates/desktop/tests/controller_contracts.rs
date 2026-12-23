@@ -7,13 +7,15 @@
 use std::sync::atomic::AtomicBool;
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
-use rusty_voice_analysis::{AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer};
+use rusty_voice_analysis::{
+    AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer, read_midi_parts,
+};
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_desktop::{
     ActiveTab, AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeWorkerHandle,
     FakeWorkerPort, RustyVoiceApp, WorkerEvent,
 };
-use rusty_voice_fixtures::{synth_vocal_tone, write_wav_pcm16};
+use rusty_voice_fixtures::{smf_bytes, synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::{
     LibraryDb, StemCache, TrackAnalysisStatus, decode_audio_file, scan_and_probe_paths,
 };
@@ -563,6 +565,14 @@ fn open_practice_track_with(
     end_sec: f64,
     confidence: ConfidenceClass,
 ) {
+    let notes = vec![NoteEvent::new(
+        1, start_sec, end_sec, 44_100, 57.0, confidence, 0.95,
+    )];
+    open_analysed_track(h, synthetic_analysis_for(notes, 44_100, 3.0));
+}
+
+/// Imports a 3 s track, completes its analysis with `result` and opens it.
+fn open_analysed_track(h: &mut TestHarness, result: AnalysisResult) {
     let wav = h.make_wav("speed_a3.wav", 220.0, 3.0);
     h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
     let import_reqs = h.worker.take_import_requests();
@@ -574,16 +584,17 @@ fn open_practice_track_with(
     h.ctrl.poll_background_events();
     let track_id = h.ctrl.track_items[0].track.id.clone();
     let analysis_reqs = h.worker.take_analysis_requests();
-    let notes = vec![NoteEvent::new(
-        1, start_sec, end_sec, 44_100, 57.0, confidence, 0.95,
-    )];
     h.worker.push_event(WorkerEvent::AnalysisCompleted {
         job_id: analysis_reqs[0].job_id,
         track_id: track_id.clone(),
-        result: Box::new(synthetic_analysis_for(notes, 44_100, 3.0)),
+        result: Box::new(result),
         stem_cache_path: None,
     });
     h.ctrl.poll_background_events();
+    decode_and_open(h, track_id);
+}
+
+fn decode_and_open(h: &mut TestHarness, track_id: String) {
     h.ctrl.open_track_for_practice(&track_id, None);
     let decode_reqs = h.worker.take_decode_requests();
     let decoded = decode_audio_file(&decode_reqs[0].source_path).unwrap();
@@ -1539,4 +1550,422 @@ fn leaving_the_profile_tab_pauses_warmup_capture() {
             .any(|c| matches!(c, AudioCommand::StartMicCapture))
     );
     assert!(h.ctrl.warmup.as_ref().unwrap().active);
+}
+
+// ---- Plan 13 Task 3: MIDI melodies in the controller ----
+
+/// A key with its start and end beat.
+type BeatNote = (u8, u32, u32);
+
+/// Writes a MIDI file with one track per part, at 120 BPM (half a second a beat).
+fn write_midi_file(
+    h: &TestHarness,
+    file: &str,
+    parts: &[(&str, &[BeatNote])],
+) -> std::path::PathBuf {
+    let tracks: Vec<_> = parts
+        .iter()
+        .map(|(name, notes)| {
+            let mut title = vec![0xFF, 0x03, name.len() as u8];
+            title.extend(name.as_bytes());
+            let mut track = vec![(0, title)];
+            let mut beat = 0;
+            for &(key, start, end) in *notes {
+                track.push(((start - beat) * 480, vec![0x90, key, 100]));
+                track.push(((end - start) * 480, vec![0x80, key, 0]));
+                beat = end;
+            }
+            track
+        })
+        .collect();
+    let path = h._tmp.path().join(file);
+    std::fs::write(&path, smf_bytes(1, 480, &tracks)).unwrap();
+    path
+}
+
+/// Active targets as `(midi, start, end)`.
+fn targets(h: &TestHarness) -> Vec<(f64, f64, f64)> {
+    h.ctrl
+        .active_notes()
+        .iter()
+        .map(|n| (n.midi_center, n.start_sec, n.end_sec))
+        .collect()
+}
+
+fn set_playhead(h: &mut TestHarness, position_sec: f64) {
+    let mut tel = h.base_telemetry();
+    tel.position_sec = position_sec;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+    h.ctrl.poll_background_events();
+}
+
+const ANALYSED: [(f64, f64, f64); 1] = [(57.0, 0.2, 2.6)];
+
+#[test]
+fn importing_midi_with_a_single_part_replaces_the_melody_until_undone() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.piano_roll.selected_note_id = Some(1);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 1, 2), (62, 2, 4)])]);
+    h.ctrl.import_melody_midi(&midi);
+    assert_eq!(targets(&h), [(60.0, 0.5, 1.0), (62.0, 1.0, 2.0)]);
+    assert_eq!(h.ctrl.active_notes()[0].sample_rate_hz, 44_100);
+    assert!(h.ctrl.midi_parts.is_empty());
+    assert_eq!(h.ctrl.piano_roll.selected_note_id, None);
+    assert!(h.ctrl.melody_unsaved());
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Imported 2 notes from \"Tune\". Save Revision to keep them.")
+    );
+    // Nothing is stored yet.
+    let track_id = h.ctrl.loaded_track.as_ref().unwrap().id.clone();
+    let stored = |h: &TestHarness| {
+        let rev = h.ctrl.db.get_latest_melody_revision(&track_id);
+        rev.unwrap().unwrap().notes.len()
+    };
+    assert_eq!(stored(&h), 1);
+
+    h.ctrl.melody_editor.as_mut().unwrap().undo();
+    assert_eq!(targets(&h), ANALYSED);
+    assert!(!h.ctrl.melody_unsaved());
+
+    h.ctrl.melody_editor.as_mut().unwrap().redo();
+    h.ctrl.save_current_melody_revision();
+    assert!(!h.ctrl.melody_unsaved());
+    assert_eq!(stored(&h), 2);
+}
+
+#[test]
+fn midi_import_says_what_was_left_out() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    // Two chord notes under E4, then a key above C7.
+    let path = h._tmp.path().join("chord.mid");
+    let on = |key| (0, vec![0x90, key, 100]);
+    let track = vec![
+        on(60),
+        on(62),
+        on(64),
+        (480, vec![0x80, 60, 0]),
+        (0, vec![0x80, 62, 0]),
+        (0, vec![0x80, 64, 0]),
+        on(100),
+        (480, vec![0x80, 100, 0]),
+    ];
+    std::fs::write(&path, smf_bytes(0, 480, &[track])).unwrap();
+    h.ctrl.import_melody_midi(&path);
+    assert_eq!(targets(&h), [(64.0, 0.0, 0.5)]);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some(
+            "Imported 1 note from \"Track 1\". Left out 2 lower chord notes. Left out 1 note outside C1–C7 or too short to sing. Save Revision to keep them."
+        )
+    );
+}
+
+#[test]
+fn several_midi_parts_wait_for_a_choice() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(
+        &h,
+        "band.mid",
+        &[
+            ("Bass", &[(36, 0, 4)]),
+            ("Vocals", &[(60, 0, 1), (64, 1, 2)]),
+        ],
+    );
+    h.ctrl.import_melody_midi(&midi);
+    assert_eq!(targets(&h), ANALYSED, "nothing changes before a choice");
+    let labels: Vec<_> = h.ctrl.midi_parts.iter().map(|p| p.label()).collect();
+    assert_eq!(labels, ["Bass (1 note, C2–C2)", "Vocals (2 notes, C4–E4)"]);
+    h.ctrl.use_midi_part(1);
+    assert_eq!(targets(&h), [(60.0, 0.0, 0.5), (64.0, 0.5, 1.0)]);
+    assert!(h.ctrl.midi_parts.is_empty());
+    h.ctrl.use_midi_part(1); // A stale click does nothing.
+    assert_eq!(targets(&h).len(), 2);
+}
+
+#[test]
+fn a_bad_midi_file_leaves_the_melody_alone() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let huge = h._tmp.path().join("huge.mid");
+    std::fs::write(&huge, vec![0_u8; 1024 * 1024 + 1]).unwrap();
+    let audio = h._tmp.path().join("speed_a3.wav");
+    std::fs::write(h._tmp.path().join("text.mid"), "not midi").unwrap();
+    for (path, expected) in [
+        (h._tmp.path().join("missing.mid"), "MIDI import failed"),
+        (h._tmp.path().join("text.mid"), "not a readable MIDI file"),
+        (huge, "larger than 1 MiB"),
+        (audio, "not a readable MIDI file"),
+    ] {
+        h.ctrl.clear_error();
+        h.ctrl.import_melody_midi(&path);
+        let error = h.ctrl.last_error.clone().unwrap_or_default();
+        assert!(error.contains(expected), "{error:?} lacks {expected:?}");
+        assert_eq!(targets(&h), ANALYSED);
+        assert!(!h.ctrl.melody_unsaved());
+    }
+}
+
+#[test]
+fn midi_needs_an_analysed_track() {
+    let mut h = TestHarness::new();
+    let wav = h.make_wav("fresh.wav", 220.0, 3.0);
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let import = h.worker.take_import_requests().remove(0);
+    let batch = scan_and_probe_paths(&import.paths, &AtomicBool::new(false));
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: import.request_id,
+        batch,
+    });
+    h.ctrl.poll_background_events();
+    let track_id = h.ctrl.track_items[0].track.id.clone();
+    decode_and_open(&mut h, track_id);
+    let reason = "Analyse this track before importing or exporting its melody.";
+    assert_eq!(h.ctrl.midi_unavailable_reason(), Some(reason));
+
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 1)])]);
+    h.ctrl.import_melody_midi(&midi);
+    assert!(h.ctrl.active_notes().is_empty());
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains(reason));
+
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    assert_eq!(h.ctrl.midi_unavailable_reason(), None);
+}
+
+#[test]
+fn a_midi_melody_gives_a_track_without_vocals_a_range() {
+    let mut h = TestHarness::new();
+    let mut analysis = synthetic_analysis_for(Vec::new(), 44_100, 3.0);
+    analysis.quality_state = AnalysisQualityState::InsufficientVocalEvidence;
+    open_analysed_track(&mut h, analysis);
+    assert_eq!(h.ctrl.midi_unavailable_reason(), None);
+    let low = |h: &TestHarness| {
+        let range = h.ctrl.track_items[0].range_summary.clone();
+        range.unwrap().sustained_low.map(|e| e.midi)
+    };
+    assert_eq!(low(&h), None);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 1), (64, 1, 4)])]);
+    h.ctrl.import_melody_midi(&midi);
+    h.ctrl.save_current_melody_revision();
+    assert_eq!(low(&h), Some(60.0));
+}
+
+#[test]
+fn midi_melody_starts_at_the_playhead() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 1), (62, 2, 3)])]);
+    h.ctrl.import_melody_midi(&midi);
+    set_playhead(&mut h, 0.75);
+    h.ctrl.start_melody_at_playhead();
+    assert_eq!(targets(&h), [(60.0, 0.75, 1.25), (62.0, 1.75, 2.25)]);
+    h.ctrl.melody_editor.as_mut().unwrap().undo();
+    assert_eq!(targets(&h)[0], (60.0, 0.0, 0.5));
+}
+
+#[test]
+fn saving_a_midi_melody_drops_notes_past_the_end() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h); // 3 s long: beat 6.
+    let midi = write_midi_file(
+        &h,
+        "tune.mid",
+        &[("Tune", &[(60, 0, 1), (62, 5, 7), (64, 8, 9)])],
+    );
+    h.ctrl.import_melody_midi(&midi);
+    assert_eq!(targets(&h).len(), 3, "kept until saved, so it can be moved");
+    assert_eq!(
+        h.ctrl.melody_past_end_readout().as_deref(),
+        Some("1 note is past the end of the song. Save Revision leaves it out.")
+    );
+    h.ctrl.save_current_melody_revision();
+    assert_eq!(targets(&h), [(60.0, 0.0, 0.5), (62.0, 2.5, 3.0)]);
+    assert_eq!(h.ctrl.melody_past_end_readout(), None);
+    assert!(!h.ctrl.melody_unsaved());
+    let saved = &h.ctrl.loaded_revision.as_ref().unwrap().notes;
+    assert_eq!(saved.len(), 2);
+}
+
+#[test]
+fn a_pass_against_an_unsaved_midi_melody_is_not_saved() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(57, 0, 5)])]);
+    h.ctrl.import_melody_midi(&midi);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.0, 2.5);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert!(
+        h.ctrl.last_score_summary.is_some(),
+        "still scored on screen"
+    );
+    assert!(h.ctrl.track_attempts.is_empty());
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some(
+            "This pass was not added to your history: the melody has unsaved changes. Save Revision first."
+        )
+    );
+
+    h.ctrl.save_current_melody_revision();
+    h.ctrl.play();
+    push_playing_telemetry(&h, 3, 1.0);
+    push_sung_frames(&h, 3, 1.0, 0.0, 2.5);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(
+        h.ctrl.track_attempts[0].melody_revision_id,
+        h.ctrl.loaded_revision.as_ref().unwrap().id
+    );
+}
+
+#[test]
+fn importing_or_moving_a_midi_melody_mid_pass_discards_its_samples() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(57, 1, 5)])]);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 1.0);
+    h.ctrl.poll_background_events();
+    assert!(!h.ctrl.pass_samples.is_empty());
+    h.ctrl.import_melody_midi(&midi);
+    assert!(h.ctrl.pass_samples.is_empty());
+
+    push_sung_frames(&h, 2, 1.0, 1.0, 1.5);
+    h.ctrl.poll_background_events();
+    assert!(!h.ctrl.pass_samples.is_empty());
+    h.ctrl.start_melody_at_playhead();
+    assert!(h.ctrl.pass_samples.is_empty());
+}
+
+#[test]
+fn midi_export_writes_the_melody_and_refuses_other_extensions() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    assert_eq!(h.ctrl.midi_export_file_name(), "speed_a3.mid");
+    let path = h._tmp.path().join("out.MID");
+    h.ctrl.export_melody_midi(&path);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Exported 1 note to out.MID.")
+    );
+    let parts = read_midi_parts(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(parts[0].label(), "speed_a3 (1 note, A3–A3)");
+
+    // An export can never replace a song.
+    let song = h._tmp.path().join("speed_a3.wav");
+    let before = std::fs::read(&song).unwrap();
+    h.ctrl.export_melody_midi(&song);
+    assert_eq!(std::fs::read(&song).unwrap(), before);
+    assert_eq!(
+        h.ctrl.last_error.as_deref(),
+        Some("MIDI export failed: Choose a file name ending in .mid.")
+    );
+
+    // Everything marked as accompaniment: there is no melody to write.
+    h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+    let empty = h._tmp.path().join("empty.mid");
+    h.ctrl.export_melody_midi(&empty);
+    assert!(!empty.exists());
+    assert_eq!(
+        h.ctrl.last_error.as_deref(),
+        Some("MIDI export failed: There are no notes to export.")
+    );
+}
+
+#[test]
+fn midi_export_file_name_is_safe_on_every_platform() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.loaded_track.as_mut().unwrap().title = "AC/DC: Live? ".into();
+    assert_eq!(h.ctrl.midi_export_file_name(), "AC-DC- Live-.mid");
+    h.ctrl.loaded_track.as_mut().unwrap().title = " ".into();
+    assert_eq!(h.ctrl.midi_export_file_name(), "melody.mid");
+}
+
+#[test]
+fn opening_a_track_forgets_waiting_midi_parts() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(
+        &h,
+        "band.mid",
+        &[("Bass", &[(36, 0, 4)]), ("Vocals", &[(60, 0, 1)])],
+    );
+    h.ctrl.import_melody_midi(&midi);
+    assert_eq!(h.ctrl.midi_parts.len(), 2);
+    let track_id = h.ctrl.loaded_track.as_ref().unwrap().id.clone();
+    decode_and_open(&mut h, track_id);
+    assert!(h.ctrl.midi_parts.is_empty());
+}
+
+/// Re-analyses the open track; the fresh analysis is one G3 note.
+fn finish_reanalysis(h: &mut TestHarness) {
+    let track = h.ctrl.loaded_track.clone().unwrap();
+    h.ctrl
+        .enqueue_analysis(&track, AnalysisInputMode::IsolatedVocal, 50);
+    h.ctrl.pump_analysis_queue();
+    let req = h.worker.take_analysis_requests().remove(0);
+    let notes = vec![NoteEvent::new(
+        1,
+        0.5,
+        1.5,
+        44_100,
+        55.0,
+        ConfidenceClass::Reliable,
+        0.9,
+    )];
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: req.job_id,
+        track_id: track.id,
+        result: Box::new(synthetic_analysis_for(notes, 44_100, 3.0)),
+        stem_cache_path: None,
+    });
+    h.ctrl.poll_background_events();
+}
+
+#[test]
+fn reanalysis_reviews_a_saved_midi_melody() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 2), (62, 2, 4)])]);
+    h.ctrl.import_melody_midi(&midi);
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.reanalysis_review.is_some());
+    assert_eq!(targets(&h).len(), 2);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [(60.0, 0.0, 1.0), (62.0, 1.0, 2.0)]);
+}
+
+/// Moving the extracted melody is a correction too, so reanalysis must ask (ANA-04).
+#[test]
+fn reanalysis_reviews_an_extracted_melody_moved_without_midi() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    set_playhead(&mut h, 0.4);
+    h.ctrl.start_melody_at_playhead();
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.reanalysis_review.is_some());
+    assert_eq!(targets(&h)[0].1, 0.4);
+}
+
+/// Existing behaviour for any unsaved edit, recorded as a limitation of Plan 13.
+#[test]
+fn finishing_an_analysis_discards_an_unsaved_midi_melody() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 2)])]);
+    h.ctrl.import_melody_midi(&midi);
+    finish_reanalysis(&mut h);
+    assert_eq!(targets(&h), [(55.0, 0.5, 1.5)]);
 }

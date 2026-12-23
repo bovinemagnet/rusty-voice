@@ -145,3 +145,35 @@ pub fn replay_simulated_capture(
     });
     samples
 }
+
+/// Builds Standard MIDI File bytes by hand, so MIDI reader tests do not depend on
+/// the app's own writer (Plan 13). Each track is a list of delta ticks and raw
+/// event bytes; the end-of-track event is added.
+#[must_use]
+pub fn smf_bytes(format: u16, ticks_per_beat: u16, tracks: &[Vec<(u32, Vec<u8>)>]) -> Vec<u8> {
+    let mut out = b"MThd\0\0\0\x06".to_vec();
+    out.extend(format.to_be_bytes());
+    out.extend((tracks.len() as u16).to_be_bytes());
+    out.extend(ticks_per_beat.to_be_bytes());
+    for track in tracks {
+        let mut body = Vec::new();
+        for (delta, event) in track {
+            // Variable-length quantity: seven bits per byte, most significant first.
+            let mut shift = 21;
+            while shift > 0 && delta >> shift == 0 {
+                shift -= 7;
+            }
+            while shift > 0 {
+                body.push(0x80 | (delta >> shift & 0x7F) as u8);
+                shift -= 7;
+            }
+            body.push((delta & 0x7F) as u8);
+            body.extend(event);
+        }
+        body.extend([0, 0xFF, 0x2F, 0]);
+        out.extend(b"MTrk");
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+    }
+    out
+}

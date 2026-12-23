@@ -4,6 +4,8 @@ use rusty_voice_scoring::{ConfidenceClass, NoteEvent, NoteSource};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::midi::MidiNote;
+
 /// Persisted immutable snapshot of a melody revision (PRD Section 8).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MelodyRevision {
@@ -228,6 +230,77 @@ impl MelodyEditor {
         self.dirty = false;
     }
 
+    /// Replaces the whole melody with imported notes as one undoable edit (Plan 13).
+    pub fn replace_notes(&mut self, notes: &[MidiNote], sample_rate_hz: u32) {
+        self.push_undo();
+        self.current_notes = notes
+            .iter()
+            .zip(self.next_note_id..)
+            .map(|(n, id)| {
+                let mut note = NoteEvent::new(
+                    id,
+                    n.start_sec,
+                    n.end_sec,
+                    sample_rate_hz,
+                    f64::from(n.midi),
+                    ConfidenceClass::Reliable,
+                    1.0,
+                );
+                note.source = NoteSource::UserInserted;
+                note.user_approved = true;
+                note
+            })
+            .collect();
+        self.next_note_id += notes.len() as u64;
+    }
+
+    /// Moves the whole melody so its first note starts at `start_sec`. Returns
+    /// whether anything moved.
+    pub fn start_at(&mut self, start_sec: f64) -> bool {
+        let Some(first) = self.current_notes.first() else {
+            return false;
+        };
+        let offset = start_sec.max(0.0) - first.start_sec;
+        if offset == 0.0 {
+            return false;
+        }
+        self.push_undo();
+        for note in &mut self.current_notes {
+            let (start, end) = (note.start_sec + offset, note.end_sec + offset);
+            set_note_times(note, start, end);
+            if note.source == NoteSource::Automatic {
+                // A correction, so reanalysis asks before replacing it (ANA-04).
+                note.source = NoteSource::UserEdited;
+            }
+        }
+        true
+    }
+
+    /// Removes notes past the end of the song and shortens one that runs over it.
+    /// Returns whether anything changed.
+    pub fn trim_to(&mut self, duration_sec: f64) -> bool {
+        if self.current_notes.iter().all(|n| n.end_sec <= duration_sec) {
+            return false;
+        }
+        self.push_undo();
+        self.current_notes.retain(|n| !starts_past(n, duration_sec));
+        for note in &mut self.current_notes {
+            if note.end_sec > duration_sec {
+                set_note_times(note, note.start_sec, duration_sec);
+            }
+        }
+        true
+    }
+
+    /// Notes that [`Self::trim_to`] would remove.
+    #[must_use]
+    pub fn notes_past(&self, duration_sec: f64) -> usize {
+        self.current_notes
+            .iter()
+            .filter(|n| starts_past(n, duration_sec))
+            .count()
+    }
+
     /// Produces a new `MelodyRevision` child snapshot ready for persistence.
     #[must_use]
     pub fn commit_revision(
@@ -250,6 +323,18 @@ impl MelodyEditor {
         self.current_notes
             .sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
     }
+}
+
+fn set_note_times(note: &mut NoteEvent, start_sec: f64, end_sec: f64) {
+    note.start_sec = start_sec;
+    note.end_sec = end_sec;
+    note.start_frame = (start_sec * f64::from(note.sample_rate_hz)).round() as i64;
+    note.end_frame = (end_sec * f64::from(note.sample_rate_hz)).round() as i64;
+}
+
+/// Whether too little of `note` lies before the end of the song to be a target.
+fn starts_past(note: &NoteEvent, duration_sec: f64) -> bool {
+    note.end_sec > duration_sec && duration_sec - note.start_sec < 0.03
 }
 
 /// Review structure presented before reanalysis replaces user-corrected targets (ANA-04).
@@ -374,5 +459,88 @@ mod tests {
 
         ed.reset_to_automatic();
         assert_eq!(ed.notes(), &auto[..]);
+    }
+
+    fn imported_editor() -> MelodyEditor {
+        let auto = vec![NoteEvent::new(
+            7,
+            1.0,
+            2.0,
+            48_000,
+            57.0,
+            ConfidenceClass::Ambiguous,
+            0.4,
+        )];
+        let mut ed = MelodyEditor::new(auto.clone(), auto);
+        let note = |start_sec, end_sec, midi| MidiNote {
+            start_sec,
+            end_sec,
+            midi,
+        };
+        ed.replace_notes(
+            &[note(1.0, 1.5, 60), note(2.0, 3.0, 62), note(4.0, 5.0, 64)],
+            48_000,
+        );
+        ed
+    }
+
+    fn times(ed: &MelodyEditor) -> Vec<(f64, f64)> {
+        ed.notes()
+            .iter()
+            .map(|n| (n.start_sec, n.end_sec))
+            .collect()
+    }
+
+    #[test]
+    fn replacing_the_melody_is_one_undo_step_with_fresh_ids() {
+        let mut ed = imported_editor();
+        assert_eq!(times(&ed), [(1.0, 1.5), (2.0, 3.0), (4.0, 5.0)]);
+        let ids: Vec<u64> = ed.notes().iter().map(|n| n.id).collect();
+        assert_eq!(ids, [8, 9, 10], "ids never repeat the analysed notes' ids");
+        for n in ed.notes() {
+            assert!(n.is_eligible());
+            assert_eq!(n.source, NoteSource::UserInserted);
+        }
+        assert_eq!(ed.notes()[1].midi_center, 62.0);
+        assert_eq!(ed.notes()[1].start_frame, 96_000);
+        assert!(ed.is_dirty());
+        assert!(ed.undo());
+        assert_eq!(ed.notes(), ed.automatic_notes());
+        assert!(!ed.can_undo());
+    }
+
+    #[test]
+    fn start_at_moves_every_note_together() {
+        let mut ed = imported_editor();
+        assert!(ed.start_at(3.5));
+        assert_eq!(times(&ed), [(3.5, 4.0), (4.5, 5.5), (6.5, 7.5)]);
+        assert_eq!(ed.notes()[2].end_frame, 360_000);
+        assert!(ed.start_at(0.0));
+        assert_eq!(times(&ed), [(0.0, 0.5), (1.0, 2.0), (3.0, 4.0)]);
+        // Already there: nothing changes and there is nothing extra to undo.
+        assert!(!ed.start_at(0.0));
+        assert!(ed.undo());
+        assert_eq!(ed.notes()[0].start_sec, 3.5);
+
+        let mut empty = MelodyEditor::new(Vec::new(), Vec::new());
+        assert!(!empty.start_at(1.0));
+        assert!(!empty.can_undo());
+    }
+
+    #[test]
+    fn trim_drops_late_notes_and_shortens_the_last() {
+        let mut ed = imported_editor();
+        assert_eq!(ed.notes_past(5.0), 0);
+        assert!(!ed.trim_to(5.0));
+        assert_eq!(ed.notes_past(2.5), 1);
+        assert_eq!(ed.notes().len(), 3, "counting changes nothing");
+        assert!(ed.trim_to(2.5));
+        assert_eq!(times(&ed), [(1.0, 1.5), (2.0, 2.5)]);
+        assert_eq!(ed.notes()[1].end_frame, 120_000);
+        assert!(ed.undo());
+        assert_eq!(times(&ed), [(1.0, 1.5), (2.0, 3.0), (4.0, 5.0)]);
+        // A sliver too short to sing is dropped, not kept as a target.
+        assert!(ed.trim_to(2.02));
+        assert_eq!(times(&ed), [(1.0, 1.5)]);
     }
 }

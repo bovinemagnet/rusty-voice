@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+midly = { workspace = true }
 rustfft = { workspace = true }
 rusty-voice-pitch = { workspace = true }
 rusty-voice-scoring = { workspace = true }

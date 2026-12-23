@@ -208,6 +208,21 @@ impl UiDriver for GpuiDriver {
                 self.send_key(gpui_key, None, Modifiers::none());
                 self.tick();
             }
+            Action::ChooseFile { button, file } => {
+                self.act(&Action::Click(button.clone()))?;
+                let path = self.env.root_path().join(file);
+                if self.visual.did_prompt_for_paths() {
+                    self.visual.simulate_path_prompt_response(|opts| {
+                        assert!(opts.files && !opts.multiple && !opts.directories);
+                        Some(vec![path])
+                    });
+                } else if self.visual.did_prompt_for_new_path() {
+                    self.visual.simulate_new_path_selection(|_| Some(path));
+                } else {
+                    return Err(format!("{button} did not open a file dialogue"));
+                }
+                self.tick();
+            }
             Action::DropFixture => {
                 let pos = point(px(800.0), px(600.0));
                 let paths = ExternalPaths(vec![self.env.fixture.clone()].into());

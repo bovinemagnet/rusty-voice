@@ -39,6 +39,7 @@ impl UiTestEnvironment {
             rusty_voice_fixtures::write_wav_pcm16(&fixture, 44_100, 2, &stereo)
                 .map_err(|e| e.to_string())?;
         }
+        std::fs::write(root.join("ui-melody.mid"), ui_melody_midi()).map_err(|e| e.to_string())?;
         let original_hash = compute_file_sha256(&fixture).map_err(|e| e.to_string())?;
         let db = LibraryDb::open(&root.join("library.sqlite")).map_err(|e| e.to_string())?;
         let cache =
@@ -236,6 +237,29 @@ impl UiTestEnvironment {
         }
         Ok(ev)
     }
+}
+
+/// Two parts at 120 BPM: `Melody`, C4 D4 E4 for half a second each from 1.0 s, and
+/// `Bass`, one C2.
+fn ui_melody_midi() -> Vec<u8> {
+    let name = |text: &str| {
+        let mut event = vec![0xFF, 0x03, text.len() as u8];
+        event.extend(text.as_bytes());
+        (0, event)
+    };
+    let on = |delta, key| (delta, vec![0x90, key, 100]);
+    let off = |delta, key| (delta, vec![0x80, key, 0]);
+    let melody = vec![
+        name("Melody"),
+        on(960, 60),
+        off(480, 60),
+        on(0, 62),
+        off(480, 62),
+        on(0, 64),
+        off(480, 64),
+    ];
+    let bass = vec![name("Bass"), on(0, 36), off(1_920, 36)];
+    rusty_voice_fixtures::smf_bytes(1, 480, &[melody, bass])
 }
 
 #[cfg(feature = "gpui")]
@@ -486,6 +510,17 @@ impl UiDriver for EguiDriver {
                 },
                 Modifiers::NONE,
             ),
+            Action::ChooseFile { button, file } => {
+                let before = self.env.file_picker.midi_prompt_count();
+                self.env
+                    .file_picker
+                    .queue_midi_path(Some(self.env.root.join(file)));
+                self.act(&Action::Click(button.clone()))?;
+                if self.env.file_picker.midi_prompt_count() != before + 1 {
+                    return Err(format!("{button} did not open a file dialogue"));
+                }
+                self.tick(vec![], false);
+            }
             Action::DropFixture => {
                 self.tick(vec![], true);
                 self.tick(vec![], false);

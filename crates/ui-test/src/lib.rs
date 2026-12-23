@@ -24,6 +24,12 @@ pub enum Action {
     Sing,
     /// Sing a held note by name (for example `A2`) into the microphone, without playback.
     SingNote(String),
+    /// Click a button that opens a file dialogue, then answer the dialogue with
+    /// `file` in the test directory. Fails when no dialogue opens.
+    ChooseFile {
+        button: String,
+        file: String,
+    },
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Element {
@@ -67,9 +73,10 @@ pub enum Scenario {
     Reanalysis,
     ProgressTrend,
     Warmup,
+    MidiMelody,
 }
 impl Scenario {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ImportTransport,
         Self::ProfileRestart,
         Self::ScoredHistory,
@@ -79,6 +86,7 @@ impl Scenario {
         Self::Reanalysis,
         Self::ProgressTrend,
         Self::Warmup,
+        Self::MidiMelody,
     ];
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,6 +137,21 @@ fn act(d: &mut dyn UiDriver, log: &mut Vec<Action>, a: Action) -> Result<(), Str
 }
 fn click(d: &mut dyn UiDriver, log: &mut Vec<Action>, name: &str) -> Result<(), String> {
     act(d, log, Action::Click(name.into()))
+}
+fn choose_file(
+    d: &mut dyn UiDriver,
+    log: &mut Vec<Action>,
+    button: &str,
+    file: &str,
+) -> Result<(), String> {
+    act(
+        d,
+        log,
+        Action::ChooseFile {
+            button: button.into(),
+            file: file.into(),
+        },
+    )
 }
 fn open_fixture(d: &mut dyn UiDriver, log: &mut Vec<Action>) -> Result<(), String> {
     click(d, log, "Isolated Vocal")?;
@@ -181,6 +204,38 @@ fn journey(
             check(
                 d.evidence()?.range == Some((45.0, 52.0)),
                 "warm-up changed the comfortable range",
+            )?;
+        }
+        Scenario::MidiMelody => {
+            // Replace the extracted melody from a file with two parts, line it up,
+            // save it, export it and read the export back (Plan 13).
+            open_fixture(d, log)?;
+            click(d, log, "Edit Melody (ANA-04)")?;
+            choose_file(d, log, "Import MIDI…", "ui-melody.mid")?;
+            click(d, log, "Use part 1: Melody (3 notes, C4–E4)")?;
+            d.wait_visible("Imported 3 notes from \"Melody\"")?;
+            d.wait_visible("C4 @ 00:01")?;
+            click(d, log, "Start Melody at Playhead")?;
+            d.wait_visible("C4 @ 00:00")?;
+            click(d, log, "Undo")?;
+            d.wait_visible("C4 @ 00:01")?;
+            check(
+                d.evidence()?.approved_notes == 0,
+                "import was stored before it was saved",
+            )?;
+            click(d, log, "Save Revision")?;
+            check(
+                d.evidence()?.approved_notes == 3,
+                "imported melody was not saved",
+            )?;
+            choose_file(d, log, "Export MIDI…", "ui-export.mid")?;
+            d.wait_visible("Exported 3 notes to ui-export.mid")?;
+            choose_file(d, log, "Import MIDI…", "ui-export.mid")?;
+            d.wait_visible("Imported 3 notes from \"ui-guide\"")?;
+            d.wait_visible("C4 @ 00:01")?;
+            check(
+                d.evidence()?.original_unchanged,
+                "original fixture was changed",
             )?;
         }
         Scenario::ProfileRestart => {

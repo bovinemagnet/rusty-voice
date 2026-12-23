@@ -394,6 +394,9 @@ pub trait FilePickerPort: Send {
     fn pick_audio_files(&self) -> Option<Vec<PathBuf>>;
     fn pick_folder(&self) -> Option<PathBuf>;
     fn pick_relink_file(&self) -> Option<PathBuf>;
+    fn pick_midi_file(&self) -> Option<PathBuf>;
+    /// Asks where to save a MIDI file, suggesting `file_name`.
+    fn save_midi_file(&self, file_name: &str) -> Option<PathBuf>;
 }
 
 /// Production file picker backed by `rfd::FileDialog`.
@@ -416,6 +419,19 @@ impl FilePickerPort for RfdFilePicker {
             .add_filter("Audio (FLAC, MP3, WAV)", &["flac", "mp3", "wav"])
             .pick_file()
     }
+
+    fn pick_midi_file(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("MIDI", &["mid", "midi"])
+            .pick_file()
+    }
+
+    fn save_midi_file(&self, file_name: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("MIDI", &["mid", "midi"])
+            .set_file_name(file_name)
+            .save_file()
+    }
 }
 
 #[derive(Default)]
@@ -423,9 +439,11 @@ struct FakeFilePickerState {
     next_files: VecDeque<Option<Vec<PathBuf>>>,
     next_folders: VecDeque<Option<PathBuf>>,
     next_relink: VecDeque<Option<PathBuf>>,
+    next_midi: VecDeque<Option<PathBuf>>,
     files_prompts: usize,
     folder_prompts: usize,
     relink_prompts: usize,
+    midi_prompts: usize,
 }
 
 #[derive(Clone)]
@@ -456,6 +474,24 @@ impl FakeFilePickerHandle {
             .expect("fake file picker mutex")
             .next_relink
             .push_back(response);
+    }
+
+    /// Answers the next MIDI open or save dialogue.
+    pub fn queue_midi_path(&self, response: Option<PathBuf>) {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .next_midi
+            .push_back(response);
+    }
+
+    /// MIDI open and save dialogues shown so far.
+    #[must_use]
+    pub fn midi_prompt_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("fake file picker mutex")
+            .midi_prompts
     }
 
     #[must_use]
@@ -517,5 +553,15 @@ impl FilePickerPort for FakeFilePicker {
         let mut guard = self.state.lock().expect("fake file picker mutex");
         guard.relink_prompts += 1;
         guard.next_relink.pop_front().flatten()
+    }
+
+    fn pick_midi_file(&self) -> Option<PathBuf> {
+        let mut guard = self.state.lock().expect("fake file picker mutex");
+        guard.midi_prompts += 1;
+        guard.next_midi.pop_front().flatten()
+    }
+
+    fn save_midi_file(&self, _file_name: &str) -> Option<PathBuf> {
+        self.pick_midi_file()
     }
 }

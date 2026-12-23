@@ -365,13 +365,27 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     wait_visible(d, "Delete Note");
     click(d, "Delete Note");
 
-    // 5. Select Note #1, approve it, and "Save Revision".
+    // 5. MIDI import with a choice of parts, alignment and export.
+    let choose = |button: &str, file: &str| Action::ChooseFile {
+        button: button.into(),
+        file: file.into(),
+    };
+    d.act(&choose("Import MIDI…", "ui-melody.mid")).unwrap();
+    click(d, "Use part 2: Bass (1 note, C2–C2)");
+    wait_visible(d, "C2 @ 00:00");
+    click(d, "Start Melody at Playhead");
+    d.act(&choose("Export MIDI…", "ui-buttons.mid")).unwrap();
+    wait_visible(d, "Exported 1 note to ui-buttons.mid");
+    assert!(d.root_dir().join("ui-buttons.mid").is_file());
+    click(d, "Reset to Auto");
+
+    // 6. Select Note #1, approve it, and "Save Revision".
     click_containing(d, "Note #1 ");
     click(d, "Approve Reliable");
     click(d, "Save Revision");
     assert!(d.evidence().unwrap().approved_notes >= 1);
 
-    // 6. Close Melody Editor, record an attempt, then test "Reopen" and "Delete".
+    // 7. Close Melody Editor, record an attempt, then test "Reopen" and "Delete".
     click(d, "Edit Melody (ANA-04)");
     click(d, "2s Count-In");
     click(d, "▶ Play (Space)");
@@ -385,7 +399,7 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Delete");
     assert_eq!(d.evidence().unwrap().attempts, 0);
 
-    // 7. Reanalysis review modal buttons: "Cancel (Keep Existing)" and "Replace All with New Automatic".
+    // 8. Reanalysis review modal buttons: "Cancel (Keep Existing)" and "Replace All with New Automatic".
     click(d, "Library");
     click(d, "Re-analyse (Isolated)");
     wait_visible(d, "Cancel (Keep Existing)");
