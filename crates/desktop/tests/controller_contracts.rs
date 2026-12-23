@@ -3111,10 +3111,10 @@ fn each_import_keeps_the_mode_it_started_with() {
     let first = start_import(&mut h);
     h.ctrl.import_analysis_mode = AnalysisInputMode::IsolatedVocal;
     let second = start_import(&mut h);
-    h.ctrl.import_analysis_mode = AnalysisInputMode::FullMix;
 
     import_ended(&mut h, first, &[mix]);
     assert!(h.ctrl.import_in_progress);
+    h.ctrl.import_analysis_mode = AnalysisInputMode::FullMix;
     import_found(&mut h, second, &[voice]);
     import_ended(&mut h, second, &[]);
     assert!(!h.ctrl.import_in_progress);
