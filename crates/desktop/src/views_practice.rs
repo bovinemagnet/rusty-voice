@@ -433,6 +433,7 @@ fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
             ctrl.save_current_melody_revision();
         }
     });
+    show_midi_controls(ctrl, ui);
 
     if let Some(note_id) = ctrl.piano_roll.selected_note_id {
         if let Some(note) = ctrl
@@ -504,6 +505,60 @@ fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
         {
             ctrl.piano_roll.selected_note_id = Some(new_id);
         }
+    }
+}
+
+/// MIDI melody import, alignment and export (Plan 13).
+fn show_midi_controls(ctrl: &mut AppController, ui: &mut Ui) {
+    let unavailable = ctrl.midi_unavailable_reason();
+    let has_notes = !ctrl.active_notes().is_empty();
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(unavailable.is_none(), egui::Button::new("Import MIDI…"))
+            .clicked()
+            && let Some(path) = ctrl.file_picker.pick_midi_file()
+        {
+            ctrl.import_melody_midi(&path);
+        }
+        if ui
+            .add_enabled(unavailable.is_none(), egui::Button::new("Export MIDI…"))
+            .clicked()
+            && let Some(path) = ctrl
+                .file_picker
+                .save_midi_file(&ctrl.midi_export_file_name())
+        {
+            ctrl.export_melody_midi(&path);
+        }
+        if ui
+            .add_enabled(has_notes, egui::Button::new("Start Melody at Playhead"))
+            .clicked()
+        {
+            ctrl.start_melody_at_playhead();
+        }
+    });
+    if let Some(reason) = unavailable {
+        ui.weak(reason);
+        return;
+    }
+    if !ctrl.midi_parts.is_empty() {
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Choose the melody:");
+            for (i, part) in ctrl.midi_parts.iter().enumerate() {
+                if ui
+                    .button(format!("Use part {}: {}", i + 1, part.label()))
+                    .clicked()
+                {
+                    chosen = Some(i);
+                }
+            }
+        });
+        if let Some(i) = chosen {
+            ctrl.use_midi_part(i);
+        }
+    }
+    if let Some(readout) = ctrl.melody_past_end_readout() {
+        ui.label(readout);
     }
 }
 

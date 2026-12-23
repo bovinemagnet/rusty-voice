@@ -1713,6 +1713,116 @@ pub fn render_practice_view(
     .into_any_element()
 }
 
+/// MIDI melody import, alignment and export (Plan 13).
+fn render_midi_controls(
+    view: &GpuiRustyVoiceView,
+    theme: &Theme,
+    cx: &mut Context<GpuiRustyVoiceView>,
+) -> AnyElement {
+    let reg = view.semantics.clone();
+    let unavailable = view.ctrl.midi_unavailable_reason();
+    let row = || {
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(5.0))
+    };
+    let buttons = row()
+        .child(button(
+            &reg,
+            theme,
+            "ed-midi-import",
+            "Import MIDI…",
+            unavailable.is_none(),
+            cx,
+            |_, _, _, cx| {
+                let rx = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Import MIDI Melody (MID, MIDI)".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(files))) = rx.await
+                        && let Some(path) = files.first()
+                    {
+                        let _ = this.update(cx, |this, cx| {
+                            this.ctrl.import_melody_midi(path);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            },
+        ))
+        .child(button(
+            &reg,
+            theme,
+            "ed-midi-export",
+            "Export MIDI…",
+            unavailable.is_none(),
+            cx,
+            |this, _, _, cx| {
+                let folder = dirs::document_dir()
+                    .or_else(dirs::home_dir)
+                    .unwrap_or_default();
+                let name = this.ctrl.midi_export_file_name();
+                let rx = cx.prompt_for_new_path(&folder, Some(&name));
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(path))) = rx.await {
+                        let _ = this.update(cx, |this, cx| {
+                            this.ctrl.export_melody_midi(&path);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            },
+        ))
+        .child(button(
+            &reg,
+            theme,
+            "ed-midi-align",
+            "Start Melody at Playhead",
+            !view.ctrl.active_notes().is_empty(),
+            cx,
+            |this, _, _, cx| {
+                this.ctrl.start_melody_at_playhead();
+                cx.notify();
+            },
+        ));
+    let mut controls = div().flex().flex_col().gap(px(5.0)).child(buttons);
+    if let Some(reason) = unavailable {
+        return controls
+            .child(label(&reg, reason, theme.muted_text, 12.0, false))
+            .into_any_element();
+    }
+    if !view.ctrl.midi_parts.is_empty() {
+        let mut parts = row().child(label(&reg, "Choose the melody:", theme.text, 12.0, false));
+        for (i, part) in view.ctrl.midi_parts.iter().enumerate() {
+            parts = parts.child(button(
+                &reg,
+                theme,
+                ("ed-midi-part", i),
+                format!("Use part {}: {}", i + 1, part.label()),
+                true,
+                cx,
+                move |this, _, _, cx| {
+                    this.ctrl.use_midi_part(i);
+                    cx.notify();
+                },
+            ));
+        }
+        controls = controls.child(parts);
+    }
+    if let Some(readout) = view.ctrl.melody_past_end_readout() {
+        controls = controls.child(label(&reg, readout, theme.text, 12.0, false));
+    }
+    controls.into_any_element()
+}
+
 fn render_melody_editor_panel(
     view: &mut GpuiRustyVoiceView,
     theme: &Theme,
@@ -1826,7 +1936,8 @@ fn render_melody_editor_panel(
             14.0,
             true,
         ))
-        .child(top_row);
+        .child(top_row)
+        .child(render_midi_controls(view, theme, cx));
 
     if let Some(note_id) = view.ctrl.piano_roll.selected_note_id
         && let Some(note) = view
