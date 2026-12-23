@@ -2417,6 +2417,7 @@ impl AppController {
                     self.pass_faults.clear();
                     self.advance_progressive_tempo(finished.as_ref(), true);
                 }
+                AudioEvent::TakeAudio { .. } => {}
                 AudioEvent::CalibrationCompleted(res) => {
                     self.calibration_status_msg = Some(res.reason.clone());
                     if res.accepted
