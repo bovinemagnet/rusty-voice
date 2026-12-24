@@ -1,10 +1,10 @@
-# Plan 17 — Update one row when an analysis ends
+# Plan 17 — Update one row when one track changes
 
-Status (24 December 2026): implemented on `perf/library-list-refresh`, headless-tested only; no large real library tried. Requirements: LIB-03, LIB-04. Depends on Plan 16.
+Status (24 December 2026): implemented on `perf/library-list-refresh`, headless-tested only; no large real library tried. Requirements: LIB-02, LIB-03, LIB-04, ANA-04. Depends on Plan 16.
 
-**Goal:** The work done on the UI thread when an analysis ends does not grow with the library.
+**Goal:** The work done on the UI thread when one track changes does not grow with the library.
 
-**Before this plan:** when an analysis finished, failed, was cancelled or was left for review, `refresh_library` read every track and every melody again.
+**Before this plan:** when an analysis finished, failed, was cancelled or was left for review, `refresh_library` read every track and every melody again. So did rating, relinking or deleting a track, saving its melody and accepting its reanalysis.
 
 ## Measured
 
@@ -31,27 +31,27 @@ Not chosen: keeping every melody in memory. It would also make profile changes q
 
 ## Behaviour
 
-1. The list looks the same after an analysis ends as after a full refresh.
+1. The list looks the same after an analysis ends, or after an action on one track, as after a full refresh.
 2. The status filter follows a job as soon as it is queued, retried or started. Before, it could lag until another analysis ended.
 
 ## Slices
 
 - [x] Red: finishing, failing or cancelling an analysis reads no other melody; the list matches a full refresh after every job event.
 - [x] Kept as before: the row while a reanalysis waits for review; a row missing from the list or the database is put right.
+- [x] Red: rating, relinking or deleting a track, saving its melody and accepting its reanalysis read no other melody.
 - [x] Full validation, and both UI suites with `ui_compare`.
 
 ## Tests
 
 Test seams: `FakeWorkerPort` events and a temporary database. Another track's melody is damaged through a second connection, so that reading it is reported as an error. No test depends on timing.
 
-`crates/desktop/tests/controller_contracts.rs`: `finishing_an_analysis_reads_no_other_melody`, `the_list_follows_every_job_of_every_track`, `a_reanalysis_waiting_for_review_leaves_the_list_current`, `a_job_ending_puts_right_a_row_missing_from_the_list_or_the_database`.
+`crates/desktop/tests/controller_contracts.rs`: `finishing_an_analysis_reads_no_other_melody`, `the_list_follows_every_job_of_every_track`, `a_reanalysis_waiting_for_review_leaves_the_list_current`, `a_job_ending_puts_right_a_row_missing_from_the_list_or_the_database`, `changing_one_track_reads_no_other_melody`, `the_list_follows_every_change_to_one_track`.
 
-The first two failed before the change: the first on the damaged melody, the second because a started job was not shown. The other two passed at once, as they describe behaviour to keep. Eleven breakages were then made on purpose, and all were caught.
+The first two failed before the change: the first on the damaged melody, the second because a started job was not shown. The next two passed at once, as they describe behaviour to keep. `changing_one_track_reads_no_other_melody` failed for all five actions, and `the_list_follows_every_change_to_one_track` passed at once. Sixteen breakages were then made on purpose, and all were caught.
 
 ## Known limitations
 
-- These still read every melody, once per user action: rescanning, changing the profile or its range, saving a melody, accepting a reanalysis, relinking or deleting a track, and rating a track's comfort. The last five change one track and could use `refresh_track` too.
-- Start-up reads every melody.
+- Rescanning, changing the profile or its range, and starting the app still read every melody. Except for rescanning, they need every melody to work out range or fit.
 
 ## Commands
 
