@@ -20,7 +20,15 @@ A calibration belongs to a route, which includes the buffer size of each stream.
 
 - An unknown size is now recorded as unknown. It matches only other unknown sizes.
 - Known sizes are written as before, so their calibrations are still found.
-- A route with an unknown size needs one new calibration. In CPAL 0.17.3, WASAPI, ALSA and Core Audio always report a range of sizes, so this happens only if a device's list of formats cannot be read or has none the app supports, and its default format is used instead.
+- A route with an unknown size needs one new calibration. In CPAL 0.17.3, WASAPI, ALSA and Core Audio always report a range of sizes, so this happens only if a device's list of formats cannot be read or has none the app supports, and its default format is used instead. From reading the code, the existing "previous calibration invalidated" message then appears when the microphone opens, not at start-up.
+
+## Components
+
+- `crates/separator`: `algorithm_version` in `manifest.rs` and `runtime_version` in `onnx.rs`.
+- `crates/transport/src/clock.rs`: the two buffer sizes of `DeviceRouteSignature` are now `Option<u32>`.
+- `crates/audio/src/engine.rs`: the same for `ActiveOutputStream` and `ActiveInputStream`, and `known_buffer_frames`.
+
+Depends on Plans 2 and 7. There are no schema or dependency changes.
 
 ## Slices
 
@@ -37,6 +45,10 @@ A calibration belongs to a route, which includes the buffer size of each stream.
 - `crates/audio/tests/timing_and_queues.rs`: `a_calibration_for_256_frames_is_refused_when_the_size_is_unknown`, through the fake backend.
 
 The version, runtime and host-size tests failed first. The others passed at once: two needed the new type to compile, and two describe limits to keep. Nine breakages were then made on purpose, and all were caught.
+
+Two older assertions were replaced because the contract changed: the exact version string, which had fewer settings, and the name `unknown` for an unreleased runtime.
+
+The lines in `CpalAudioBackend` that pass the size on were checked by reading only, as that code needs a real device.
 
 ## Known limitations
 

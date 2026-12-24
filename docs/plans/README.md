@@ -42,8 +42,8 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 | ANA-01/02 | [spectral center separator](../../crates/separator/src/spectral.rs), opt-in ONNX backend, harmonic/Viterbi estimator and quality states | No held-out human vocal corpus or measured full-mix acceptance; centred instruments remain an evaluation risk | 3, 7 |
 | ANA-03/04 | Raw contours, segmentation, editor, revision storage, durable pending reanalysis, transactional publication | Settings hash for stored analyses, and marking them as out of date | 3, 19 |
 | PRO-01/02 | Manual profiles, observed range, guided exercise with confirmation gating | Covered headlessly; native microphone permission flow untested | 4 |
-| AUD-01/02/04 | CPAL routes, pure stream negotiation, capture lifecycle, monitoring defaults, loss events | Native permission and hot-plug tests | 2, 4, 19 |
-| AUD-03, PRA-01 | [timing model](../../crates/transport/src/clock.rs), callback timestamps, generation-tagged frames, seek and loop flushing | Lock detection in callbacks; `Play` after a pause may skip queued audio; measured timing on hardware | 2 |
+| AUD-01/02/04 | CPAL routes, pure stream negotiation, capture lifecycle, monitoring defaults, loss events | Native permission and hot-plug tests | 2, 4 |
+| AUD-03, PRA-01 | [timing model](../../crates/transport/src/clock.rs), callback timestamps, generation-tagged frames, seek and loop flushing | Lock detection in callbacks; `Play` after a pause may skip queued audio; measured timing on hardware | 2, 19 |
 | PRA-02/03/04 | Stem controls, pitch shifter, count-in, tones, saved loops, resampled monitoring | Real audio alignment and listening quality; stricter monitoring test | 2, 4 |
 | SCO-01 | Deterministic eligibility, accuracy, coverage, coaching, discontinuity pausing | Covered headlessly; real device loss untested | 2 |
 | HIS-01 | [attempt persistence](../../crates/library/src/db.rs) with settings snapshot, like-for-like comparison, reopen and delete | Covered headlessly | 2, 4 |
