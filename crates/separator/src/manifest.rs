@@ -449,10 +449,11 @@ pub(crate) mod tests {
     fn longest_version_string_fits_the_stem_cache() {
         let mut json = valid_manifest_json();
         json["id"] = "a".repeat(MAX_ID_LEN).into();
-        json["overlap"] = 0.123_456_79.into();
         json["segment_frames"] = MAX_SEGMENT_FRAMES.into();
         let mut manifest = parse(&json).unwrap();
         manifest.vocals_source_index = usize::MAX;
+        // Written without an exponent, so the smallest overlap is the longest.
+        manifest.overlap = f32::from_bits(1);
         // The cache refuses versions over 256 bytes and adds 32 to make a file name,
         // which most file systems limit to 255.
         let len = algorithm_version(&manifest, "build-01234567").len();
