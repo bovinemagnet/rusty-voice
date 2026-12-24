@@ -1,6 +1,6 @@
 # Plan 18 — Stop an import
 
-Status (24 December 2026): implemented on `feature/stop-import`, headless-tested only; no large real library or network drive tried. Requirements: LIB-01, LIB-02. Depends on Plan 16.
+Status (24 December 2026): merged (PR #12), headless-tested only; no large real library or network drive tried. Requirements: LIB-01, LIB-02. Depends on Plan 16.
 
 **Goal:** A singer who scans the wrong folder, or a very large one, can stop the scan without closing the app.
 

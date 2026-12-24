@@ -96,7 +96,7 @@ Status: implemented and merged to `main` in PR #1 (15 December 2026); evidence g
   - zero net time offset
   - all values finite
   - `accompaniment_stereo[2i+c] == input[2i+c] - vocal_mono[i]` within 1e-5, so a vocal gain of 1 reproduces the original
-- `algorithm_version` format for model backends: `"{manifest.id}+w{first 8 hex of sha256}+ov{overlap}+ort{runtime version}"`, for example `htdemucs-4s+w1a2b3c4d+ov0.25+ort1.31`. The spectral backend keeps `"spectral-center-v1"`.
+- `algorithm_version` format for model backends: `"{manifest.id}+w{first 8 hex of sha256}+ov{overlap}+ort{runtime version}"`, for example `htdemucs-4s+w1a2b3c4d+ov0.25+ort1.31` (extended in [Plan 19](19-saved-data-keys.md)). The spectral backend keeps `"spectral-center-v1"`.
 - Never run separation on audio callback threads. Cancellation is checked at least once per model segment and every 16 STFT hops.
 - Use British spelling in docs and messages. Use requirement IDs in commit messages where relevant.
 
@@ -408,7 +408,7 @@ The report carries wall time, real-time factor, the backend `algorithm_version` 
 
 Wiring a configured model into `desktop` (settings, availability message under PRA-02, background loading) and making `library` choose a backend per analysis. Plan 3 slices 2 and 4 already own cancellation and the publication paths.
 
-Before that desktop wiring, `algorithm_version` must also encode `vocals_source_index`, `sample_rate_hz` and `segment_frames`, and a reliable runtime version rather than `unknown`. The current format string under-specifies the cache key, so cached stems would not be invalidated when those manifest fields or the runtime change.
+Done in [Plan 19](19-saved-data-keys.md): before that desktop wiring, `algorithm_version` must also encode `vocals_source_index`, `sample_rate_hz` and `segment_frames`, and a reliable runtime version rather than `unknown`. The original format string under-specified the cache key, so cached stems would not have been invalidated when those manifest fields or the runtime change.
 
 ## Commands
 

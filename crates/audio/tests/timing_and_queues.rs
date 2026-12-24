@@ -39,6 +39,7 @@ struct FakeBackendControl {
     out_ring_cap: usize,
     in_ring_cap: usize,
     deny_input: bool,
+    buffer_frames: Option<u32>,
     /// Rate of streams opened from now on, if not zero.
     reopen_sr: Arc<AtomicU32>,
     output_end: Arc<Mutex<Option<FakeOutputEnd>>>,
@@ -53,6 +54,7 @@ impl FakeBackendControl {
             out_ring_cap,
             in_ring_cap: in_sr as usize,
             deny_input: false,
+            buffer_frames: Some(256),
             reopen_sr: Arc::default(),
             output_end: Arc::new(Mutex::new(None)),
             input_end: Arc::new(Mutex::new(None)),
@@ -135,7 +137,7 @@ impl AudioBackend for FakeAudioBackend {
             device_id: format!("out:{name}"),
             device_name: name,
             sample_rate_hz: sr,
-            buffer_frames: 256,
+            buffer_frames: self.ctrl.buffer_frames,
             likely_bluetooth: false,
         })
     }
@@ -166,7 +168,7 @@ impl AudioBackend for FakeAudioBackend {
             device_name: name,
             channel,
             sample_rate_hz: sr,
-            buffer_frames: 256,
+            buffer_frames: self.ctrl.buffer_frames,
         })
     }
 }
@@ -1489,4 +1491,33 @@ fn stopping_a_short_loop_silences_every_queued_pass() {
         stop_playback(how, &ctrl, &mut core);
         assert_eq!(peak_heard(&ctrl, &mut core), 0.0, "{how}");
     }
+}
+
+/// AUD-03: a route whose buffer size is not known is not the route that has 256 frames.
+#[test]
+fn a_calibration_for_256_frames_is_refused_when_the_size_is_unknown() {
+    let calibrated_after = |buffer_frames| {
+        let mut ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        ctrl.buffer_frames = buffer_frames;
+        let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl });
+        let mut events = Vec::new();
+        core.handle_command(AudioCommand::StartMicCapture, &mut events);
+        let mut signature = core.timing_model().unwrap().signature.clone();
+        assert_eq!(signature.input_buffer_frames, buffer_frames);
+        assert_eq!(signature.output_buffer_frames, buffer_frames);
+
+        signature.input_buffer_frames = Some(256);
+        signature.output_buffer_frames = Some(256);
+        core.handle_command(
+            AudioCommand::ApplyCalibration {
+                signature,
+                measured_offset_sec: 0.042,
+                manual_offset_sec: 0.0,
+            },
+            &mut events,
+        );
+        core.timing_model().unwrap().calibrated
+    };
+    assert!(calibrated_after(Some(256)));
+    assert!(!calibrated_after(None));
 }

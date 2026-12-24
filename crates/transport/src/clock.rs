@@ -11,8 +11,10 @@ pub struct DeviceRouteSignature {
     pub output_device_id: String,
     pub input_sample_rate_hz: u32,
     pub output_sample_rate_hz: u32,
-    pub input_buffer_frames: u32,
-    pub output_buffer_frames: u32,
+    /// Buffer size asked of each stream, or `None` when the host chose one without saying
+    /// which. Saved calibrations are found by a hash of this struct's JSON.
+    pub input_buffer_frames: Option<u32>,
+    pub output_buffer_frames: Option<u32>,
     pub route_description: String,
 }
 
@@ -177,8 +179,8 @@ mod tests {
             output_device_id: "wired-hp".into(),
             input_sample_rate_hz: in_sr,
             output_sample_rate_hz: out_sr,
-            input_buffer_frames: 256,
-            output_buffer_frames: 256,
+            input_buffer_frames: Some(256),
+            output_buffer_frames: Some(256),
             route_description: "wired".into(),
         }
     }

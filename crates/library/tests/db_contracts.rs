@@ -7,7 +7,7 @@ use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisQualityState, AnalysisResult, MelodyEditor, SeparatedStems,
 };
 use rusty_voice_library::{
-    AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, LibraryDb,
+    AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, CalibrationRecord, LibraryDb,
     ReanalysisPublishMode, StemCache, TrackAnalysisStatus, TrackRecord, UiPreferences,
     scan_and_probe_paths,
 };
@@ -181,8 +181,8 @@ fn attempt_snapshot_survives_reopen_enforces_like_for_like_comparison_and_delete
         output_device_id: "out:wired".into(),
         input_sample_rate_hz: 48_000,
         output_sample_rate_hz: 48_000,
-        input_buffer_frames: 256,
-        output_buffer_frames: 256,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
 
@@ -746,4 +746,69 @@ fn a_failed_transaction_leaves_nothing_behind() {
     });
     assert_eq!(kept.unwrap(), 7);
     assert_eq!(db.list_tracks().unwrap().len(), 1);
+}
+
+/// Calibrations are found by a hash of the route's JSON, so a change in how a route is
+/// written would lose every saved one. This row is written as the app wrote it before Plan 19.
+#[test]
+fn a_calibration_saved_by_an_earlier_version_is_still_found() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("calibration.sqlite");
+    drop(LibraryDb::open(&db_path).unwrap());
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "INSERT INTO device_calibrations VALUES (?1, ?2, 0.042, -0.003, '2026-12-01T00:00:00Z')",
+            [
+                "4345b1ac199b78740c25d2010eb8268b9d0792911a81a95492a5c8ea31b44840",
+                r#"{"input_device_id":"in:usb","input_channel":0,"output_device_id":"out:wired","input_sample_rate_hz":48000,"output_sample_rate_hz":48000,"input_buffer_frames":256,"output_buffer_frames":512,"route_description":"wired"}"#,
+            ],
+        )
+        .unwrap();
+
+    let route = DeviceRouteSignature {
+        input_device_id: "in:usb".into(),
+        input_channel: 0,
+        output_device_id: "out:wired".into(),
+        input_sample_rate_hz: 48_000,
+        output_sample_rate_hz: 48_000,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(512),
+        route_description: "wired".into(),
+    };
+    let db = LibraryDb::open(&db_path).unwrap();
+    let saved = db.load_calibration(&route).unwrap().expect("still found");
+    assert_eq!(saved.signature, route);
+    assert!((saved.measured_offset_sec - 0.042).abs() < 1e-12);
+    assert!((saved.manual_offset_sec + 0.003).abs() < 1e-12);
+}
+
+#[test]
+fn a_calibration_with_an_unknown_buffer_size_is_kept_apart_from_256_frames() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let known = DeviceRouteSignature {
+        input_device_id: "in:usb".into(),
+        input_channel: 0,
+        output_device_id: "out:wired".into(),
+        input_sample_rate_hz: 48_000,
+        output_sample_rate_hz: 48_000,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
+        route_description: "wired".into(),
+    };
+    let unknown = DeviceRouteSignature {
+        input_buffer_frames: None,
+        output_buffer_frames: None,
+        ..known.clone()
+    };
+    db.save_calibration(&CalibrationRecord {
+        signature: unknown.clone(),
+        measured_offset_sec: 0.042,
+        manual_offset_sec: 0.0,
+        calibrated_at_utc: "2026-12-25T00:00:00Z".into(),
+    })
+    .unwrap();
+    assert!(db.load_calibration(&known).unwrap().is_none());
+    let saved = db.load_calibration(&unknown).unwrap().expect("saved");
+    assert_eq!(saved.signature, unknown);
 }
