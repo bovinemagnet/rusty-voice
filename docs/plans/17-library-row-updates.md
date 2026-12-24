@@ -1,6 +1,6 @@
 # Plan 17 — Update one row when one track changes
 
-Status (24 December 2026): implemented on `perf/library-list-refresh`, headless-tested only; no large real library tried. Requirements: LIB-02, LIB-03, LIB-04, ANA-04. Depends on Plan 16.
+Status (24 December 2026): merged (PR #11), headless-tested only; no large real library tried. Requirements: LIB-02, LIB-03, LIB-04, ANA-04. Depends on Plan 16.
 
 **Goal:** The work done on the UI thread when one track changes does not grow with the library.
 
