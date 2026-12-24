@@ -872,7 +872,7 @@ impl AppController {
         match self.db.relink_track(track_id, &new_path.to_string_lossy()) {
             Ok(true) => {
                 self.status_banner = Some("Track file relinked cleanly.".into());
-                self.refresh_library();
+                self.refresh_track(track_id);
             }
             Ok(false) => {
                 self.record_error("Relink failed", "Track record no longer exists.");
@@ -911,7 +911,7 @@ impl AppController {
                     self.session_state = SessionState::Idle;
                 }
                 self.remove_orphaned_takes();
-                self.refresh_library();
+                self.refresh_track(track_id);
             }
             Err(e) => {
                 self.record_error("Failed to delete track data", e);
@@ -924,7 +924,7 @@ impl AppController {
             self.record_error("Failed to save comfort rating", e);
             return;
         }
-        self.refresh_library();
+        self.refresh_track(track_id);
     }
 
     /// Generates a built-in rights-cleared demo WAV vocal track so first-time
@@ -1936,14 +1936,15 @@ impl AppController {
         ed.trim_to(self.loaded_duration_sec);
         let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
         let new_rev = ed.commit_revision(analysis_id, parent_id, self.clock.now_utc_rfc3339());
-        match self.db.save_melody_revision(&track.id, &new_rev) {
+        let track_id = track.id.clone();
+        match self.db.save_melody_revision(&track_id, &new_rev) {
             Ok(()) => {
                 self.loaded_revision = Some(new_rev);
                 self.status_banner = Some(
                     "Melody revision saved. Song range & fit recalculated; earlier attempts keep their original reference revision."
                         .into(),
                 );
-                self.refresh_library();
+                self.refresh_track(&track_id);
             }
             Err(e) => {
                 self.record_error("Failed to save melody revision", e);
@@ -2113,7 +2114,7 @@ impl AppController {
                     self.loaded_has_stems = stored.stem_cache_path.is_some();
                 }
                 self.reanalysis_review = None;
-                self.refresh_library();
+                self.refresh_track(&tid);
             }
             Ok(None) => {
                 self.record_error(

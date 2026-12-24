@@ -3328,3 +3328,67 @@ fn a_job_ending_puts_right_a_row_missing_from_the_list_or_the_database() {
     assert_eq!(h.ctrl.track_items.len(), 2);
     assert_list_is_current(&mut h, "a deleted track's job was cancelled");
 }
+
+/// What a singer can do that changes one track, in an order that works. Deleting is last.
+type TrackAction = (&'static str, fn(&mut AppController, &str));
+const ONE_TRACK_ACTIONS: [TrackAction; 5] = [
+    ("accepting a reanalysis", |c, _| {
+        c.accept_reanalysis_replace();
+    }),
+    ("saving a melody", |c, _| {
+        c.melody_editor.as_mut().unwrap().set_excluded(1, true);
+        c.save_current_melody_revision();
+    }),
+    ("relinking", |c, id| {
+        c.relink_track(id, std::path::Path::new("moved.wav"));
+    }),
+    ("rating", |c, id| c.set_track_comfort_rating(id, Some(4))),
+    ("deleting", |c, id| c.delete_track_data(id)),
+];
+
+/// An open track with a reanalysis waiting for review, and another analysed track.
+fn two_tracks_with_a_review() -> (TestHarness, String) {
+    let (mut h, id) = waiting_review();
+    h.ctrl.save_manual_range();
+    import_tracks(&mut h, 1);
+    finish_next_analysis(&mut h, 60.0);
+    assert_eq!(h.ctrl.track_items.len(), 2);
+    (h, id)
+}
+
+/// LIB-02, LIB-04, ANA-04: a change to one track must not cost more in a larger library.
+#[test]
+fn changing_one_track_reads_no_other_melody() {
+    let (mut h, id) = two_tracks_with_a_review();
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let damaged = other
+        .execute(
+            "UPDATE melody_revisions SET notes_json = 'damaged' WHERE track_id <> ?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(damaged, 1);
+
+    let mut read_others = Vec::new();
+    for (name, act) in ONE_TRACK_ACTIONS {
+        h.ctrl.last_error = None;
+        act(&mut h.ctrl, &id);
+        if let Some(error) = h.ctrl.last_error.take() {
+            read_others.push(format!("{name}: {error}"));
+        }
+    }
+    assert!(read_others.is_empty(), "{read_others:#?}");
+}
+
+#[test]
+fn the_list_follows_every_change_to_one_track() {
+    let (mut h, id) = two_tracks_with_a_review();
+    for (name, act) in ONE_TRACK_ACTIONS {
+        let before = format!("{:?}", h.ctrl.track_items);
+        act(&mut h.ctrl, &id);
+        assert_eq!(h.ctrl.last_error, None, "{name}");
+        assert_ne!(format!("{:?}", h.ctrl.track_items), before, "{name}");
+        assert_list_is_current(&mut h, name);
+    }
+    assert_eq!(h.ctrl.track_items.len(), 1);
+}
