@@ -21,6 +21,13 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
         {
             ctrl.handle_import_paths(&[folder]);
         }
+        // Always shown, so that the toolbar does not move when a short import starts and ends.
+        if ui
+            .add_enabled(ctrl.can_stop_import(), egui::Button::new("Stop Import"))
+            .clicked()
+        {
+            ctrl.stop_imports();
+        }
         if ui.button("Rescan Missing").clicked() {
             ctrl.run_rescan();
         }

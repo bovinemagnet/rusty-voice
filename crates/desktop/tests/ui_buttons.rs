@@ -230,6 +230,32 @@ fn scenario_library_all_buttons(d: &mut dyn ButtonTestDriver) {
     assert_eq!(d.evidence().unwrap().tracks, 2);
 }
 
+fn is_enabled(d: &dyn ButtonTestDriver, name: &str) -> bool {
+    let elements = d.elements();
+    let found = elements.iter().find(|e| e.name == name);
+    found.unwrap_or_else(|| panic!("no {name:?}")).enabled
+}
+
+/// Reading one file thousands of times keeps the scan going until it is stopped, while
+/// listing only one track. Were the scan to end first, the button would be disabled and
+/// the click would fail.
+fn scenario_stop_import(d: &mut dyn ButtonTestDriver) {
+    assert!(!is_enabled(d, "Stop Import"));
+    let fixture = d.fixture_path();
+    d.click_add_files_and_select(Some(vec![fixture.clone(); 20_000]))
+        .expect("Add Files… flow");
+    wait_visible(d, "tracks added so far: 1");
+    click(d, "Stop Import");
+    wait_visible(d, "Import stopped. Imported 1 tracks");
+    assert!(!is_enabled(d, "Stop Import"));
+    assert_eq!(d.evidence().unwrap().tracks, 1);
+
+    // Importing works again afterwards.
+    d.click_add_files_and_select(Some(vec![fixture]))
+        .expect("Add Files… flow");
+    wait_visible(d, "Imported 0 tracks (1 unchanged");
+}
+
 fn scenario_practice_transport_and_mix_buttons(d: &mut dyn ButtonTestDriver) {
     // Import in Full Mix mode so separated stems are available and "Reduced Vocal" is enabled.
     click(d, "Full Mix");
@@ -533,6 +559,11 @@ fn egui_library_all_buttons() {
 }
 
 #[test]
+fn egui_stop_import() {
+    with_egui(scenario_stop_import);
+}
+
+#[test]
 fn egui_practice_transport_and_mix_buttons() {
     with_egui(scenario_practice_transport_and_mix_buttons);
 }
@@ -570,6 +601,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_library_all_buttons() {
         with_gpui(scenario_library_all_buttons);
+    }
+
+    #[test]
+    fn gpui_stop_import() {
+        with_gpui(scenario_stop_import);
     }
 
     #[test]
