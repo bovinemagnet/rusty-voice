@@ -128,8 +128,8 @@ fn aud_03_and_pra_01_calibrated_end_to_end_replay_and_loop_generation_isolation(
         output_device_id: "out:wired-hp".into(),
         input_sample_rate_hz: cap_sr,
         output_sample_rate_hz: play_sr,
-        input_buffer_frames: 256,
-        output_buffer_frames: 256,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
 
@@ -426,8 +426,8 @@ fn cross_crate_replay_with_drift_non_vocal_spans_and_separate_loop_generations()
         output_device_id: "out:wired-hp".into(),
         input_sample_rate_hz: cap_sr,
         output_sample_rate_hz: play_sr,
-        input_buffer_frames: 256,
-        output_buffer_frames: 256,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
     let mut timing = DeviceTimingModel::new(
@@ -502,8 +502,8 @@ fn slowed_replay_scores_sung_target_at_seventy_percent() {
         output_device_id: "wired-hp".into(),
         input_sample_rate_hz: cap_sr,
         output_sample_rate_hz: play_sr,
-        input_buffer_frames: 256,
-        output_buffer_frames: 256,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
     let mut timing = DeviceTimingModel::new(
@@ -587,8 +587,8 @@ fn replay_entries(
         output_device_id: "wired-hp".into(),
         input_sample_rate_hz: cap_sr,
         output_sample_rate_hz: play_sr,
-        input_buffer_frames: 256,
-        output_buffer_frames: 256,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
     let mut timing = DeviceTimingModel::new(

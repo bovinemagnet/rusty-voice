@@ -368,7 +368,8 @@ pub struct ActiveOutputStream<H> {
     pub device_id: String,
     pub device_name: String,
     pub sample_rate_hz: u32,
-    pub buffer_frames: u32,
+    /// `None` when the host chose the size without saying which.
+    pub buffer_frames: Option<u32>,
     pub likely_bluetooth: bool,
 }
 
@@ -380,7 +381,8 @@ pub struct ActiveInputStream<H> {
     pub device_name: String,
     pub channel: u16,
     pub sample_rate_hz: u32,
-    pub buffer_frames: u32,
+    /// `None` when the host chose the size without saying which.
+    pub buffer_frames: Option<u32>,
 }
 
 /// Backend abstraction allowing [`AudioWorkerCore`] to run identically against
@@ -1664,6 +1666,14 @@ fn map_cpal_buffer(buf: &SupportedBufferSize) -> BufferSizeCapability {
     }
 }
 
+/// The buffer size asked of a stream, for its route signature.
+fn known_buffer_frames(requested: cpal::BufferSize) -> Option<u32> {
+    match requested {
+        cpal::BufferSize::Fixed(frames) => Some(frames),
+        cpal::BufferSize::Default => None,
+    }
+}
+
 struct CpalAudioBackend;
 
 impl AudioBackend for CpalAudioBackend {
@@ -1722,7 +1732,7 @@ impl AudioBackend for CpalAudioBackend {
                     sc,
                     cfg.sample_rate_hz,
                     cfg.channels as usize,
-                    cfg.buffer_frames.unwrap_or(PREFERRED_BUFFER_FRAMES),
+                    cfg.buffer_frames,
                     sf,
                 )
             } else {
@@ -1733,10 +1743,7 @@ impl AudioBackend for CpalAudioBackend {
                 let ch = default_cfg.channels() as usize;
                 let sf = default_cfg.sample_format();
                 let sc: StreamConfig = default_cfg.into();
-                let bf = match sc.buffer_size {
-                    cpal::BufferSize::Fixed(n) => n,
-                    cpal::BufferSize::Default => PREFERRED_BUFFER_FRAMES,
-                };
+                let bf = known_buffer_frames(sc.buffer_size);
                 (sc, sr, ch, bf, sf)
             };
 
@@ -1893,7 +1900,7 @@ impl AudioBackend for CpalAudioBackend {
                     sc,
                     cfg.sample_rate_hz,
                     cfg.channels.max(1),
-                    cfg.buffer_frames.unwrap_or(PREFERRED_BUFFER_FRAMES),
+                    cfg.buffer_frames,
                     sf,
                 )
             } else {
@@ -1904,10 +1911,7 @@ impl AudioBackend for CpalAudioBackend {
                 let ch = default_cfg.channels().max(1);
                 let sf = default_cfg.sample_format();
                 let sc: StreamConfig = default_cfg.into();
-                let bf = match sc.buffer_size {
-                    cpal::BufferSize::Fixed(n) => n,
-                    cpal::BufferSize::Default => PREFERRED_BUFFER_FRAMES,
-                };
+                let bf = known_buffer_frames(sc.buffer_size);
                 (sc, sr, ch, bf, sf)
             };
 
@@ -2039,6 +2043,12 @@ mod tests {
     fn shared_callback_state_defaults_monitoring_off() {
         let state = SharedCallbackState::new();
         assert!(!state.monitoring_enabled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_buffer_size_left_to_the_host_is_unknown() {
+        assert_eq!(known_buffer_frames(cpal::BufferSize::Fixed(512)), Some(512));
+        assert_eq!(known_buffer_frames(cpal::BufferSize::Default), None);
     }
 
     #[test]
