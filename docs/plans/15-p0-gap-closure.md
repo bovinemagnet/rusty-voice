@@ -59,7 +59,7 @@ Also open: the rest of the codec matrix, a written fixture-generation procedure,
 
 - The allocation test covers the callback bodies, not the CPAL closures around them. It does not detect locks, file access or logging.
 - Tracks already stuck on "Analysing" are not repaired; analysing them again does so.
-- The library list is not refreshed when a job starts, so a track shows its earlier status there while the queue shows progress.
+- The library list is not refreshed when a job starts, so a track shows its earlier status there while the queue shows progress (since fixed in [Plan 17](17-library-row-updates.md)).
 
 ## Commands
 

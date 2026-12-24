@@ -1,6 +1,6 @@
 # Plan 16 — Incremental import
 
-Status (24 December 2026): implemented on `feature/incremental-import`, headless-tested only; no large real music folder or network drive tried. Requirements: LIB-01, LIB-02, LIB-03 and the PRD's first core journey ("The library lists tracks as metadata arrives. Select one to move it ahead of the background queue"). Depends on Plans 3 and 15.
+Status (24 December 2026): merged (PR #10), headless-tested only; no large real music folder or network drive tried. Requirements: LIB-01, LIB-02, LIB-03 and the PRD's first core journey ("The library lists tracks as metadata arrives. Select one to move it ahead of the background queue"). Depends on Plans 3 and 15.
 
 **Goal:** Tracks appear, can be opened and start their analysis while the rest of the folder is still being scanned.
 
@@ -13,7 +13,7 @@ Chosen by the maintainer on 24 December 2026: the worker sends the scan's result
 Not chosen:
 
 - **Saving from the worker over a second database connection.** Saving is not the slow part: 1,000 tracks in groups of 20 took 47–57 ms in total and at most 3.3 ms a group (release build), and a second writer could bring songs back after everything is deleted.
-- **Rebuilding the list for every group.** `refresh_library` reads every melody: about 0.6 s for 1,000 analysed tracks (release build).
+- **Rebuilding the list for every group.** `refresh_library` reads every melody: about 0.12–0.17 s for 1,000 analysed tracks (release build, corrected in [Plan 17](17-library-row-updates.md)).
 
 ## Behaviour
 
@@ -64,7 +64,7 @@ The shared UI journeys import through the same path in both frontends.
 - Files are handed over between files, so one very large or slow file delays those read just before it. Closing also waits for the file being read.
 - Rows move as tracks arrive, because the list stays sorted.
 - A file whose contents changed keeps its old entry beside the new one. Copies already added by earlier versions are not removed.
-- `refresh_library` still reads every melody after each analysis: about 0.6 s for 1,000 analysed tracks (release build). During a large import this happens each time an analysis ends.
+- `refresh_library` read every melody each time an analysis ended (since fixed in [Plan 17](17-library-row-updates.md)).
 - There is no control to stop an import.
 
 ## Commands
