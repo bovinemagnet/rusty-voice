@@ -15,7 +15,7 @@ use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint
 use rusty_voice_desktop::controller::open_storage;
 use rusty_voice_desktop::{
     ActiveTab, AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeWorkerHandle,
-    FakeWorkerPort, RustyVoiceApp, WorkerEvent,
+    FakeWorkerPort, ImportRequest, RustyVoiceApp, WorkerEvent,
 };
 use rusty_voice_fixtures::{smf_bytes, synth_vocal_tone, write_wav_pcm16};
 use rusty_voice_library::{
@@ -3182,6 +3182,122 @@ fn delete_all_stops_every_import_and_ignores_what_they_had_read() {
     assert!(h.ctrl.track_items.is_empty());
     assert!(h.ctrl.db.list_tracks().unwrap().is_empty());
     assert_eq!(h.ctrl.status_banner.as_deref(), DELETED);
+}
+
+// --- Plan 18: stopping an import ---
+
+fn import_was_told_to_stop(import: &ImportRequest) -> bool {
+    import
+        .cancel_flag
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn import_cancelled(h: &mut TestHarness, request_id: u64) {
+    h.worker
+        .push_event(WorkerEvent::ImportCancelled { request_id });
+    h.ctrl.poll_background_events();
+}
+
+/// LIB-01: what was already found stays, and the final count includes it.
+#[test]
+fn stopping_an_import_keeps_the_tracks_found_so_far() {
+    let mut h = TestHarness::new();
+    let paths = [
+        h.make_wav("a.wav", 220.0, 0.5),
+        h.make_wav("b.wav", 230.0, 0.5),
+    ];
+    assert!(!h.ctrl.can_stop_import());
+    h.ctrl.handle_import_paths(&["folder".into()]);
+    let import = h.worker.take_import_requests().remove(0);
+    let request = import.request_id;
+    import_found(&mut h, request, &paths[..1]);
+    assert!(h.ctrl.can_stop_import());
+    assert!(!import_was_told_to_stop(&import));
+
+    h.ctrl.stop_imports();
+    assert!(import_was_told_to_stop(&import));
+    // The worker is still on a file, so the import has not ended, but there is no more to stop.
+    assert!(h.ctrl.import_in_progress);
+    assert!(!h.ctrl.can_stop_import());
+    let stopping = Some("Stopping the import…");
+    assert_eq!(h.ctrl.status_banner.as_deref(), stopping);
+
+    // A group sent before the worker noticed is kept, and does not look like more scanning.
+    import_found(&mut h, request, &paths[1..]);
+    assert_eq!(listed(&h).len(), 2);
+    assert_eq!(h.ctrl.status_banner.as_deref(), stopping);
+
+    import_cancelled(&mut h, request);
+    assert!(!h.ctrl.import_in_progress);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Import stopped. Imported 2 tracks (0 unchanged, 0 unsupported ignored, 0 failed).")
+    );
+    assert_eq!(listed(&h).len(), 2);
+    assert_eq!(h.ctrl.analysis_queue.pending_count(), 2);
+}
+
+/// A scan that ends just before it is told to stop has read everything, so it says so.
+#[test]
+fn an_import_that_ends_before_it_can_be_stopped_is_reported_as_complete() {
+    let mut h = TestHarness::new();
+    let wav = h.make_wav("a.wav", 220.0, 0.5);
+    let request = start_import(&mut h);
+    h.ctrl.stop_imports();
+    import_ended(&mut h, request, std::slice::from_ref(&wav));
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Imported 1 tracks (0 unchanged, 0 unsupported ignored, 0 failed).")
+    );
+    assert!(!h.ctrl.can_stop_import());
+}
+
+/// One waiting behind another must not replace the count with its own zero.
+#[test]
+fn imports_stopped_together_are_reported_as_one_and_a_later_one_goes_on() {
+    let mut h = TestHarness::new();
+    let paths = [
+        h.make_wav("a.wav", 220.0, 0.5),
+        h.make_wav("b.wav", 230.0, 0.5),
+    ];
+    for _ in 0..2 {
+        h.ctrl.handle_import_paths(&["folder".into()]);
+    }
+    let stopped = h.worker.take_import_requests();
+    import_found(&mut h, stopped[0].request_id, &paths[..1]);
+    h.ctrl.stop_imports();
+    assert!(stopped.iter().all(import_was_told_to_stop));
+
+    h.ctrl.handle_import_paths(&["other".into()]);
+    let later = h.worker.take_import_requests().remove(0);
+    assert!(!import_was_told_to_stop(&later));
+    assert!(h.ctrl.can_stop_import());
+
+    for import in &stopped {
+        import_cancelled(&mut h, import.request_id);
+    }
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Import stopped. Imported 1 tracks (0 unchanged, 0 unsupported ignored, 0 failed).")
+    );
+    assert!(h.ctrl.import_in_progress);
+    import_ended(&mut h, later.request_id, &paths[1..]);
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Imported 1 tracks (0 unchanged, 0 unsupported ignored, 0 failed).")
+    );
+    assert_eq!(listed(&h).len(), 2);
+}
+
+#[test]
+fn stopping_without_an_import_changes_nothing() {
+    let mut h = TestHarness::new();
+    h.ctrl.status_banner = Some("Track file relinked cleanly.".into());
+    h.ctrl.stop_imports();
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Track file relinked cleanly.")
+    );
 }
 
 // --- Plan 17: updating one track's row ---

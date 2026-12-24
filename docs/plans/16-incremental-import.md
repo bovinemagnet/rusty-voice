@@ -65,7 +65,7 @@ The shared UI journeys import through the same path in both frontends.
 - Rows move as tracks arrive, because the list stays sorted.
 - A file whose contents changed keeps its old entry beside the new one. Copies already added by earlier versions are not removed.
 - `refresh_library` read every melody each time an analysis ended (since fixed in [Plan 17](17-library-row-updates.md)).
-- There is no control to stop an import.
+- There is no control to stop an import (since added in [Plan 18](18-stop-import.md)).
 
 ## Commands
 

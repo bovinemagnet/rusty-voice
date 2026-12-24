@@ -98,6 +98,18 @@ pub fn render_library_view(
         .child(button(
             &reg,
             theme,
+            "lib-stop-import",
+            "Stop Import",
+            view.ctrl.can_stop_import(),
+            cx,
+            |this, _, _, cx| {
+                this.ctrl.stop_imports();
+                cx.notify();
+            },
+        ))
+        .child(button(
+            &reg,
+            theme,
             "lib-rescan",
             "Rescan Missing",
             true,

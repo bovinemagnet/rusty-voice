@@ -99,6 +99,13 @@ struct ImportTotals {
 }
 
 impl ImportTotals {
+    fn add(&mut self, other: Self) {
+        self.imported += other.imported;
+        self.unchanged += other.unchanged;
+        self.ignored += other.ignored;
+        self.failed += other.failed;
+    }
+
     fn summary(self) -> String {
         format!(
             "Imported {} tracks ({} unchanged, {} unsupported ignored, {} failed).",
@@ -113,6 +120,13 @@ struct RunningImport {
     cancel_flag: Arc<AtomicBool>,
     mode: AnalysisInputMode,
     totals: ImportTotals,
+}
+
+impl RunningImport {
+    /// Told to stop, though the worker may still be reading a file.
+    fn is_stopping(&self) -> bool {
+        self.cancel_flag.load(Ordering::Acquire)
+    }
 }
 
 pub struct AppController {
@@ -747,6 +761,23 @@ impl AppController {
         }
     }
 
+    /// Whether an import is running that has not been told to stop.
+    pub fn can_stop_import(&self) -> bool {
+        self.running_imports.iter().any(|i| !i.is_stopping())
+    }
+
+    /// Stops every import, keeping the tracks already listed (Plan 18). Each one stays on
+    /// the running list until the worker reports that it has ended.
+    pub fn stop_imports(&mut self) {
+        if !self.can_stop_import() {
+            return;
+        }
+        for import in &self.running_imports {
+            import.cancel_flag.store(true, Ordering::Release);
+        }
+        self.show_import_banner("Stopping the import…".into());
+    }
+
     /// Saves a complete scan at once (used directly in deterministic tests).
     pub fn commit_import_batch(&mut self, batch: ScannedImportBatch) {
         self.import_failures.clear();
@@ -847,6 +878,15 @@ impl AppController {
         let import = self.running_imports.remove(at);
         self.import_in_progress = !self.running_imports.is_empty();
         Some(import)
+    }
+
+    /// Shows how an import ended. Imports stopped together are reported as one, by the
+    /// last of them.
+    fn report_import(&mut self, totals: ImportTotals, outcome: &str) {
+        match self.running_imports.iter_mut().find(|i| i.is_stopping()) {
+            Some(next) => next.totals.add(totals),
+            None => self.show_import_banner(format!("{outcome}{}", totals.summary())),
+        }
     }
 
     pub fn run_rescan(&mut self) {
@@ -2689,7 +2729,10 @@ impl AppController {
                     let mut totals = self.running_imports[at].totals;
                     self.save_import_group(batch, self.running_imports[at].mode, &mut totals);
                     self.running_imports[at].totals = totals;
-                    if self.status_banner.is_some() && self.status_banner == self.import_banner {
+                    if !self.running_imports[at].is_stopping()
+                        && self.status_banner.is_some()
+                        && self.status_banner == self.import_banner
+                    {
                         self.show_import_banner(format!(
                             "Scanning… tracks added so far: {}",
                             totals.imported
@@ -2699,12 +2742,12 @@ impl AppController {
                 WorkerEvent::ImportCompleted { request_id, batch } => {
                     if let Some(mut import) = self.end_import(request_id) {
                         self.save_import_group(batch, import.mode, &mut import.totals);
-                        self.show_import_banner(import.totals.summary());
+                        self.report_import(import.totals, "");
                     }
                 }
                 WorkerEvent::ImportCancelled { request_id } => {
-                    if self.end_import(request_id).is_some() {
-                        self.show_import_banner("Import scan cancelled.".into());
+                    if let Some(import) = self.end_import(request_id) {
+                        self.report_import(import.totals, "Import stopped. ");
                     }
                 }
                 WorkerEvent::DecodeCompleted {
