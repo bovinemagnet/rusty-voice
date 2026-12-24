@@ -9,8 +9,8 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | Order | Plan | Main outcome | Status (17 December 2026) |
 | --- | --- | --- | --- |
 | 1 | [Component test foundations](01-component-testing.md) | Headless application tests and reproducible CI | Implemented; written fixture procedure open |
-| 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronisation and reliable attempts | Largely implemented; 256-frame route fallback, lock detection, a stricter monitoring test and exact resume after a pause open; hardware evidence open |
-| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; settings hash and part of the codec matrix open; corpus evidence open |
+| 2 | [Audio timing and session correctness](02-audio-and-sessions.md) | Presentation-clock synchronisation and reliable attempts | Largely implemented; lock detection, a stricter monitoring test and exact resume after a pause open; hardware evidence open |
+| 3 | [Analysis, jobs, and persistence](03-analysis-and-library.md) | Validated analysis path, responsive imports, durable revisions | Largely implemented; settings hash for stored analyses and part of the codec matrix open; corpus evidence open |
 | 4 | [Practice UX and release qualification](04-practice-and-release.md) | Complete journeys, accessibility, packaging evidence | Journeys implemented; installers, screen readers, hardware matrix and usability open |
 | Optional | [GPUI evaluation](05-gpui-review.md) | Evidence-based UI decision | Opt-in prototype built with outcome parity on macOS; first GPUI CI run (17 December 2026) passed on macOS and Windows, and on Linux built and ran but one egui button test timed out (passed on rerun with two test threads; cause not confirmed); performance and native measurements not run; egui stays default |
 | Before UI comparison | [Shared UI automation](06-ui-automation.md) | Reusable egui/GPUI journeys and native smoke coverage | Implemented for both frontends; native Windows/Linux adapters open |
@@ -25,7 +25,8 @@ All workspace crates exist, including the leaf `separator` crate and the toolkit
 | P0 | [P0 gap closure](15-p0-gap-closure.md) | Missing regression tests for Plans 1–3, and six defects they found | Merged (PR #9), headless-tested only |
 | P0 | [Incremental import](16-incremental-import.md) | Tracks appear, open and are analysed while their folder is still being scanned | Merged (PR #10), headless-tested only; no large real folder tried |
 | P0 | [Library row updates](17-library-row-updates.md) | A change to one track updates one row instead of reading the whole library | Merged (PR #11), headless-tested only |
-| P0 | [Stop an import](18-stop-import.md) | A `Stop Import` button that keeps the tracks found so far | Implemented on `feature/stop-import`, headless-tested only |
+| P0 | [Stop an import](18-stop-import.md) | A `Stop Import` button that keeps the tracks found so far | Merged (PR #12), headless-tested only |
+| P0 | [Keys of saved data](19-saved-data-keys.md) | Cached vocals and calibrations are not taken for ones made under other settings | Implemented on `fix/saved-data-keys`, headless-tested only |
 
 M0 feasibility remains open despite broad feature coverage. M1 needs measured timing on reference hardware; M2 needs held-out mixed-song validation; M3 needs usability, hardware, accessibility, and installer evidence. On 17 December 2026 the maintainer chose to start P1 with speed control (Plan 8) while those P0 gates remain unmeasured, then onset scoring (Plan 9), then longitudinal progress (Plan 10) and octave practice (Plan 11), both chosen 18 December 2026, then range-based warm-ups (Plan 12), also chosen 18 December 2026, then MIDI melody import and export (Plan 13), and local take recording (Plan 14), both from 23 December 2026. That completes the PRD's P1 list. Plans 15 and 16 return to the P0 work that needs no hardware or corpus.
 
@@ -39,9 +40,9 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 | LIB-03 | [queue](../../crates/analysis/src/queue.rs), persisted jobs, bounded worker, one analysis slot, list rows that follow each job | Covered headlessly | 3, 17 |
 | LIB-04, FIT-01 | Filters, range summaries, fit and key rankings, extreme-note navigation | Large-library responsiveness not measured | 3, 4 |
 | ANA-01/02 | [spectral center separator](../../crates/separator/src/spectral.rs), opt-in ONNX backend, harmonic/Viterbi estimator and quality states | No held-out human vocal corpus or measured full-mix acceptance; centred instruments remain an evaluation risk | 3, 7 |
-| ANA-03/04 | Raw contours, segmentation, editor, revision storage, durable pending reanalysis, transactional publication | Settings hash in derived-data keys | 3 |
+| ANA-03/04 | Raw contours, segmentation, editor, revision storage, durable pending reanalysis, transactional publication | Settings hash for stored analyses, and marking them as out of date | 3, 19 |
 | PRO-01/02 | Manual profiles, observed range, guided exercise with confirmation gating | Covered headlessly; native microphone permission flow untested | 4 |
-| AUD-01/02/04 | CPAL routes, pure stream negotiation, capture lifecycle, monitoring defaults, loss events | Native permission and hot-plug tests; 256-frame fallback in route signatures | 2, 4 |
+| AUD-01/02/04 | CPAL routes, pure stream negotiation, capture lifecycle, monitoring defaults, loss events | Native permission and hot-plug tests | 2, 4, 19 |
 | AUD-03, PRA-01 | [timing model](../../crates/transport/src/clock.rs), callback timestamps, generation-tagged frames, seek and loop flushing | Lock detection in callbacks; `Play` after a pause may skip queued audio; measured timing on hardware | 2 |
 | PRA-02/03/04 | Stem controls, pitch shifter, count-in, tones, saved loops, resampled monitoring | Real audio alignment and listening quality; stricter monitoring test | 2, 4 |
 | SCO-01 | Deterministic eligibility, accuracy, coverage, coaching, discontinuity pausing | Covered headlessly; real device loss untested | 2 |
@@ -50,7 +51,9 @@ M0 feasibility remains open despite broad feature coverage. M1 needs measured ti
 
 ## Validation record
 
-24 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/stop-import` (Plan 18): `cargo test --workspace --locked` passed **410 tests**, no failures, 1 ignored. `ui_journeys` and `ui_buttons` together passed 19 with `--features ui-test` and 39 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default and `gpui,ui-test` features) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI has not run on this branch.
+25 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `fix/saved-data-keys` (Plan 19): `cargo test --workspace --locked` passed **415 tests**, no failures, 1 ignored. With ONNX, the separator passed 71 (1 ignored, needs a model) and the fixtures 23. `ui_journeys` and `ui_buttons` together passed 19 with `--features ui-test` and 39 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default, `gpui,ui-test` and both ONNX feature sets) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI has not run on this branch.
+
+24 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `feature/stop-import` (Plan 18): `cargo test --workspace --locked` passed **410 tests**, no failures, 1 ignored. `ui_journeys` and `ui_buttons` together passed 19 with `--features ui-test` and 39 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default and `gpui,ui-test` features) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI on PR #12 passed on Linux, macOS and Windows before its merge at `81ae98c`.
 
 24 December 2026, macOS arm64, Rust/Cargo 1.100.1, on `perf/library-list-refresh` (Plan 17): `cargo test --workspace --locked` passed **406 tests**, no failures, 1 ignored. `ui_journeys` and `ui_buttons` together passed 18 with `--features ui-test` and 37 with `--features "gpui,ui-test"`; `ui_compare compare` reported matching outcomes for all shared scenarios; fmt and clippy (default and `gpui,ui-test` features) were clean. These are headless runs with simulated audio, not native-window, microphone or hardware checks. CI on PR #11 passed on Linux, macOS and Windows before its merge at `2ba58e5`.
 

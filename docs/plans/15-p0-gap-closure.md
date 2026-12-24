@@ -46,11 +46,11 @@ The status lines in Plans 1–4 dated from 17 December. Checked against the code
 
 ## Awaiting the maintainer
 
-These are still open. Each changes behaviour or saved data, so none was started:
+These were left open. Each changes behaviour or saved data, so none was started:
 
 - **Imports arrive as one batch** (since done in [Plan 16](16-incremental-import.md)), and are saved on the UI thread. The PRD's first journey has tracks appearing as they are read. `refresh_library` also reads every track's melody each time.
-- **Cache keys have no settings hash.** Adding one invalidates existing stem caches.
-- **The 256-frame fallback** in route signatures. Changing it invalidates saved calibrations on affected devices.
+- **Cache keys have no settings hash.** Adding one invalidates existing stem caches. (Since done in [Plan 19](19-saved-data-keys.md) for models, without invalidating any.)
+- **The 256-frame fallback** in route signatures. Changing it invalidates saved calibrations on affected devices. (Since done in [Plan 19](19-saved-data-keys.md).)
 - **After a pause, `Play` may skip up to the length of the output queue** (about 0.2 s), because the song resumes from the position already queued rather than the one heard. Seen in the code, not measured.
 
 Also open: the rest of the codec matrix, a written fixture-generation procedure, and focus and large-label tests (Plan 4).
