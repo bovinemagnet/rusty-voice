@@ -225,16 +225,20 @@ pub(crate) fn verify_weights(manifest: &ModelManifest) -> Result<(), SeparationE
     }
 }
 
-/// Algorithm version of a model backend:
-/// `{id}+w{first 8 hex digits of sha256}+ov{overlap}+ort{runtime version}`.
+/// Algorithm version of a model backend: `{id}+w{first 8 hex digits of sha256}+ov{overlap}
+/// +sr{sample rate}+seg{segment frames}+src{vocals source index}+ort{runtime version}`.
+/// It names cached stems, so it holds every setting that changes them.
 /// Expects a manifest that passed validation.
 #[cfg_attr(not(feature = "onnx"), allow(dead_code))]
 pub(crate) fn algorithm_version(manifest: &ModelManifest, runtime_version: &str) -> String {
     format!(
-        "{}+w{}+ov{}+ort{runtime_version}",
+        "{}+w{}+ov{}+sr{}+seg{}+src{}+ort{runtime_version}",
         manifest.id,
         manifest.sha256[..8].to_ascii_lowercase(),
-        manifest.overlap
+        manifest.overlap,
+        manifest.sample_rate_hz,
+        manifest.segment_frames,
+        manifest.vocals_source_index
     )
 }
 
@@ -417,20 +421,41 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn version_string_encodes_weights_and_overlap() {
+    fn version_string_encodes_weights_and_settings() {
         let manifest = parse(&valid_manifest_json()).unwrap();
-
+        let version = algorithm_version(&manifest, "1.31");
         assert_eq!(
-            algorithm_version(&manifest, "1.31"),
-            "htdemucs-4s+w1a2b3c4d+ov0.25+ort1.31"
+            version,
+            "htdemucs-4s+w1a2b3c4d+ov0.25+sr44100+seg343980+src3+ort1.31"
         );
 
-        let mut other = manifest.clone();
-        other.overlap = 0.5;
-        other.sha256 = format!("ffffffff{}", "0".repeat(56));
-        assert_eq!(
-            algorithm_version(&other, "1.31"),
-            "htdemucs-4s+wffffffff+ov0.5+ort1.31"
-        );
+        // Stems made with one of these changed must not be taken for the others.
+        let changes: [fn(&mut ModelManifest); 5] = [
+            |m| m.sha256 = format!("ffffffff{}", "0".repeat(56)),
+            |m| m.overlap = 0.5,
+            |m| m.sample_rate_hz = 48_000,
+            |m| m.segment_frames = 343_981,
+            |m| m.vocals_source_index = 2,
+        ];
+        for change in changes {
+            let mut other = manifest.clone();
+            change(&mut other);
+            assert_ne!(algorithm_version(&other, "1.31"), version);
+        }
+        assert_ne!(algorithm_version(&manifest, "1.32"), version);
+    }
+
+    #[test]
+    fn longest_version_string_fits_the_stem_cache() {
+        let mut json = valid_manifest_json();
+        json["id"] = "a".repeat(MAX_ID_LEN).into();
+        json["overlap"] = 0.123_456_79.into();
+        json["segment_frames"] = MAX_SEGMENT_FRAMES.into();
+        let mut manifest = parse(&json).unwrap();
+        manifest.vocals_source_index = usize::MAX;
+        // The cache refuses versions over 256 bytes and adds 32 to make a file name,
+        // which most file systems limit to 255.
+        let len = algorithm_version(&manifest, "build-01234567").len();
+        assert!(len <= 200, "{len} bytes");
     }
 }

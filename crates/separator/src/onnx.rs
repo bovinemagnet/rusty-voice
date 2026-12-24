@@ -33,6 +33,7 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{Outlet, Tensor, TensorElementType, ValueType};
 use rustfft::num_complex::Complex;
+use sha2::{Digest, Sha256};
 
 use crate::SeparationError;
 use crate::engine::{ModelRunner, SegmentEngine};
@@ -275,7 +276,8 @@ fn resolve_ort_dylib(
 }
 
 /// `major.minor` of the loaded runtime from its build information
-/// (`git-branch=rel-1.31.0`), or `unknown` for builds not cut from a release branch.
+/// (`git-branch=rel-1.31.0`), or `build-{first 8 hex digits of its SHA-256}` for builds
+/// not cut from a release branch, so that two of them are not taken for the same runtime.
 fn runtime_version(build_info: &str) -> String {
     let version = build_info.split("rel-").nth(1).and_then(|rest| {
         let mut parts = rest.split('.');
@@ -288,7 +290,11 @@ fn runtime_version(build_info: &str) -> String {
         let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         (numeric(major) && numeric(&minor)).then(|| format!("{major}.{minor}"))
     });
-    version.unwrap_or_else(|| "unknown".to_string())
+    version.unwrap_or_else(|| {
+        let digest = Sha256::digest(build_info);
+        let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        format!("build-{hex}")
+    })
 }
 
 /// Names and shapes of float32 tensor inputs or outputs; dynamic dimensions are `-1`.
@@ -572,10 +578,15 @@ mod tests {
             ),
             "1.31"
         );
-        assert_eq!(
-            runtime_version("ORT Build Info: git-branch=main"),
-            "unknown"
-        );
+    }
+
+    #[test]
+    fn runtimes_without_a_release_branch_are_told_apart() {
+        let one = runtime_version("ORT Build Info: git-branch=main, git-commit-id=26250ae");
+        let other = runtime_version("ORT Build Info: git-branch=main, git-commit-id=9c1f3d2");
+        assert_ne!(one, other);
+        assert_eq!(one.len(), "build-01234567".len(), "{one}");
+        assert!(one.starts_with("build-"), "{one}");
     }
 
     #[test]
