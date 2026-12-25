@@ -8,7 +8,7 @@ Status (25 December 2026): implemented on `fix/merged-note-ids`, headless-tested
 
 ## Behaviour
 
-1. In a merged melody no two notes share an ID. A corrected note keeps its own; a new note that has the same one gets another.
+1. In a merged melody no two notes share an ID. The new notes keep theirs, so they still equal the analysis; a corrected note that has the same one gets another.
 2. A melody saved with shared IDs is given separate ones when it is read, the same ones each time. The stored revision is not rewritten, and the track does not look unsaved.
 3. The selected note is cleared when another melody takes its place: after an analysis, a merge or replacement, on opening a track, and on reopening an attempt. Its ID may mean another note there. MIDI import already did this.
 
@@ -35,9 +35,9 @@ Test seams: `FakeWorkerPort` and temporary or in-memory databases.
 
 - `revision.rs`: `merged_notes_never_share_an_id`.
 - `db_contracts.rs`: `a_melody_saved_with_shared_note_ids_is_read_with_separate_ones`.
-- `controller_contracts.rs`: `editing_a_note_after_a_merge_leaves_the_others_alone`, `replacing_the_melody_clears_the_selected_note`, and an assertion in `reopening_attempt_restores_its_speed`.
+- `controller_contracts.rs`: `editing_a_note_after_a_merge_leaves_the_others_alone`, `deleting_the_kept_notes_leaves_the_analysis_uncorrected`, `replacing_the_melody_clears_the_selected_note`, and an assertion in `reopening_attempt_restores_its_speed`.
 
-All failed first. Ten breakages were then made on purpose, and all were caught.
+All failed first. The first version renumbered the new notes instead, so a melody with every kept note deleted still counted as corrected; the `deleting_the_kept_notes` test failed on it. Ten breakages were made on purpose, and all were caught.
 
 ## Commands
 

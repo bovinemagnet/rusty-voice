@@ -4051,6 +4051,22 @@ fn editing_a_note_after_a_merge_leaves_the_others_alone() {
     assert_eq!(targets(&h), [first, second, (66.0, ADDED.1, ADDED.2)]);
 }
 
+/// Without the notes that were kept, the merged melody is the new analysis and nothing
+/// else, so there is nothing left to ask about.
+#[test]
+fn deleting_the_kept_notes_leaves_the_analysis_uncorrected() {
+    let (mut h, id) = unsaved_note();
+    let times = [(0.5, 1.0), (1.2, 1.5)];
+    finish_reanalysis_with(&mut h, &times);
+    h.ctrl.accept_reanalysis_merge();
+    let kept = h.ctrl.active_notes()[2].id;
+    assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(kept));
+    h.ctrl.save_current_melody_revision();
+    assert!(!stored_revision(&h, &id).user_modified);
+    finish_reanalysis_with(&mut h, &times);
+    assert_eq!(asked_about(&h), None);
+}
+
 /// The selected note is known by its ID, which means another note in another melody.
 #[test]
 fn replacing_the_melody_clears_the_selected_note() {

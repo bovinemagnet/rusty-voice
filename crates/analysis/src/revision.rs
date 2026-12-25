@@ -378,7 +378,7 @@ impl ReanalysisReview {
         let requires_user_confirmation = existing_revision.user_modified;
 
         // Build a merged candidate keeping user-edited time spans and taking new auto notes elsewhere.
-        let new_regions: Vec<NoteEvent> = new_auto_notes
+        let mut merged: Vec<NoteEvent> = new_auto_notes
             .iter()
             .filter(|auto| {
                 !user_edited
@@ -387,9 +387,8 @@ impl ReanalysisReview {
             })
             .cloned()
             .collect();
-        // Corrected notes come first, so they are the ones to keep their IDs.
-        let mut merged = user_edited;
-        merged.extend(new_regions);
+        // New notes come first and keep their IDs, so they still equal the analysis.
+        merged.extend(user_edited);
         separate_note_ids(&mut merged);
         merged.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
@@ -522,8 +521,8 @@ mod tests {
         let new = vec![note(1, 0.0, 0.4), note(2, 0.5, 1.0), note(3, 4.0, 5.0)];
         let merged = ReanalysisReview::prepare(&rev, new.clone()).merged_preserving_user_edits;
         let ids: Vec<u64> = merged.iter().map(|n| n.id).collect();
-        // The corrected note keeps its ID, and only the new note that had it is renumbered.
-        assert_eq!(ids, [1, 4, 2, 3]);
+        // The new notes still equal the analysis; the corrected one is renumbered.
+        assert_eq!(ids, [1, 2, 4, 3]);
         assert_eq!(merged[2].midi_center, 60.0);
 
         // With no corrections there is nothing to clash with, so nothing is changed.
