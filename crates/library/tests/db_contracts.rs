@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisQualityState, AnalysisResult, MelodyEditor, SeparatedStems,
+    AnalysisInputMode, AnalysisMethod, AnalysisQualityState, AnalysisResult, MelodyEditor,
+    SeparatedStems,
 };
 use rusty_voice_library::{
     AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, CalibrationRecord, LibraryDb,
@@ -811,4 +812,128 @@ fn a_calibration_with_an_unknown_buffer_size_is_kept_apart_from_256_frames() {
     assert!(db.load_calibration(&known).unwrap().is_none());
     let saved = db.load_calibration(&unknown).unwrap().expect("saved");
     assert_eq!(saved.signature, unknown);
+}
+
+// ---- Plan 20: which version of the app analysed a track ----
+
+fn analysis_by(algorithm: &str) -> AnalysisResult {
+    AnalysisResult {
+        algorithm_version: algorithm.into(),
+        ..sample_analysis(48_000)
+    }
+}
+
+fn algorithm_of(db: &LibraryDb, track_id: &str) -> Option<String> {
+    let method = db.analysis_method(track_id).unwrap();
+    method.map(|m| m.algorithm_version)
+}
+
+#[test]
+fn the_method_of_a_track_is_that_of_the_analysis_in_use() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.upsert_track(&sample_track("t1", "One")).unwrap();
+    assert_eq!(db.analysis_method("t1").unwrap(), None);
+
+    db.save_analysis("t1", &analysis_by("melody-v1"), None)
+        .unwrap();
+    assert_eq!(
+        db.analysis_method("t1").unwrap(),
+        Some(AnalysisMethod {
+            algorithm_version: "melody-v1".into(),
+            separator_version: "spectral-center-v1".into(),
+        })
+    );
+    db.save_analysis("t1", &analysis_by("melody-v2"), None)
+        .unwrap();
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v2"));
+
+    // A track saved again by an import keeps it.
+    db.upsert_track(&sample_track("t1", "Renamed")).unwrap();
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v2"));
+
+    let now = "2026-12-25T00:00:00Z";
+    let wait = |algorithm| {
+        db.save_pending_reanalysis("t1", &analysis_by(algorithm), None, now)
+            .unwrap();
+        assert_eq!(
+            db.analysis_method("t1").unwrap(),
+            None,
+            "waiting for review"
+        );
+    };
+    wait("melody-v3");
+    db.delete_pending_reanalysis("t1").unwrap();
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v2"));
+    wait("melody-v3");
+    db.publish_pending_reanalysis("t1", ReanalysisPublishMode::ReplaceAllWithAutomatic, now)
+        .unwrap();
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v3"));
+}
+
+/// Otherwise it would be offered for review after a restart, although it is older.
+#[test]
+fn a_new_analysis_replaces_one_still_waiting_for_review() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.upsert_track(&sample_track("t1", "One")).unwrap();
+    db.save_pending_reanalysis(
+        "t1",
+        &analysis_by("melody-v1"),
+        None,
+        "2026-12-25T00:00:00Z",
+    )
+    .unwrap();
+    db.save_analysis("t1", &analysis_by("melody-v2"), None)
+        .unwrap();
+    assert!(db.get_pending_reanalysis("t1").unwrap().is_none());
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v2"));
+}
+
+#[test]
+fn a_version_2_library_learns_how_its_tracks_were_analysed() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("v2.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!("schema_v1.sql")).unwrap();
+        // What version 2 added.
+        conn.execute_batch(
+            "ALTER TABLE attempts ADD COLUMN settings_snapshot_json TEXT;
+             CREATE TABLE pending_reanalyses (
+                 track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+                 result_json TEXT NOT NULL, stem_cache_path TEXT, created_at_utc TEXT NOT NULL);
+             CREATE TABLE app_preferences (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        for id in ["twice", "damaged", "never"] {
+            conn.execute(
+                "INSERT INTO tracks VALUES (?1, ?1, 'hash', ?1, 'Singer', 'Album', 10.0, 48000,
+                     'WAV', 1, 'ready', NULL)",
+                [id],
+            )
+            .unwrap();
+        }
+        let json = |algorithm| serde_json::to_string(&analysis_by(algorithm)).unwrap();
+        for (id, track, result) in [
+            ("a1", "twice", json("melody-v0")),
+            ("a2", "damaged", "{\"algorithm_version\":".into()),
+            ("a3", "twice", json("melody-v1")),
+        ] {
+            conn.execute(
+                "INSERT INTO analyses VALUES (?1, ?2, ?3, NULL, '2026-12-15T00:00:00Z')",
+                [id, track, &result],
+            )
+            .unwrap();
+        }
+    }
+
+    // Opening again must not repeat the upgrade.
+    for _ in 0..2 {
+        let db = LibraryDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        assert_eq!(db.list_tracks().unwrap().len(), 3);
+        assert_eq!(algorithm_of(&db, "twice").as_deref(), Some("melody-v1"));
+        assert_eq!(algorithm_of(&db, "damaged"), None);
+        assert_eq!(algorithm_of(&db, "never"), None);
+    }
 }

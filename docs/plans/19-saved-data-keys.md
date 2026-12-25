@@ -1,6 +1,6 @@
 # Plan 19 — Keys of saved data
 
-Status (25 December 2026): implemented on `fix/saved-data-keys`, headless-tested only; no real device or model tried. Requirements: AUD-03, ANA-03; PRD section 8. Closes two items [Plan 15](15-p0-gap-closure.md#awaiting-the-maintainer) left to the maintainer, and the version string item in [Plan 7](07-vocal-separator-crate.md#follow-on-work-not-in-this-plan).
+Status (25 December 2026): merged (PR #13), headless-tested only; no real device or model tried. Requirements: AUD-03, ANA-03; PRD section 8. Closes two items [Plan 15](15-p0-gap-closure.md#awaiting-the-maintainer) left to the maintainer, and the version string item in [Plan 7](07-vocal-separator-crate.md#follow-on-work-not-in-this-plan).
 
 **Goal:** Saved data is never taken for data made under other settings.
 
@@ -54,7 +54,7 @@ The lines in `CpalAudioBackend` that pass the size on were checked by reading on
 
 - The route holds the size asked for. CPAL does not promise that callbacks have it, and the size may vary between callbacks, so the observed size is not used.
 - Two unknown sizes are taken as equal.
-- Nothing marks a stored analysis as out of date when the separator, the melody algorithm or its settings change. The PRD's settings hash for an analysis is still missing; the settings are fixed in the code today.
+- Nothing marks a stored analysis as out of date when the separator, the melody algorithm or its settings change. The PRD's settings hash for an analysis is still missing; the settings are fixed in the code today. ([Plan 20](20-outdated-analyses.md) has since added the marks. There is still no hash; a test ties the settings to the version.)
 
 ## Commands
 

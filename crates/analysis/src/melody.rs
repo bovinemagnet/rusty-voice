@@ -48,6 +48,31 @@ pub enum AnalysisInputMode {
     IsolatedVocal,
 }
 
+/// Separator version of an analysis of an isolated vocal, which is not separated.
+const NO_SEPARATOR: &str = "none-isolated";
+
+/// Versions of the code that made an analysis (PRD Section 8).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AnalysisMethod {
+    pub algorithm_version: String,
+    pub separator_version: String,
+}
+
+impl AnalysisMethod {
+    /// For a song analysed by this method: the mode to analyse it in again to bring it up
+    /// to date with `current`, or `None` when it is up to date.
+    #[must_use]
+    pub fn redo_mode(&self, current: &Self) -> Option<AnalysisInputMode> {
+        let same_algorithm = self.algorithm_version == current.algorithm_version;
+        if self.separator_version == NO_SEPARATOR {
+            (!same_algorithm).then_some(AnalysisInputMode::IsolatedVocal)
+        } else {
+            let up_to_date = same_algorithm && self.separator_version == current.separator_version;
+            (!up_to_date).then_some(AnalysisInputMode::FullMix)
+        }
+    }
+}
+
 /// Overall quality state of an analysis result (ANA-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnalysisQualityState {
@@ -76,6 +101,16 @@ pub struct AnalysisResult {
     pub quality_state: AnalysisQualityState,
     /// True if aligned vocal/accompaniment stems were generated.
     pub has_aligned_stems: bool,
+}
+
+impl AnalysisResult {
+    #[must_use]
+    pub fn made_by(&self) -> AnalysisMethod {
+        AnalysisMethod {
+            algorithm_version: self.algorithm_version.clone(),
+            separator_version: self.separator_version.clone(),
+        }
+    }
 }
 
 /// Multi-candidate pitch peak for one frame.
@@ -114,6 +149,15 @@ impl SongAnalyzer {
     #[must_use]
     pub fn separator_version(&self) -> &str {
         self.separator.algorithm_version()
+    }
+
+    /// How this analyser would analyse a full mix.
+    #[must_use]
+    pub fn method(&self) -> AnalysisMethod {
+        AnalysisMethod {
+            algorithm_version: ANALYSIS_ALGORITHM_VERSION.to_string(),
+            separator_version: self.separator_version().to_string(),
+        }
     }
 
     /// Analyses interleaved stereo PCM (`[L0, R0, ...]`) in either `FullMix` or `IsolatedVocal` mode.
@@ -193,7 +237,7 @@ impl SongAnalyzer {
                 for i in 0..total_frames {
                     mono.push(0.5 * (stereo_interleaved[i * 2] + stereo_interleaved[i * 2 + 1]));
                 }
-                (mono, None, "none-isolated".to_string())
+                (mono, None, NO_SEPARATOR.to_string())
             }
             AnalysisInputMode::FullMix => {
                 let stems = self
@@ -997,6 +1041,63 @@ mod tests {
             48_000,
             AnalysisInputMode::FullMix,
             |_| {},
+        );
+    }
+
+    /// What decides whether a stored analysis is out of date (PRD Section 8).
+    #[test]
+    fn an_analysis_is_redone_in_its_own_mode_when_its_method_has_changed() {
+        let method = |algorithm: &str, separator: &str| AnalysisMethod {
+            algorithm_version: algorithm.into(),
+            separator_version: separator.into(),
+        };
+        let current = method("melody-v2", "sep-v2");
+        let redo = |algorithm, separator| method(algorithm, separator).redo_mode(&current);
+        assert_eq!(redo("melody-v2", "sep-v2"), None);
+        assert_eq!(
+            redo("melody-v2", "sep-v1"),
+            Some(AnalysisInputMode::FullMix)
+        );
+        assert_eq!(
+            redo("melody-v1", "sep-v2"),
+            Some(AnalysisInputMode::FullMix)
+        );
+        // An isolated vocal is not separated, so a new separator changes nothing.
+        assert_eq!(redo("melody-v2", NO_SEPARATOR), None);
+        assert_eq!(
+            redo("melody-v1", NO_SEPARATOR),
+            Some(AnalysisInputMode::IsolatedVocal)
+        );
+    }
+
+    #[test]
+    fn a_fresh_analysis_is_up_to_date_in_both_modes() {
+        let analyzer = SongAnalyzer::default();
+        let silence = vec![0.0_f32; 44_100];
+        for mode in [AnalysisInputMode::FullMix, AnalysisInputMode::IsolatedVocal] {
+            let (result, _) = analyzer.analyze_stereo(&silence, 44_100, mode, |_| {});
+            assert_eq!(
+                result.made_by().redo_mode(&analyzer.method()),
+                None,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// These settings are not stored with an analysis. When they change, so must
+    /// `ANALYSIS_ALGORITHM_VERSION`, or older analyses are not offered again.
+    #[test]
+    fn segmentation_settings_belong_to_the_algorithm_version() {
+        assert_eq!(ANALYSIS_ALGORITHM_VERSION, "melody-v1");
+        assert_eq!(
+            SegmentationConfig::default(),
+            SegmentationConfig {
+                min_note_duration_sec: 0.080,
+                max_gap_bridge_sec: 0.045,
+                split_threshold_semitones: 0.85,
+                split_hold_frames: 4,
+                reliable_confidence_threshold: 0.55,
+            }
         );
     }
 }

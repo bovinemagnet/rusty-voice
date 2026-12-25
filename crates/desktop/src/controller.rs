@@ -70,6 +70,11 @@ pub fn takes_readout(bytes: u64) -> String {
     )
 }
 
+/// Marks a track in the list that an earlier version of the app analysed another way.
+pub const OUTDATED_MARK: &str = "  · earlier analysis";
+/// Says the same for the selected track.
+pub const OUTDATED_NOTE: &str = "An earlier version of the app analysed this track. Analyse it again to use the current method.";
+
 const ALL_DELETED: &str = "All local Rusty Voice data deleted.";
 const TAKES_LEFT: &str =
     " Some recordings could not be deleted: look in the takes folder beside the library.";
@@ -364,22 +369,6 @@ impl AppController {
             piano_roll.label_scale = prefs.label_scale.clamp(0.85, 1.5);
         }
 
-        // Restore any pending reanalysis review that survived an app restart (Plan 3 Slice 4).
-        let mut restored_review = None;
-        if let Ok(pendings) = db.list_pending_reanalyses() {
-            for p in pendings {
-                if let Ok(Some(existing_rev)) = db.get_latest_melody_revision(&p.track_id)
-                    && existing_rev.user_modified
-                {
-                    let review = ReanalysisReview::prepare(&existing_rev, p.result.notes);
-                    if review.requires_user_confirmation {
-                        restored_review = Some((p.track_id, review));
-                        break;
-                    }
-                }
-            }
-        }
-
         let mut ctrl = Self {
             active_tab: ActiveTab::Library,
             session_state: SessionState::Idle,
@@ -418,7 +407,7 @@ impl AppController {
             loaded_raw_contour: Vec::new(),
             loaded_has_stems: false,
             loaded_duration_sec: 0.0,
-            reanalysis_review: restored_review,
+            reanalysis_review: None,
             show_melody_editor: false,
             midi_parts: Vec::new(),
             audition_vocal_only: false,
@@ -474,6 +463,8 @@ impl AppController {
         };
         ctrl.audio.send(AudioCommand::SetCountIn(true));
         ctrl.refresh_library();
+        // Restore any pending reanalysis review that survived an app restart (Plan 3 Slice 4).
+        ctrl.show_next_review();
         ctrl.sync_manual_range_fields();
         ctrl
     }
@@ -561,10 +552,18 @@ impl AppController {
             .as_deref()
             .zip(comfortable)
             .map(|(n, r)| compute_fit_summary(n, r));
+        let outdated = match self.db.analysis_method(&track.id) {
+            Ok(method) => method.and_then(|m| m.redo_mode(&self.worker.analysis_method())),
+            Err(e) => {
+                self.record_error("Failed to read how a track was analysed", e);
+                None
+            }
+        };
         TrackListItem {
             track,
             range_summary,
             fit_summary,
+            outdated,
         }
     }
 
@@ -602,6 +601,83 @@ impl AppController {
         {
             self.record_error("Failed to persist analysis queue job", e);
         }
+    }
+
+    /// The offer to analyse tracks again, or `None` when there are none to offer.
+    #[must_use]
+    pub fn outdated_notice(&self) -> Option<String> {
+        let count = self.outdated_count();
+        (count > 0).then(|| {
+            format!(
+                "{} {} analysed by an earlier version of the app.",
+                counted(count, "track"),
+                if count == 1 { "was" } else { "were" }
+            )
+        })
+    }
+
+    /// How many tracks [`Self::reanalyse_outdated`] would analyse again.
+    #[must_use]
+    pub fn outdated_count(&self) -> usize {
+        self.outdated_tracks().count()
+    }
+
+    /// Tracks an earlier version of the app analysed another way, with the mode to use
+    /// again. Leaves out those already queued, those whose file is missing, and an open one
+    /// with an unsaved melody, which the new analysis would replace.
+    fn outdated_tracks(&self) -> impl Iterator<Item = (&TrackRecord, AnalysisInputMode)> {
+        let unsaved = self.loaded_track.as_ref().filter(|_| self.melody_unsaved());
+        self.track_items.iter().filter_map(move |item| {
+            let track = &item.track;
+            let queued = matches!(
+                track.analysis_status,
+                TrackAnalysisStatus::Queued | TrackAnalysisStatus::Analysing
+            );
+            let can_redo =
+                track.available && !queued && unsaved.is_none_or(|open| open.id != track.id);
+            item.outdated.filter(|_| can_redo).map(|mode| (track, mode))
+        })
+    }
+
+    /// Queues every track that an earlier version of the app analysed another way, behind
+    /// everything else and all or none (Plan 20).
+    pub fn reanalyse_outdated(&mut self) {
+        let jobs: Vec<_> = self
+            .outdated_tracks()
+            .map(|(track, mode)| AnalysisJob {
+                track_id: track.id.clone(),
+                track_title: track.title.clone(),
+                mode,
+                priority: 0,
+                state: AnalysisJobState::Pending,
+            })
+            .collect();
+        let saved = self.db.in_transaction(|| {
+            for job in &jobs {
+                self.db
+                    .set_track_analysis_status(&job.track_id, TrackAnalysisStatus::Queued)?;
+                self.db.persist_queue_job(job)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = saved {
+            self.record_error("Failed to queue tracks to be analysed again", e);
+            return;
+        }
+        let queued: HashSet<&str> = jobs.iter().map(|j| j.track_id.as_str()).collect();
+        for item in &mut self.track_items {
+            if queued.contains(item.track.id.as_str()) {
+                item.track.analysis_status = TrackAnalysisStatus::Queued;
+            }
+        }
+        for job in &jobs {
+            self.analysis_queue
+                .enqueue(&job.track_id, &job.track_title, job.mode, job.priority);
+        }
+        self.status_banner = Some(format!(
+            "Queued {} to be analysed again.",
+            counted(jobs.len(), "track")
+        ));
     }
 
     pub fn set_queue_paused(&mut self, paused: bool) {
@@ -857,6 +933,7 @@ impl AppController {
                 track,
                 range_summary: None,
                 fit_summary: None,
+                outdated: None,
             });
         }
         // The order `list_tracks` uses.
@@ -2130,6 +2207,42 @@ impl AppController {
         }
     }
 
+    /// What the review window asks, or `None` when nothing waits for review.
+    #[must_use]
+    pub fn review_prompt(&self) -> Option<String> {
+        let (id, review) = self.reanalysis_review.as_ref()?;
+        let item = self.track_items.iter().find(|i| i.track.id == *id);
+        Some(format!(
+            "{} has {} user-edited target(s). Choose how to apply the new automatic analysis:",
+            item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title)),
+            review.existing_user_edited_count
+        ))
+    }
+
+    /// Asks about the next analysis waiting for the singer to choose between it and their
+    /// corrections (ANA-04). One whose corrections have since been undone is dropped, so
+    /// that its track is offered again.
+    fn show_next_review(&mut self) {
+        self.reanalysis_review = None;
+        for id in self.db.tracks_waiting_for_review().unwrap_or_default() {
+            let (Ok(Some(existing)), Ok(Some(pending))) = (
+                self.db.get_latest_melody_revision(&id),
+                self.db.get_pending_reanalysis(&id),
+            ) else {
+                continue;
+            };
+            let review = ReanalysisReview::prepare(&existing, pending.result.notes);
+            if review.requires_user_confirmation {
+                self.reanalysis_review = Some((id, review));
+                return;
+            }
+            if let Err(e) = self.db.delete_pending_reanalysis(&id) {
+                self.record_error("Failed to discard pending reanalysis", e);
+            }
+            self.refresh_track(&id);
+        }
+    }
+
     pub fn accept_reanalysis_merge(&mut self) {
         self.publish_active_reanalysis(ReanalysisPublishMode::MergePreservingUserEdits);
     }
@@ -2152,8 +2265,9 @@ impl AppController {
                         Some(MelodyEditor::new(stored.result.notes, rev.notes.clone()));
                     self.loaded_revision = Some(rev);
                     self.loaded_has_stems = stored.stem_cache_path.is_some();
+                    self.discard_pass();
                 }
-                self.reanalysis_review = None;
+                self.show_next_review();
                 self.refresh_track(&tid);
             }
             Ok(None) => {
@@ -2161,7 +2275,7 @@ impl AppController {
                     "Reanalysis publication failed",
                     "Pending reanalysis record was not found.",
                 );
-                self.reanalysis_review = None;
+                self.show_next_review();
             }
             Err(e) => {
                 self.record_error("Failed to publish reanalysis atomically", e);
@@ -2170,10 +2284,15 @@ impl AppController {
     }
 
     pub fn cancel_reanalysis_review(&mut self) {
-        if let Some((tid, _)) = self.reanalysis_review.take()
-            && let Err(e) = self.db.delete_pending_reanalysis(&tid)
-        {
-            self.record_error("Failed to discard pending reanalysis", e);
+        let Some((tid, _)) = self.reanalysis_review.take() else {
+            return;
+        };
+        match self.db.delete_pending_reanalysis(&tid) {
+            Ok(()) => {
+                self.show_next_review();
+                self.refresh_track(&tid);
+            }
+            Err(e) => self.record_error("Failed to discard pending reanalysis", e),
         }
     }
 
@@ -2665,7 +2784,14 @@ impl AppController {
                                 if let Err(e) = self.db.restore_track_analysis_status(&track_id) {
                                     self.record_error("Failed to restore track status", e);
                                 }
-                                self.reanalysis_review = Some((track_id.clone(), review));
+                                // One already on screen is answered first.
+                                if self
+                                    .reanalysis_review
+                                    .as_ref()
+                                    .is_none_or(|(id, _)| *id == track_id)
+                                {
+                                    self.reanalysis_review = Some((track_id.clone(), review));
+                                }
                                 self.status_banner = Some(
                                     "Reanalysis finished for an edited track — review before replacing your corrected targets."
                                         .into(),
@@ -2689,6 +2815,7 @@ impl AppController {
                                     Some(MelodyEditor::new(result.notes, rev.notes.clone()));
                                 self.loaded_revision = Some(rev);
                                 self.loaded_has_stems = stem_cache_path.is_some();
+                                self.discard_pass();
                             }
                         }
                         Err(e) => {

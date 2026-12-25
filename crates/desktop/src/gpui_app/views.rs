@@ -14,7 +14,7 @@ use rusty_voice_scoring::{
 };
 use rusty_voice_transport::{MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED, PracticeMode};
 
-use crate::controller::{ActiveTab, TAKES_NOTICE, takes_readout};
+use crate::controller::{ActiveTab, OUTDATED_MARK, OUTDATED_NOTE, TAKES_NOTICE, takes_readout};
 use crate::piano_roll::update_vertical_scale_for_rest;
 
 use super::GpuiRustyVoiceView;
@@ -297,6 +297,30 @@ pub fn render_library_view(
         root = root.child(fail_box);
     }
 
+    if let Some(notice) = view.ctrl.outdated_notice() {
+        root = root.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .child(label(&reg, notice, theme.text, 12.0, false))
+                .child(button(
+                    &reg,
+                    theme,
+                    "lib-analyse-again",
+                    "Analyse Again",
+                    true,
+                    cx,
+                    |this, _, _, cx| {
+                        this.ctrl.reanalyse_outdated();
+                        cx.notify();
+                    },
+                )),
+        );
+    }
+
     root = root.child(hsep(theme)).child(filter_bar).child(hsep(theme));
 
     // 4. Background Analysis Queue strip (LIB-03)
@@ -537,8 +561,9 @@ pub fn render_library_view(
             } else {
                 "[MISSING] "
             };
+            let outdated_mark = item.outdated.map_or("", |_| OUTDATED_MARK);
             let text = format!(
-                "{avail_prefix}{} — {}  [{}]  ({})",
+                "{avail_prefix}{} — {}  [{}]  ({}){outdated_mark}",
                 item.track.title, item.track.artist, item.track.format_label, fit_badge
             );
             let tid = item.track.id.clone();
@@ -612,6 +637,10 @@ pub fn render_library_view(
                 12.0,
                 false,
             ));
+
+        if item.outdated.is_some() {
+            right_col = right_col.child(label(&reg, OUTDATED_NOTE, theme.text, 12.0, false));
+        }
 
         let tid_prac = item.track.id.clone();
         let track_full = item.track.clone();

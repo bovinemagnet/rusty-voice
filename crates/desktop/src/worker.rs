@@ -9,7 +9,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
-use rusty_voice_analysis::{AnalysisError, AnalysisResult, SeparatedStems, SongAnalyzer};
+use rusty_voice_analysis::{
+    AnalysisError, AnalysisMethod, AnalysisResult, SeparatedStems, SongAnalyzer,
+};
 use rusty_voice_library::{DecodeError, StemCache, decode_audio_file_cancellable, scan_paths};
 
 use crate::ports::{
@@ -36,6 +38,7 @@ enum IoRequest {
 /// cancellation (including during decoding), shared stem-cache budget
 /// configuration, and deadlock-free bounded shutdown.
 pub struct BackgroundWorker {
+    analysis_method: AnalysisMethod,
     analysis_tx: Option<Sender<AnalysisRequest>>,
     io_tx: Option<Sender<IoRequest>>,
     import_tx: Option<Sender<ImportRequest>>,
@@ -55,6 +58,16 @@ impl BackgroundWorker {
     /// Spawns workers with an explicit bounded event channel capacity (used by tests
     /// to verify bounded deadlock-free shutdown when the event channel is saturated).
     pub fn spawn_with_bounds(stem_cache: StemCache, event_bound: usize) -> Self {
+        Self::spawn_with_analyzer(stem_cache, event_bound, SongAnalyzer::default())
+    }
+
+    /// Spawns workers that analyse with `analyzer`.
+    pub fn spawn_with_analyzer(
+        stem_cache: StemCache,
+        event_bound: usize,
+        analyzer: SongAnalyzer,
+    ) -> Self {
+        let analysis_method = analyzer.method();
         let (analysis_tx, analysis_rx) = bounded::<AnalysisRequest>(ANALYSIS_QUEUE_BOUND);
         let (io_tx, io_rx) = bounded::<IoRequest>(IO_QUEUE_BOUND);
         let (import_tx, import_rx) = bounded::<ImportRequest>(IO_QUEUE_BOUND);
@@ -69,7 +82,6 @@ impl BackgroundWorker {
         let analysis_handle = thread::Builder::new()
             .name("rusty-voice-analysis-worker".into())
             .spawn(move || {
-                let analyzer = SongAnalyzer::default();
                 while let Ok(req) = analysis_rx.recv() {
                     if a_shutdown.load(Ordering::Acquire) || req.cancel_flag.load(Ordering::Acquire)
                     {
@@ -295,6 +307,7 @@ impl BackgroundWorker {
             .expect("failed to spawn io worker");
 
         Self {
+            analysis_method,
             analysis_tx: Some(analysis_tx),
             io_tx: Some(io_tx),
             import_tx: Some(import_tx),
@@ -336,6 +349,10 @@ fn run_import(req: &ImportRequest, shutdown: &AtomicBool, ev_tx: &Sender<WorkerE
 }
 
 impl WorkerPort for BackgroundWorker {
+    fn analysis_method(&self) -> AnalysisMethod {
+        self.analysis_method.clone()
+    }
+
     fn submit_analysis(&self, req: AnalysisRequest) -> Result<(), WorkerSubmitError> {
         let Some(tx) = &self.analysis_tx else {
             return Err(WorkerSubmitError::Disconnected);

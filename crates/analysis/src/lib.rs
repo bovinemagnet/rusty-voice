@@ -14,7 +14,8 @@ pub use eval::{
     ExpectedSustainedRange, TrackEvalMetrics, evaluate_track, sustained_range_pass_rate,
 };
 pub use melody::{
-    AnalysisError, AnalysisInputMode, AnalysisQualityState, AnalysisResult, SongAnalyzer,
+    ANALYSIS_ALGORITHM_VERSION, AnalysisError, AnalysisInputMode, AnalysisMethod,
+    AnalysisQualityState, AnalysisResult, SongAnalyzer,
 };
 pub use midi::{MidiNote, MidiPart, read_midi_parts, write_midi};
 pub use queue::{AnalysisJob, AnalysisJobState, AnalysisQueue};
