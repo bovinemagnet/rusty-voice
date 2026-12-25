@@ -102,7 +102,7 @@ Status (23 December 2026): merged through PR #7 (MIDI reader and writer and whol
 
 ## Known limitations
 
-- An analysis that finishes while an import is unsaved discards the import, unless the saved melody already has edits (then it asks for a review). This is existing behaviour for every unsaved edit and is covered by a characterisation test.
+- An analysis that finishes while an import is unsaved discards the import, unless the saved melody already has edits (then it asks for a review). This is existing behaviour for every unsaved edit and is covered by a characterisation test. ([Plan 21](21-unsaved-melody-edits.md) has since made it ask for unsaved edits too.)
 - A track where no vocals were found keeps that status in the library filter after a melody is imported, though its range and fit are then shown. Hand-made edits already behave this way.
 
 ## Commands

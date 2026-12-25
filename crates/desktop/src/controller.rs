@@ -624,7 +624,7 @@ impl AppController {
 
     /// Tracks an earlier version of the app analysed another way, with the mode to use
     /// again. Leaves out those already queued, those whose file is missing, and an open one
-    /// with an unsaved melody, which the new analysis would replace.
+    /// with an unsaved melody, which would only have to be asked about.
     fn outdated_tracks(&self) -> impl Iterator<Item = (&TrackRecord, AnalysisInputMode)> {
         let unsaved = self.loaded_track.as_ref().filter(|_| self.melody_unsaved());
         self.track_items.iter().filter_map(move |item| {
@@ -1238,6 +1238,7 @@ impl AppController {
         self.last_finalized_generation_id = None;
         self.playback_leakage_warning = false;
         self.loading_track_id = None;
+        self.recheck_review();
 
         match self.db.list_presets(&self.active_profile_id, &track.id) {
             Ok(presets) => self.saved_presets = presets,
@@ -2212,34 +2213,73 @@ impl AppController {
     pub fn review_prompt(&self) -> Option<String> {
         let (id, review) = self.reanalysis_review.as_ref()?;
         let item = self.track_items.iter().find(|i| i.track.id == *id);
+        let track = item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title));
+        let edits = match review.existing_user_edited_count {
+            0 => format!("{track} has deleted notes, which merging may bring back."),
+            count => format!("{track} has {count} user-edited target(s)."),
+        };
         Some(format!(
-            "{} has {} user-edited target(s). Choose how to apply the new automatic analysis:",
-            item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title)),
-            review.existing_user_edited_count
+            "{edits} Choose how to apply the new automatic analysis:"
         ))
     }
 
+    /// The melody on screen, if it is this track's and has corrections not yet saved.
+    fn unsaved_corrections(&self, track_id: &str) -> Option<&MelodyEditor> {
+        let open = self.loaded_track.as_ref()?.id == track_id;
+        self.melody_editor
+            .as_ref()
+            .filter(|ed| open && self.melody_unsaved() && ed.notes() != ed.automatic_notes())
+    }
+
+    /// What to ask before these notes replace the track's melody, or `None` when it has no
+    /// corrections, on screen or saved (ANA-04).
+    fn review_of(
+        &self,
+        track_id: &str,
+        new_notes: &[NoteEvent],
+    ) -> Result<Option<ReanalysisReview>, DbError> {
+        let melody = match self.unsaved_corrections(track_id) {
+            Some(ed) => Some(ed.commit_revision("", None, String::new())),
+            None => self.db.get_latest_melody_revision(track_id)?,
+        };
+        Ok(melody
+            .map(|rev| ReanalysisReview::prepare(&rev, new_notes.to_vec()))
+            .filter(|review| review.requires_user_confirmation))
+    }
+
     /// Asks about the next analysis waiting for the singer to choose between it and their
-    /// corrections (ANA-04). One whose corrections have since been undone is dropped, so
-    /// that its track is offered again.
+    /// corrections (ANA-04). One whose corrections are gone by now is used unasked, as if
+    /// it had just finished.
     fn show_next_review(&mut self) {
         self.reanalysis_review = None;
         for id in self.db.tracks_waiting_for_review().unwrap_or_default() {
-            let (Ok(Some(existing)), Ok(Some(pending))) = (
-                self.db.get_latest_melody_revision(&id),
-                self.db.get_pending_reanalysis(&id),
-            ) else {
+            let Ok(Some(pending)) = self.db.get_pending_reanalysis(&id) else {
                 continue;
             };
-            let review = ReanalysisReview::prepare(&existing, pending.result.notes);
-            if review.requires_user_confirmation {
-                self.reanalysis_review = Some((id, review));
-                return;
+            match self.review_of(&id, &pending.result.notes) {
+                Ok(Some(review)) => {
+                    self.reanalysis_review = Some((id, review));
+                    return;
+                }
+                Ok(None) => {
+                    self.publish_reanalysis(&id, ReanalysisPublishMode::ReplaceAllWithAutomatic);
+                }
+                Err(_) => {}
             }
-            if let Err(e) = self.db.delete_pending_reanalysis(&id) {
-                self.record_error("Failed to discard pending reanalysis", e);
-            }
-            self.refresh_track(&id);
+        }
+    }
+
+    /// Moves on from the review on screen if opening a track discarded the unsaved
+    /// corrections it was about.
+    fn recheck_review(&mut self) {
+        let settled = self.reanalysis_review.as_ref().is_some_and(|(id, review)| {
+            matches!(
+                self.review_of(id, &review.proposed_automatic_notes),
+                Ok(None)
+            )
+        });
+        if settled {
+            self.show_next_review();
         }
     }
 
@@ -2255,8 +2295,24 @@ impl AppController {
         let Some((tid, _review)) = self.reanalysis_review.clone() else {
             return;
         };
+        // The saved melody is what gets merged, so corrections on screen are saved first.
+        if mode == ReanalysisPublishMode::MergePreservingUserEdits
+            && self.unsaved_corrections(&tid).is_some()
+        {
+            self.save_current_melody_revision();
+            if self.melody_unsaved() {
+                return;
+            }
+        }
+        if self.publish_reanalysis(&tid, mode) {
+            self.show_next_review();
+        }
+    }
+
+    /// Puts a waiting analysis into use. Returns whether it is no longer waiting.
+    fn publish_reanalysis(&mut self, tid: &str, mode: ReanalysisPublishMode) -> bool {
         let now = self.clock.now_utc_rfc3339();
-        match self.db.publish_pending_reanalysis(&tid, mode, &now) {
+        match self.db.publish_pending_reanalysis(tid, mode, &now) {
             Ok(Some((stored, rev))) => {
                 if self.loaded_track.as_ref().is_some_and(|t| t.id == tid) {
                     self.loaded_analysis_id = Some(stored.id);
@@ -2267,18 +2323,19 @@ impl AppController {
                     self.loaded_has_stems = stored.stem_cache_path.is_some();
                     self.discard_pass();
                 }
-                self.show_next_review();
-                self.refresh_track(&tid);
+                self.refresh_track(tid);
+                true
             }
             Ok(None) => {
                 self.record_error(
                     "Reanalysis publication failed",
                     "Pending reanalysis record was not found.",
                 );
-                self.show_next_review();
+                true
             }
             Err(e) => {
                 self.record_error("Failed to publish reanalysis atomically", e);
+                false
             }
         }
     }
@@ -2759,47 +2816,40 @@ impl AppController {
                     }
 
                     let result = *result;
-                    // Check if existing user-edited revision requires review before replacing (ANA-04, Plan 3).
-                    if let Ok(Some(existing_rev)) = self.db.get_latest_melody_revision(&track_id)
-                        && existing_rev.user_modified
-                    {
-                        let review = ReanalysisReview::prepare(&existing_rev, result.notes.clone());
-                        if review.requires_user_confirmation {
-                            // Persist pending reanalysis durably so restart preserves contour/stems/metadata!
-                            let now = self.clock.now_utc_rfc3339();
-                            if let Err(e) = self.db.save_pending_reanalysis(
-                                &track_id,
-                                &result,
-                                stem_cache_path.as_deref(),
-                                &now,
-                            ) {
-                                self.fail_analysis(&track_id, e.to_string());
-                                self.record_error(
-                                    "Failed to save pending reanalysis for review",
-                                    e,
-                                );
-                            } else {
-                                self.complete_analysis(&track_id);
-                                // The corrected melody stays in use until the singer decides.
-                                if let Err(e) = self.db.restore_track_analysis_status(&track_id) {
-                                    self.record_error("Failed to restore track status", e);
-                                }
-                                // One already on screen is answered first.
-                                if self
-                                    .reanalysis_review
-                                    .as_ref()
-                                    .is_none_or(|(id, _)| *id == track_id)
-                                {
-                                    self.reanalysis_review = Some((track_id.clone(), review));
-                                }
-                                self.status_banner = Some(
-                                    "Reanalysis finished for an edited track — review before replacing your corrected targets."
-                                        .into(),
-                                );
+                    // Check if user corrections, saved or not, require review before replacing
+                    // (ANA-04, Plans 3 and 21).
+                    if let Ok(Some(review)) = self.review_of(&track_id, &result.notes) {
+                        // Persist pending reanalysis durably so restart preserves contour/stems/metadata!
+                        let now = self.clock.now_utc_rfc3339();
+                        if let Err(e) = self.db.save_pending_reanalysis(
+                            &track_id,
+                            &result,
+                            stem_cache_path.as_deref(),
+                            &now,
+                        ) {
+                            self.fail_analysis(&track_id, e.to_string());
+                            self.record_error("Failed to save pending reanalysis for review", e);
+                        } else {
+                            self.complete_analysis(&track_id);
+                            // The corrected melody stays in use until the singer decides.
+                            if let Err(e) = self.db.restore_track_analysis_status(&track_id) {
+                                self.record_error("Failed to restore track status", e);
                             }
-                            self.refresh_track(&track_id);
-                            continue;
+                            // One already on screen is answered first.
+                            if self
+                                .reanalysis_review
+                                .as_ref()
+                                .is_none_or(|(id, _)| *id == track_id)
+                            {
+                                self.reanalysis_review = Some((track_id.clone(), review));
+                            }
+                            self.status_banner = Some(
+                                "Reanalysis finished for an edited track — review before replacing your corrected targets."
+                                    .into(),
+                            );
                         }
+                        self.refresh_track(&track_id);
+                        continue;
                     }
 
                     match self
@@ -2816,6 +2866,14 @@ impl AppController {
                                 self.loaded_revision = Some(rev);
                                 self.loaded_has_stems = stem_cache_path.is_some();
                                 self.discard_pass();
+                            }
+                            // It also replaced any earlier one still asked about.
+                            if self
+                                .reanalysis_review
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == track_id)
+                            {
+                                self.show_next_review();
                             }
                         }
                         Err(e) => {

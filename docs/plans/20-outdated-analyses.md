@@ -1,6 +1,6 @@
 # Plan 20 — Mark old analyses as out of date
 
-Status (25 December 2026): implemented on `feature/outdated-analyses`, headless-tested only. Requirements: ANA-03, ANA-04, LIB-03, HIS-01; PRD section 8. Depends on Plans 3, 16 and 17.
+Status (25 December 2026): merged (PR #14), headless-tested only. Requirements: ANA-03, ANA-04, LIB-03, HIS-01; PRD section 8. Depends on Plans 3, 16 and 17.
 
 **Goal:** When the analysis method changes, a singer can see which tracks were analysed the old way and choose when to analyse them again.
 
@@ -20,7 +20,7 @@ Status (25 December 2026): implemented on `feature/outdated-analyses`, headless-
 Three defects mattered more with many analyses, and are fixed:
 
 - Only one review was held. A second replaced it on screen, and the first came back only after a restart.
-- An analysis left waiting could stay in the database unasked about: after a newer one was saved, or after the corrections were reset. The first is now removed when the newer one is saved. The second is removed when the next review is looked for, and its track is offered again.
+- An analysis left waiting could stay in the database unasked about: after a newer one was saved, or after the corrections were reset. The first is now removed when the newer one is saved. The second is removed when the next review is looked for, and its track is offered again. ([Plan 21](21-unsaved-melody-edits.md) now uses it instead.)
 - An analysis or accepted review that replaced the open melody during a pass left the notes already sung to be scored against the new melody (HIS-01). They are now discarded, as when a MIDI melody is imported.
 
 ## Storage
@@ -62,7 +62,7 @@ The controller tests' synthetic analysis now carries the current version instead
 
 - **Someone must change the version.** There is still no settings hash, which the PRD asks for. The segmentation settings are fixed in the code, so a test ties their values to `melody-v1` instead. Other changes to the melody code need a version change by hand, or nothing is marked.
 - Any different version counts as earlier, so opening the library in an older app marks tracks analysed by a newer one.
-- Edits made to a track after it was queued, and not saved, are lost when its analysis ends, unless its saved melody already has corrections. This is existing behaviour (Plan 13), but more likely with a long queue.
+- Edits made to a track after it was queued, and not saved, are lost when its analysis ends, unless its saved melody already has corrections. This is existing behaviour (Plan 13), but more likely with a long queue. (Fixed in [Plan 21](21-unsaved-melody-edits.md).)
 - A new analysis is a new melody, so later attempts are not compared with earlier ones (HIS-01).
 
 ## Commands

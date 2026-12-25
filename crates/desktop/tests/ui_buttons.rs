@@ -481,6 +481,21 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     d.pump_frame();
     click(d, "Replace All with New Automatic");
     assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+
+    // 9. Edits that are not saved are asked about too, and "Keep My Edits + Merge New
+    // Regions" keeps them.
+    assert_eq!(d.evidence().unwrap().approved_notes, 0);
+    click(d, "Practice");
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Insert Note at Playhead (A3, 1.0s)");
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Library");
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Keep My Edits + Merge New Regions");
+    d.pump_frame();
+    click(d, "Keep My Edits + Merge New Regions");
+    assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+    assert_eq!(d.evidence().unwrap().approved_notes, 1);
 }
 
 fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {
