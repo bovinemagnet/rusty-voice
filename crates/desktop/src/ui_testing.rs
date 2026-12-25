@@ -3,12 +3,17 @@
 //! is limited to simulated audio. The worker, decoder, analysis and DB are real.
 use crate::{
     AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeFilePicker,
-    FakeFilePickerHandle, RustyVoiceApp, worker::BackgroundWorker,
+    FakeFilePickerHandle, RustyVoiceApp,
+    worker::{BackgroundWorker, WORKER_EVENT_BOUND},
 };
 use egui::{
     Event, Key, Modifiers, RawInput, Rect,
     accesskit::{Action as AxAction, ActionRequest, Node, NodeId, Toggled, TreeId},
     pos2,
+};
+use rusty_voice_analysis::{
+    SegmentationConfig, SeparatedStems, SeparationError, SongAnalyzer,
+    SpectralCenterVocalSeparator, VocalSeparator,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_library::{LibraryDb, StemCache, TakeStore, compute_file_sha256};
@@ -17,9 +22,40 @@ use rusty_voice_ui_test::{Action, Element, Evidence, UiDriver};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
+
+/// With this file in the test folder, the app starts as a later version that separates
+/// vocals in a new way. Only the version differs; the analysis is real (Plan 20).
+pub const NEWER_APP_MARKER: &str = "newer-app";
+
+struct NewerSeparator;
+
+impl VocalSeparator for NewerSeparator {
+    fn algorithm_version(&self) -> &str {
+        "ui-test-newer-separator"
+    }
+
+    fn separate_stereo(
+        &self,
+        stereo_interleaved: &[f32],
+        sample_rate_hz: u32,
+        cancel_flag: &AtomicBool,
+        on_progress: &mut dyn FnMut(f32),
+    ) -> Result<SeparatedStems, SeparationError> {
+        let stems = SpectralCenterVocalSeparator.separate_stereo(
+            stereo_interleaved,
+            sample_rate_hz,
+            cancel_flag,
+            on_progress,
+        )?;
+        Ok(SeparatedStems {
+            algorithm_version: self.algorithm_version().into(),
+            ..stems
+        })
+    }
+}
 
 pub struct UiTestEnvironment {
     root: PathBuf,
@@ -45,7 +81,13 @@ impl UiTestEnvironment {
         let db = LibraryDb::open(&root.join("library.sqlite")).map_err(|e| e.to_string())?;
         let cache =
             StemCache::open(root.join("cache"), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
-        let worker = BackgroundWorker::spawn(cache.clone());
+        let worker = if root.join(NEWER_APP_MARKER).exists() {
+            let analyzer =
+                SongAnalyzer::new(Box::new(NewerSeparator), SegmentationConfig::default());
+            BackgroundWorker::spawn_with_analyzer(cache.clone(), WORKER_EVENT_BOUND, analyzer)
+        } else {
+            BackgroundWorker::spawn(cache.clone())
+        };
         let (audio, handle) = FakeAudioPort::new_pair();
         let (file_picker, file_picker_handle) = FakeFilePicker::new_pair();
         let mut ctrl = AppController::new_with_ports(

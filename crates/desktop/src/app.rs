@@ -225,14 +225,11 @@ impl RustyVoiceApp {
         }
 
         // Reanalysis review modal when an edited track was reanalysed (ANA-04)
-        if let Some((_tid, review)) = self.ctrl.reanalysis_review.clone() {
+        if let Some(prompt) = self.ctrl.review_prompt() {
             egui::Window::new("Review Reanalysis vs Your Melody Edits (ANA-04)")
                 .collapsible(false)
                 .show(&ctx, |ui| {
-                    ui.label(format!(
-                        "This track has {} user-edited target(s). Choose how to apply the new automatic analysis:",
-                        review.existing_user_edited_count
-                    ));
+                    ui.label(prompt);
                     ui.horizontal(|ui| {
                         if ui.button("Keep My Edits + Merge New Regions").clicked() {
                             self.ctrl.accept_reanalysis_merge();

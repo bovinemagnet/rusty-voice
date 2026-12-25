@@ -363,6 +363,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
         track: db.get_track(&track.id).unwrap().unwrap(),
         range_summary: Some(rs),
         fit_summary: Some(fit),
+        outdated: None,
     };
     let filtered = filter_and_sort_tracks(
         &[item],

@@ -493,7 +493,7 @@ impl Render for GpuiRustyVoiceView {
         body = body.child(central);
 
         // Reanalysis review modal (ANA-04) rendered on top when active
-        if let Some((_tid, review)) = self.ctrl.reanalysis_review.clone() {
+        if let Some(prompt) = self.ctrl.review_prompt() {
             let modal = div()
                 .id("reanalysis-modal-backdrop")
                 .absolute()
@@ -519,16 +519,7 @@ impl Render for GpuiRustyVoiceView {
                             15.0,
                             true,
                         ))
-                        .child(label(
-                            &reg,
-                            format!(
-                                "This track has {} user-edited target(s). Choose how to apply the new automatic analysis:",
-                                review.existing_user_edited_count
-                            ),
-                            theme.text,
-                            12.0,
-                            false,
-                        ))
+                        .child(label(&reg, prompt, theme.text, 12.0, false))
                         .child(
                             div()
                                 .flex()

@@ -1,5 +1,6 @@
 //! Search, filtering, and fit-based sorting for the library catalogue (LIB-04).
 
+use rusty_voice_analysis::AnalysisInputMode;
 use rusty_voice_scoring::{FitSummary, RangeSummary, VocalRange, compute_fit_summary};
 
 use crate::db::{TrackAnalysisStatus, TrackRecord};
@@ -10,6 +11,9 @@ pub struct TrackListItem {
     pub track: TrackRecord,
     pub range_summary: Option<RangeSummary>,
     pub fit_summary: Option<FitSummary>,
+    /// The mode to analyse the track in again, when an earlier version of the app
+    /// analysed it another way (Plan 20).
+    pub outdated: Option<AnalysisInputMode>,
 }
 
 /// Filter criteria for the library browser (LIB-04).
@@ -191,5 +195,6 @@ pub fn build_track_list_item(
         track,
         range_summary,
         fit_summary,
+        outdated: None,
     }
 }

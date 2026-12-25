@@ -4,7 +4,7 @@
 
 #[cfg(feature = "gpui")]
 use rusty_voice_desktop::ui_testing::GpuiDriver;
-use rusty_voice_desktop::ui_testing::{ButtonTestDriver, EguiDriver};
+use rusty_voice_desktop::ui_testing::{ButtonTestDriver, EguiDriver, NEWER_APP_MARKER};
 use rusty_voice_ui_test::Action;
 
 fn click(d: &mut dyn ButtonTestDriver, name: &str) {
@@ -254,6 +254,48 @@ fn scenario_stop_import(d: &mut dyn ButtonTestDriver) {
     d.click_add_files_and_select(Some(vec![fixture]))
         .expect("Add Files… flow");
     wait_visible(d, "Imported 0 tracks (1 unchanged");
+}
+
+/// After an update that separates vocals another way, a full mix is offered again and an
+/// isolated vocal is not. Nothing is analysed until the button is clicked (Plan 20).
+fn scenario_analyse_earlier_tracks_again(d: &mut dyn ButtonTestDriver) {
+    click(d, "Isolated Vocal");
+    click(d, "Create Demo Warmup Track");
+    wait_visible(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click(d, "Full Mix");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "ui-guide —");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert!(!has_visible(d, "Analyse Again"));
+    assert!(!has_visible(d, "earlier analysis"));
+
+    std::fs::write(d.root_dir().join(NEWER_APP_MARKER), "").unwrap();
+    d.act(&Action::Restart).unwrap();
+    wait_visible(d, "1 track was analysed by an earlier version of the app.");
+    let marked = |d: &dyn ButtonTestDriver| -> Vec<String> {
+        let names = d.elements().into_iter().map(|e| e.name);
+        names.filter(|n| n.contains("earlier analysis")).collect()
+    };
+    assert_eq!(marked(d).len(), 1);
+    assert!(marked(d)[0].starts_with("ui-guide —"));
+    assert!(!has_visible(d, "Analysis Queue ("), "nothing was queued");
+    click_containing(d, "Demo_Vocal_Warmup_A3_to_D4 —");
+    assert!(!has_visible(
+        d,
+        "An earlier version of the app analysed this track."
+    ));
+    click_containing(d, "ui-guide —");
+    wait_visible(d, "An earlier version of the app analysed this track.");
+
+    click(d, "Analyse Again");
+    wait_visible(d, "Queued 1 track to be analysed again.");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    assert!(!has_visible(d, "Analyse Again"));
+    assert!(marked(d).is_empty());
+    d.act(&Action::Restart).unwrap();
+    wait_visible(d, "ui-guide —");
+    assert!(marked(d).is_empty(), "the new analysis was saved");
 }
 
 fn scenario_practice_transport_and_mix_buttons(d: &mut dyn ButtonTestDriver) {
@@ -564,6 +606,11 @@ fn egui_stop_import() {
 }
 
 #[test]
+fn egui_analyse_earlier_tracks_again() {
+    with_egui(scenario_analyse_earlier_tracks_again);
+}
+
+#[test]
 fn egui_practice_transport_and_mix_buttons() {
     with_egui(scenario_practice_transport_and_mix_buttons);
 }
@@ -606,6 +653,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_stop_import() {
         with_gpui(scenario_stop_import);
+    }
+
+    #[test]
+    fn gpui_analyse_earlier_tracks_again() {
+        with_gpui(scenario_analyse_earlier_tracks_again);
     }
 
     #[test]

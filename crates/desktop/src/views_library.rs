@@ -6,7 +6,7 @@ use rusty_voice_analysis::{AnalysisInputMode, AnalysisJobState};
 use rusty_voice_library::{LibrarySort, TrackAnalysisStatus, filter_and_sort_tracks};
 use rusty_voice_scoring::midi_to_note_name;
 
-use crate::controller::AppController;
+use crate::controller::{AppController, OUTDATED_MARK, OUTDATED_NOTE};
 
 pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
     // Action toolbar
@@ -58,6 +58,15 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
                 }
             },
         );
+    }
+
+    if let Some(notice) = ctrl.outdated_notice() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(notice);
+            if ui.button("Analyse Again").clicked() {
+                ctrl.reanalyse_outdated();
+            }
+        });
     }
 
     ui.separator();
@@ -253,8 +262,9 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
                         };
 
                         let avail_prefix = if item.track.available { "" } else { "[MISSING] " };
+                        let outdated_mark = item.outdated.map_or("", |_| OUTDATED_MARK);
                         let label = format!(
-                            "{avail_prefix}{} — {}  [{}]  ({})",
+                            "{avail_prefix}{} — {}  [{}]  ({}){outdated_mark}",
                             item.track.title,
                             item.track.artist,
                             item.track.format_label,
@@ -297,6 +307,9 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
             item.track.sample_rate_hz,
             item.track.format_label
         ));
+        if item.outdated.is_some() {
+            ui.label(OUTDATED_NOTE);
+        }
 
         ui.horizontal_wrapped(|ui| {
             if ui

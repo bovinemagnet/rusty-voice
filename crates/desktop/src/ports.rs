@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use rusty_voice_analysis::{AnalysisInputMode, AnalysisResult};
+use rusty_voice_analysis::{AnalysisInputMode, AnalysisMethod, AnalysisResult, SongAnalyzer};
 use rusty_voice_audio::{AudioCommand, AudioEngine, AudioEvent, DeviceInventory};
 use rusty_voice_library::{DecodedAudio, ScannedImportBatch, TakeStore};
 use uuid::Uuid;
@@ -153,6 +153,8 @@ pub enum WorkerSubmitError {
 
 /// Port for background offline analysis, folder scanning/probing, and decoding.
 pub trait WorkerPort: Send {
+    /// How a full mix submitted now would be analysed.
+    fn analysis_method(&self) -> AnalysisMethod;
     fn submit_analysis(&self, req: AnalysisRequest) -> Result<(), WorkerSubmitError>;
     fn submit_import(&self, req: ImportRequest) -> Result<(), WorkerSubmitError>;
     fn submit_decode(&self, req: DecodeRequest) -> Result<(), WorkerSubmitError>;
@@ -388,6 +390,10 @@ impl FakeWorkerPort {
 }
 
 impl WorkerPort for FakeWorkerPort {
+    fn analysis_method(&self) -> AnalysisMethod {
+        SongAnalyzer::default().method()
+    }
+
     fn submit_analysis(&self, req: AnalysisRequest) -> Result<(), WorkerSubmitError> {
         let mut guard = self.state.lock().expect("fake worker mutex");
         if guard.reject_analysis_full {

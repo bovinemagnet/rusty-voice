@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 
 use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisJobState, AnalysisQualityState, AnalysisResult, SongAnalyzer,
-    read_midi_parts,
+    ANALYSIS_ALGORITHM_VERSION, AnalysisInputMode, AnalysisJobState, AnalysisQualityState,
+    AnalysisResult, SongAnalyzer, read_midi_parts,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_desktop::controller::open_storage;
@@ -84,7 +84,7 @@ fn synthetic_analysis_for(notes: Vec<NoteEvent>, sr: u32, duration_sec: f64) -> 
         sample_rate_hz: sr,
         duration_sec,
         input_mode: AnalysisInputMode::IsolatedVocal,
-        algorithm_version: "test-v1".into(),
+        algorithm_version: ANALYSIS_ALGORITHM_VERSION.into(),
         separator_version: "none-isolated".into(),
         contour: Vec::new(),
         frame_ambiguous: Vec::new(),
@@ -3507,4 +3507,250 @@ fn the_list_follows_every_change_to_one_track() {
         assert_list_is_current(&mut h, name);
     }
     assert_eq!(h.ctrl.track_items.len(), 1);
+}
+
+// ---- Plan 20: analyses made by an earlier version of the app ----
+
+/// Ends the running analysis as an earlier version of the app would have, in `mode`.
+fn finish_next_analysis_as_before(h: &mut TestHarness, mode: AnalysisInputMode) -> String {
+    let job = h.worker.take_analysis_requests().remove(0);
+    let note = NoteEvent::new(1, 0.1, 0.4, 44_100, 57.0, ConfidenceClass::Reliable, 0.95);
+    let separator = match mode {
+        AnalysisInputMode::FullMix => "an-earlier-separator",
+        AnalysisInputMode::IsolatedVocal => "none-isolated",
+    };
+    h.worker.push_event(WorkerEvent::AnalysisCompleted {
+        job_id: job.job_id,
+        track_id: job.track_id.clone(),
+        result: Box::new(AnalysisResult {
+            input_mode: mode,
+            algorithm_version: "melody-v0".into(),
+            separator_version: separator.into(),
+            ..synthetic_analysis_for(vec![note], 44_100, 0.5)
+        }),
+        stem_cache_path: None,
+    });
+    h.ctrl.poll_background_events();
+    job.track_id
+}
+
+/// Imports this many tracks, analysed from isolated vocals by an earlier version.
+fn import_outdated(h: &mut TestHarness, count: u8) -> Vec<String> {
+    import_tracks(h, count);
+    (0..count)
+        .map(|_| finish_next_analysis_as_before(h, AnalysisInputMode::IsolatedVocal))
+        .collect()
+}
+
+/// Closes the app and opens it again on the same library.
+fn reopen(h: TestHarness) -> TestHarness {
+    let TestHarness {
+        _tmp: tmp, ctrl, ..
+    } = h;
+    drop(ctrl);
+    let (audio_port, audio) = FakeAudioPort::new_pair();
+    let (worker_port, worker) = FakeWorkerPort::new_pair();
+    let ctrl = AppController::new_with_ports(
+        LibraryDb::open(&tmp.path().join("test.sqlite")).unwrap(),
+        StemCache::open(tmp.path().join("stems"), 64 * 1024 * 1024).unwrap(),
+        Box::new(audio_port),
+        Box::new(worker_port),
+        Box::new(DeterministicClock::new()),
+    );
+    TestHarness {
+        _tmp: tmp,
+        ctrl,
+        audio,
+        worker,
+    }
+}
+
+/// Nothing is analysed again until the singer asks, which can take long in a large library.
+/// An analysis holds the whole pitch contour, so the list must not read any.
+#[test]
+fn opening_a_library_marks_earlier_analyses_and_starts_none() {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 3);
+    let mix = finish_next_analysis_as_before(&mut h, AnalysisInputMode::FullMix);
+    let vocal = finish_next_analysis_as_before(&mut h, AnalysisInputMode::IsolatedVocal);
+    let current = finish_next_analysis(&mut h, 60.0);
+    assert_list_is_current(&mut h, "analyses finished");
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    other
+        .execute("UPDATE analyses SET result_json = 'damaged'", [])
+        .unwrap();
+
+    let mut h = reopen(h);
+    assert_eq!(h.ctrl.last_error, None);
+    assert_eq!(row(&h, &mix).outdated, Some(AnalysisInputMode::FullMix));
+    assert_eq!(
+        row(&h, &vocal).outdated,
+        Some(AnalysisInputMode::IsolatedVocal)
+    );
+    assert_eq!(row(&h, &current).outdated, None);
+    assert_eq!(h.ctrl.outdated_count(), 2);
+    h.ctrl.poll_background_events();
+    h.ctrl.pump_analysis_queue();
+    assert!(h.ctrl.analysis_queue.jobs().is_empty());
+    assert!(h.worker.take_analysis_requests().is_empty());
+}
+
+#[test]
+fn earlier_analyses_are_redone_in_their_own_mode_once_asked() {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 3);
+    let mix = finish_next_analysis_as_before(&mut h, AnalysisInputMode::FullMix);
+    let vocal = finish_next_analysis_as_before(&mut h, AnalysisInputMode::IsolatedVocal);
+    finish_next_analysis(&mut h, 60.0);
+
+    h.ctrl.reanalyse_outdated();
+    assert_eq!(h.ctrl.outdated_count(), 0, "both are already queued");
+    assert_eq!(
+        h.ctrl.status_banner.as_deref(),
+        Some("Queued 2 tracks to be analysed again.")
+    );
+    assert_eq!(h.ctrl.db.load_pending_queue_jobs().unwrap().len(), 2);
+    assert_list_is_current(&mut h, "earlier analyses were queued");
+    let mode = |id: &str| {
+        let mut jobs = h.ctrl.analysis_queue.jobs().iter();
+        jobs.find(|j| j.track_id == id).unwrap().mode
+    };
+    assert_eq!(mode(&mix), AnalysisInputMode::FullMix);
+    assert_eq!(mode(&vocal), AnalysisInputMode::IsolatedVocal);
+
+    // A newly imported track does not wait for them.
+    let new = h.make_wav("new.wav", 300.0, 0.5);
+    h.ctrl
+        .commit_import_batch(scan_and_probe_paths(&[new], &AtomicBool::new(false)));
+    h.ctrl.pump_analysis_queue();
+    let imported = finish_next_analysis(&mut h, 60.0);
+    assert!(imported != mix && imported != vocal);
+
+    // Cancelling one leaves it to be offered again; the other becomes current.
+    let cancelled = running_track(&h);
+    h.worker.take_analysis_requests();
+    h.ctrl.cancel_job(&cancelled);
+    assert_eq!(h.ctrl.outdated_count(), 1);
+    h.ctrl.pump_analysis_queue();
+    let redone = finish_next_analysis(&mut h, 60.0);
+    assert_eq!(row(&h, &redone).outdated, None);
+    assert_eq!(h.ctrl.outdated_count(), 1);
+    assert_list_is_current(&mut h, "an earlier analysis was redone");
+}
+
+#[test]
+fn tracks_that_cannot_be_analysed_again_now_are_left_out() {
+    let mut h = TestHarness::new();
+    let ids = import_outdated(&mut h, 3);
+    decode_and_open(&mut h, ids[0].clone());
+    h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+    std::fs::remove_file(&row(&h, &ids[1]).track.source_path).unwrap();
+    h.ctrl.run_rescan();
+    assert_eq!(h.ctrl.outdated_count(), 1);
+
+    h.ctrl.reanalyse_outdated();
+    let jobs = h.ctrl.analysis_queue.jobs().iter();
+    let queued: Vec<_> = jobs
+        .filter(|j| j.state == AnalysisJobState::Pending)
+        .map(|j| j.track_id.clone())
+        .collect();
+    assert_eq!(queued, [ids[2].clone()]);
+    // An unsaved melody would be replaced by the new analysis.
+    assert!(h.ctrl.melody_unsaved());
+    h.ctrl.save_current_melody_revision();
+    assert_eq!(h.ctrl.outdated_count(), 1);
+}
+
+#[test]
+fn queueing_earlier_analyses_is_all_or_nothing() {
+    let mut h = TestHarness::new();
+    import_outdated(&mut h, 2);
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER refuse_second BEFORE INSERT ON analysis_queue
+             WHEN (SELECT COUNT(*) FROM analysis_queue) > 0
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    h.ctrl.reanalyse_outdated();
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains("disk full"));
+    assert_eq!(h.ctrl.outdated_count(), 2);
+    assert_eq!(h.ctrl.analysis_queue.pending_count(), 0);
+    assert!(h.ctrl.db.load_pending_queue_jobs().unwrap().is_empty());
+    assert_list_is_current(&mut h, "queueing failed");
+}
+
+/// Two corrected tracks whose new analyses both wait for review: the one asked about
+/// first, and the other.
+fn two_reviews() -> (TestHarness, String, String) {
+    let mut h = TestHarness::new();
+    for id in import_outdated(&mut h, 2) {
+        decode_and_open(&mut h, id);
+        h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+        h.ctrl.save_current_melody_revision();
+    }
+    h.ctrl.reanalyse_outdated();
+    h.ctrl.pump_analysis_queue();
+    let first = finish_next_analysis(&mut h, 60.0);
+    let second = finish_next_analysis(&mut h, 60.0);
+    assert_ne!(first, second);
+    (h, first, second)
+}
+
+fn asked_about(h: &TestHarness) -> Option<&str> {
+    h.ctrl.reanalysis_review.as_ref().map(|(id, _)| id.as_str())
+}
+
+/// ANA-04: each corrected track is asked about, by name, and none is replaced unasked.
+#[test]
+fn corrected_tracks_are_reviewed_one_after_another() {
+    let (mut h, first, second) = two_reviews();
+    assert_eq!(asked_about(&h), Some(first.as_str()), "not replaced");
+    assert_eq!(h.ctrl.outdated_count(), 0, "both wait for an answer");
+    let title = row(&h, &first).track.title.clone();
+    assert_eq!(
+        h.ctrl.review_prompt(),
+        Some(format!(
+            "\"{title}\" has 1 user-edited target(s). Choose how to apply the new automatic analysis:"
+        ))
+    );
+
+    // Declining keeps the earlier analysis, so the track is still marked.
+    h.ctrl.cancel_reanalysis_review();
+    assert_eq!(asked_about(&h), Some(second.as_str()));
+    assert_eq!(h.ctrl.outdated_count(), 1);
+    assert_list_is_current(&mut h, "a review was declined");
+
+    h.ctrl.accept_reanalysis_replace();
+    assert_eq!(asked_about(&h), None);
+    assert_eq!(h.ctrl.review_prompt(), None);
+    assert_eq!(row(&h, &second).outdated, None);
+    assert_eq!(
+        row(&h, &first).outdated,
+        Some(AnalysisInputMode::IsolatedVocal)
+    );
+    assert_list_is_current(&mut h, "a review was accepted");
+}
+
+/// HIS-01: what was sung to the replaced melody must not be scored against the new one.
+#[test]
+fn a_melody_replaced_mid_pass_discards_what_was_sung() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let sing = |h: &mut TestHarness| {
+        h.ctrl.play();
+        push_playing_telemetry(h, 2, 1.0);
+        push_sung_frames(h, 2, 1.0, 0.2, 1.0);
+        h.ctrl.poll_background_events();
+        assert!(!h.ctrl.pass_samples.is_empty());
+    };
+    sing(&mut h);
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.pass_samples.is_empty(), "a finished analysis");
+
+    let (mut h, _) = waiting_review();
+    sing(&mut h);
+    h.ctrl.accept_reanalysis_replace();
+    assert!(h.ctrl.pass_samples.is_empty(), "an accepted review");
 }
