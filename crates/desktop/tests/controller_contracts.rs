@@ -3841,6 +3841,17 @@ fn merging_keeps_unsaved_edits() {
     }
 }
 
+/// The question may stay open for a while, so the merge takes the melody as it is then.
+#[test]
+fn merging_keeps_edits_made_while_the_review_waits() {
+    let (mut h, _) = unsaved_note();
+    finish_reanalysis(&mut h);
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    ed.insert_note(2.7, 2.9, 44_100, 65.0).unwrap();
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [REANALYSED, ADDED, (65.0, 2.7, 2.9)]);
+}
+
 /// Edits that cannot be stored must not be lost by the merge that was to keep them.
 #[test]
 fn a_merge_that_cannot_store_the_edits_changes_nothing() {
