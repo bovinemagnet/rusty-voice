@@ -359,8 +359,8 @@ impl ReanalysisReview {
             .collect();
 
         let existing_user_edited_count = user_edited.len();
-        let requires_user_confirmation =
-            existing_revision.user_modified && existing_user_edited_count > 0;
+        // Deleting notes is a correction too, but leaves none to count.
+        let requires_user_confirmation = existing_revision.user_modified;
 
         // Build a merged candidate keeping user-edited time spans and taking new auto notes elsewhere.
         let mut merged: Vec<NoteEvent> = new_auto_notes

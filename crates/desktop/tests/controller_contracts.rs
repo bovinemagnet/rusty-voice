@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
 use rusty_voice_analysis::{
     ANALYSIS_ALGORITHM_VERSION, AnalysisInputMode, AnalysisJobState, AnalysisQualityState,
-    AnalysisResult, SongAnalyzer, read_midi_parts,
+    AnalysisResult, MelodyRevision, SongAnalyzer, read_midi_parts,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
 use rusty_voice_desktop::controller::open_storage;
@@ -1962,15 +1962,23 @@ fn reanalysis_reviews_an_extracted_melody_moved_without_midi() {
     assert_eq!(targets(&h)[0].1, 0.4);
 }
 
-/// Existing behaviour for any unsaved edit, recorded as a limitation of Plan 13.
+/// ANA-04: nothing is replaced until the singer answers, and declining keeps the edits.
 #[test]
-fn finishing_an_analysis_discards_an_unsaved_midi_melody() {
+fn finishing_an_analysis_asks_before_replacing_an_unsaved_midi_melody() {
     let mut h = TestHarness::new();
     open_practice_track(&mut h);
     let midi = write_midi_file(&h, "tune.mid", &[("Tune", &[(60, 0, 2)])]);
     h.ctrl.import_melody_midi(&midi);
     finish_reanalysis(&mut h);
-    assert_eq!(targets(&h), [(55.0, 0.5, 1.5)]);
+    let id = loaded_id(&h);
+    assert_eq!(targets(&h), [(60.0, 0.0, 1.0)]);
+    assert_eq!(asked_about(&h), Some(id.as_str()));
+    assert!(h.ctrl.db.get_pending_reanalysis(&id).unwrap().is_some());
+    assert_eq!(track_status(&h, &id), TrackAnalysisStatus::Ready);
+
+    h.ctrl.cancel_reanalysis_review();
+    assert_eq!(targets(&h), [(60.0, 0.0, 1.0)]);
+    assert!(h.ctrl.melody_unsaved(), "still for the singer to save");
 }
 
 // ---- Plan 14 Task 3: take recording ----
@@ -3733,10 +3741,10 @@ fn corrected_tracks_are_reviewed_one_after_another() {
     assert_list_is_current(&mut h, "a review was accepted");
 }
 
-/// With its corrections undone there is nothing to ask, so the track is offered again
+/// With its corrections undone there is nothing to ask, so the new analysis is used
 /// rather than waiting for a question that never comes.
 #[test]
-fn a_waiting_track_whose_corrections_were_undone_is_offered_again() {
+fn a_waiting_analysis_is_used_once_the_corrections_were_undone() {
     let undo_second = || {
         let (mut h, _, second) = two_reviews();
         decode_and_open(&mut h, second.clone());
@@ -3748,13 +3756,16 @@ fn a_waiting_track_whose_corrections_were_undone_is_offered_again() {
     let (mut h, second) = undo_second();
     h.ctrl.accept_reanalysis_replace();
     assert_eq!(asked_about(&h), None);
-    assert!(row(&h, &second).outdated.is_some());
+    assert_eq!(h.ctrl.active_notes()[0].midi_center, 60.0, "on screen");
+    assert_eq!(row(&h, &second).outdated, None);
+    assert_eq!(stored_revision(&h, &second).notes[0].midi_center, 60.0);
     assert_list_is_current(&mut h, "a review was accepted");
 
     let (h, second) = undo_second();
     let mut h = reopen(h);
     assert_ne!(asked_about(&h), Some(second.as_str()));
-    assert!(row(&h, &second).outdated.is_some());
+    assert_eq!(row(&h, &second).outdated, None);
+    assert_eq!(stored_revision(&h, &second).notes[0].midi_center, 60.0);
     assert_list_is_current(&mut h, "the app was opened again");
 }
 
@@ -3778,4 +3789,232 @@ fn a_melody_replaced_mid_pass_discards_what_was_sung() {
     sing(&mut h);
     h.ctrl.accept_reanalysis_replace();
     assert!(h.ctrl.pass_samples.is_empty(), "an accepted review");
+}
+
+// ---- Plan 21: unsaved melody edits when an analysis finishes ----
+
+/// The open track with a note added at 2 s, not saved.
+fn unsaved_note() -> (TestHarness, String) {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    insert_note(&mut h);
+    let id = loaded_id(&h);
+    (h, id)
+}
+
+const ADDED: (f64, f64, f64) = (64.0, 2.0, 2.5);
+const REANALYSED: (f64, f64, f64) = (55.0, 0.5, 1.5);
+
+fn insert_note(h: &mut TestHarness) {
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    ed.insert_note(ADDED.1, ADDED.2, 44_100, ADDED.0).unwrap();
+}
+
+fn stored_revision(h: &TestHarness, id: &str) -> MelodyRevision {
+    h.ctrl.db.get_latest_melody_revision(id).unwrap().unwrap()
+}
+
+/// "Keep My Edits" means the ones on screen, whether or not earlier ones were saved.
+#[test]
+fn merging_keeps_unsaved_edits() {
+    for saved_before in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        if saved_before {
+            let ed = h.ctrl.melody_editor.as_mut().unwrap();
+            ed.insert_note(2.7, 2.9, 44_100, 65.0).unwrap();
+            h.ctrl.save_current_melody_revision();
+        }
+        insert_note(&mut h);
+        finish_reanalysis(&mut h);
+        h.ctrl.accept_reanalysis_merge();
+        let mut expected = vec![REANALYSED, ADDED];
+        if saved_before {
+            expected.push((65.0, 2.7, 2.9));
+        }
+        assert_eq!(targets(&h), expected, "saved before: {saved_before}");
+        assert!(!h.ctrl.melody_unsaved());
+        let id = loaded_id(&h);
+        assert_eq!(stored_revision(&h, &id).notes, h.ctrl.active_notes());
+        assert_eq!(asked_about(&h), None);
+        assert_list_is_current(&mut h, "unsaved edits were merged");
+    }
+}
+
+/// Edits that cannot be stored must not be lost by the merge that was to keep them.
+#[test]
+fn a_merge_that_cannot_store_the_edits_changes_nothing() {
+    let (mut h, id) = unsaved_note();
+    finish_reanalysis(&mut h);
+    let before = targets(&h);
+    // Refuses the edits, but would let the merged melody through after them.
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON melody_revisions
+             WHEN (SELECT COUNT(*) FROM analyses) = 1
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    h.ctrl.accept_reanalysis_merge();
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains("disk full"));
+    assert_eq!(targets(&h), before);
+    assert_eq!(asked_about(&h), Some(id.as_str()), "can be tried again");
+}
+
+/// The same question stays to be tried again, even with another one waiting.
+#[test]
+fn an_answer_that_cannot_be_stored_keeps_the_review() {
+    let (mut h, first, second) = two_reviews();
+    // Make the other the latest, which would otherwise be asked about next.
+    let db = &h.ctrl.db;
+    let waiting = db.get_pending_reanalysis(&second).unwrap().unwrap().result;
+    db.save_pending_reanalysis(&second, &waiting, None, "9999-01-01T00:00:00Z")
+        .unwrap();
+    let other = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON analyses
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    h.ctrl.accept_reanalysis_merge();
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains("disk full"));
+    assert_eq!(asked_about(&h), Some(first.as_str()));
+}
+
+#[test]
+fn replacing_drops_unsaved_edits_once_chosen() {
+    let (mut h, id) = unsaved_note();
+    let before = stored_revision(&h, &id);
+    finish_reanalysis(&mut h);
+    h.ctrl.accept_reanalysis_replace();
+    assert_eq!(targets(&h), [REANALYSED]);
+    assert!(!h.ctrl.melody_unsaved());
+    let after = stored_revision(&h, &id);
+    assert!(!after.user_modified);
+    // The dropped edits were not saved on the way.
+    assert_eq!(after.parent_revision_id, Some(before.id));
+}
+
+/// A deleted note leaves nothing behind to count, but is a correction all the same.
+#[test]
+fn a_deleted_note_is_asked_about_too() {
+    for save in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+        if save {
+            h.ctrl.save_current_melody_revision();
+        }
+        finish_reanalysis(&mut h);
+        assert_eq!(targets(&h), [], "saved: {save}");
+        let title = h.ctrl.loaded_track.as_ref().unwrap().title.clone();
+        assert_eq!(
+            h.ctrl.review_prompt(),
+            Some(format!(
+                "\"{title}\" has deleted notes, which merging may bring back. Choose how to apply the new automatic analysis:"
+            ))
+        );
+        // Nothing of the singer's is left after this, so the next one need not ask.
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [REANALYSED]);
+        finish_reanalysis(&mut h);
+        assert_eq!(asked_about(&h), None);
+    }
+}
+
+/// Answering about one track must not settle another whose edits are on screen.
+#[test]
+fn unsaved_edits_wait_their_turn_behind_another_review() {
+    let mut h = TestHarness::new();
+    let ids = import_outdated(&mut h, 2);
+    h.ctrl.reanalyse_outdated();
+    h.ctrl.pump_analysis_queue();
+    let first = running_track(&h);
+    let second = ids.into_iter().find(|id| *id != first).unwrap();
+    decode_and_open(&mut h, first.clone());
+    h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+    h.ctrl.save_current_melody_revision();
+    decode_and_open(&mut h, second.clone());
+    h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+    let before = targets(&h);
+    assert_eq!(finish_next_analysis(&mut h, 60.0), first);
+    assert_eq!(finish_next_analysis(&mut h, 60.0), second);
+    assert_eq!(asked_about(&h), Some(first.as_str()));
+
+    h.ctrl.cancel_reanalysis_review();
+    assert_eq!(asked_about(&h), Some(second.as_str()));
+    assert_eq!(targets(&h), before);
+    assert!(h.ctrl.melody_unsaved());
+}
+
+/// Only the edited track has something to lose, so the others go ahead.
+#[test]
+fn unsaved_edits_do_not_hold_up_another_track() {
+    let mut h = TestHarness::new();
+    let ids = import_outdated(&mut h, 2);
+    decode_and_open(&mut h, ids[0].clone());
+    h.ctrl.melody_editor.as_mut().unwrap().set_excluded(1, true);
+    h.ctrl.reanalyse_outdated();
+    h.ctrl.pump_analysis_queue();
+    assert_eq!(finish_next_analysis(&mut h, 60.0), ids[1]);
+    assert_eq!(asked_about(&h), None);
+    assert_eq!(stored_revision(&h, &ids[1]).notes[0].midi_center, 60.0);
+    assert!(h.ctrl.melody_unsaved());
+}
+
+/// Unsaved edits end with the app or when another track is opened. The new analysis has
+/// then nothing to wait for, and is used rather than thrown away.
+#[test]
+fn a_waiting_analysis_is_used_once_the_edits_are_gone() {
+    let (mut h, id) = unsaved_note();
+    finish_reanalysis(&mut h);
+    let mut h = reopen(h);
+    assert_eq!(asked_about(&h), None);
+    assert!(h.ctrl.db.get_pending_reanalysis(&id).unwrap().is_none());
+    assert_eq!(stored_revision(&h, &id).notes[0].midi_center, 55.0);
+    assert_list_is_current(&mut h, "the app was opened again");
+
+    let (mut h, id) = unsaved_note();
+    finish_reanalysis(&mut h);
+    decode_and_open(&mut h, id.clone());
+    assert_eq!(asked_about(&h), None);
+    assert_eq!(targets(&h), [REANALYSED]);
+    assert_eq!(stored_revision(&h, &id).notes, h.ctrl.active_notes());
+    assert_list_is_current(&mut h, "the track was opened again");
+}
+
+/// Saved corrections are still there when another track is opened, so the question stays.
+#[test]
+fn opening_a_track_keeps_a_review_of_saved_corrections() {
+    let (mut h, id) = waiting_review();
+    decode_and_open(&mut h, id.clone());
+    assert_eq!(asked_about(&h), Some(id.as_str()));
+}
+
+/// The question is about the first analysis; a second one that needs no answer ends it.
+#[test]
+fn a_newer_analysis_that_needs_no_answer_ends_the_review() {
+    let (mut h, id) = unsaved_note();
+    finish_reanalysis(&mut h);
+    assert!(h.ctrl.melody_editor.as_mut().unwrap().undo());
+    finish_reanalysis(&mut h);
+    assert_eq!(asked_about(&h), None);
+    assert_eq!(targets(&h), [REANALYSED]);
+    assert!(h.ctrl.db.get_pending_reanalysis(&id).unwrap().is_none());
+}
+
+/// Resetting on screen without saving leaves the saved corrections to be asked about.
+#[test]
+fn an_unsaved_reset_still_asks_about_the_saved_corrections() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    insert_note(&mut h);
+    h.ctrl.save_current_melody_revision();
+    h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+    finish_reanalysis(&mut h);
+    assert!(asked_about(&h).is_some());
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [REANALYSED, ADDED]);
 }

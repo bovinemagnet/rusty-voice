@@ -918,7 +918,9 @@ impl LibraryDb {
             ReanalysisPublishMode::MergePreservingUserEdits => {
                 if let Some(ref existing) = existing_rev {
                     let review = ReanalysisReview::prepare(existing, pending.result.notes.clone());
-                    (review.merged_preserving_user_edits, true)
+                    let notes = review.merged_preserving_user_edits;
+                    let user_modified = notes != pending.result.notes;
+                    (notes, user_modified)
                 } else {
                     (pending.result.notes.clone(), false)
                 }
