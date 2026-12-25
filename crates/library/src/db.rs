@@ -9,10 +9,10 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisMethod, AnalysisQualityState,
-    AnalysisResult, MelodyRevision, ReanalysisReview,
+    AnalysisResult, MelodyRevision, ReanalysisReview, separate_note_ids,
 };
 use rusty_voice_scoring::{
-    Difficulty, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
+    Difficulty, NoteEvent, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
 };
 use rusty_voice_transport::{DeviceRouteSignature, PracticeMode};
 use serde::{Deserialize, Serialize};
@@ -1053,7 +1053,7 @@ impl LibraryDb {
             id,
             analysis_id,
             parent_revision_id,
-            notes: serde_json::from_str(&notes_json)?,
+            notes: read_notes(&notes_json)?,
             user_modified: user_modified != 0,
             created_at_utc,
         }))
@@ -1080,7 +1080,7 @@ impl LibraryDb {
             id,
             analysis_id,
             parent_revision_id,
-            notes: serde_json::from_str(&notes_json)?,
+            notes: read_notes(&notes_json)?,
             user_modified: user_modified != 0,
             created_at_utc,
         }))
@@ -1599,6 +1599,13 @@ fn parse_attempt_raw(row: RawAttemptRow) -> Result<AttemptRecord, DbError> {
         settings_snapshot,
         created_at_utc: created,
     })
+}
+
+/// Reads a stored melody. Merges once let two of its notes share an ID (Plan 22).
+fn read_notes(json: &str) -> Result<Vec<NoteEvent>, DbError> {
+    let mut notes: Vec<NoteEvent> = serde_json::from_str(json)?;
+    separate_note_ids(&mut notes);
+    Ok(notes)
 }
 
 fn row_to_track(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRecord> {

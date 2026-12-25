@@ -817,7 +817,10 @@ fn reopening_attempt_restores_its_speed() {
 
     h.ctrl.set_playback_speed(1.0);
     let _ = h.audio.take_commands();
+    h.ctrl.piano_roll.selected_note_id = Some(1);
     h.ctrl.reopen_attempt(&attempt_id);
+    // Its melody may be another revision, where the ID means another note (Plan 22).
+    assert_eq!(h.ctrl.piano_roll.selected_note_id, None);
     assert!((h.ctrl.playback_speed - 0.7).abs() < 1e-12);
     assert_eq!(sent_speeds(&h.audio.take_commands()), vec![0.7]);
 }
@@ -1912,20 +1915,22 @@ fn opening_a_track_forgets_waiting_midi_parts() {
 
 /// Re-analyses the open track; the fresh analysis is one G3 note.
 fn finish_reanalysis(h: &mut TestHarness) {
+    finish_reanalysis_with(h, &[(0.5, 1.5)]);
+}
+
+/// Re-analyses the open track; the fresh analysis is G3 at each of these times.
+fn finish_reanalysis_with(h: &mut TestHarness, times: &[(f64, f64)]) {
     let track = h.ctrl.loaded_track.clone().unwrap();
     h.ctrl
         .enqueue_analysis(&track, AnalysisInputMode::IsolatedVocal, 50);
     h.ctrl.pump_analysis_queue();
     let req = h.worker.take_analysis_requests().remove(0);
-    let notes = vec![NoteEvent::new(
-        1,
-        0.5,
-        1.5,
-        44_100,
-        55.0,
-        ConfidenceClass::Reliable,
-        0.9,
-    )];
+    let notes = (1..)
+        .zip(times)
+        .map(|(id, &(start, end))| {
+            NoteEvent::new(id, start, end, 44_100, 55.0, ConfidenceClass::Reliable, 0.9)
+        })
+        .collect();
     h.worker.push_event(WorkerEvent::AnalysisCompleted {
         job_id: req.job_id,
         track_id: track.id,
@@ -4028,4 +4033,43 @@ fn an_unsaved_reset_still_asks_about_the_saved_corrections() {
     assert!(asked_about(&h).is_some());
     h.ctrl.accept_reanalysis_merge();
     assert_eq!(targets(&h), [REANALYSED, ADDED]);
+}
+
+// ---- Plan 22: an edit changes the note it was meant for ----
+
+#[test]
+fn editing_a_note_after_a_merge_leaves_the_others_alone() {
+    let (mut h, _) = unsaved_note();
+    finish_reanalysis_with(&mut h, &[(0.5, 1.0), (1.2, 1.5)]);
+    h.ctrl.accept_reanalysis_merge();
+    let (first, second) = ((55.0, 0.5, 1.0), (55.0, 1.2, 1.5));
+    assert_eq!(targets(&h), [first, second, ADDED]);
+
+    let added = h.ctrl.active_notes()[2].id;
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    assert!(ed.move_note_pitch(added, 66.0));
+    assert_eq!(targets(&h), [first, second, (66.0, ADDED.1, ADDED.2)]);
+}
+
+/// The selected note is known by its ID, which means another note in another melody.
+#[test]
+fn replacing_the_melody_clears_the_selected_note() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    let select = |h: &mut TestHarness| h.ctrl.piano_roll.selected_note_id = Some(1);
+
+    select(&mut h);
+    finish_reanalysis(&mut h);
+    assert_eq!(h.ctrl.piano_roll.selected_note_id, None, "a new analysis");
+
+    insert_note(&mut h);
+    finish_reanalysis(&mut h);
+    select(&mut h);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(h.ctrl.piano_roll.selected_note_id, None, "a merge");
+
+    select(&mut h);
+    decode_and_open(&mut h, id);
+    assert_eq!(h.ctrl.piano_roll.selected_note_id, None, "a track opened");
 }
