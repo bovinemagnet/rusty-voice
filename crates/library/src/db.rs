@@ -8,8 +8,8 @@ use std::path::Path;
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusty_voice_analysis::{
-    AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisQualityState, AnalysisResult,
-    MelodyRevision, ReanalysisReview,
+    AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisMethod, AnalysisQualityState,
+    AnalysisResult, MelodyRevision, ReanalysisReview,
 };
 use rusty_voice_scoring::{
     Difficulty, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
@@ -21,7 +21,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 /// Current SQLite schema version tracked via `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i32 = 2;
+pub const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -515,7 +515,43 @@ impl LibraryDb {
                 }
             }
         }
+        if ver < 3 {
+            // How the analysis in use for each track was made (Plan 20).
+            self.in_transaction(|| {
+                self.conn.execute_batch(
+                    r#"
+                    ALTER TABLE tracks ADD COLUMN algorithm_version TEXT;
+                    ALTER TABLE tracks ADD COLUMN separator_version TEXT;
+                    PRAGMA user_version = 3;
+                    "#,
+                )?;
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT track_id, MAX(rowid) FROM analyses GROUP BY track_id")?;
+                let latest = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                for row in latest.collect::<Result<Vec<(String, i64)>, _>>()? {
+                    if let Some(made_by) = self.read_stored_method(row.1)? {
+                        self.set_analysis_method(&row.0, &made_by)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
         Ok(())
+    }
+
+    /// Reads how a stored analysis was made from its first bytes, which come before the
+    /// contour: reading all of it takes about a hundredth of a second for each track.
+    /// `None` if it is damaged, which must not keep the library from opening.
+    fn read_stored_method(&self, analysis_rowid: i64) -> Result<Option<AnalysisMethod>, DbError> {
+        let blob = self
+            .conn
+            .blob_open("main", "analyses", "result_json", analysis_rowid, true)?;
+        let mut start = vec![0; blob.len().min(1024)];
+        blob.read_at_exact(&mut start, 0)?;
+        let start = String::from_utf8_lossy(&start);
+        let fields = start.split_once(",\"contour\":").map(|(before, _)| before);
+        Ok(fields.and_then(|f| serde_json::from_str(&format!("{f}}}")).ok()))
     }
 
     /// Runs `work` so that its writes are all kept or, if it fails, all undone.
@@ -666,6 +702,40 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// How the analysis in use for a track was made. `None` without one, or while a newer
+    /// one waits for review.
+    pub fn analysis_method(&self, track_id: &str) -> Result<Option<AnalysisMethod>, DbError> {
+        self.conn
+            .query_row(
+                "SELECT algorithm_version, separator_version FROM tracks
+                 WHERE id = ?1 AND algorithm_version IS NOT NULL AND separator_version IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM pending_reanalyses WHERE track_id = ?1)",
+                params![track_id],
+                |r| {
+                    Ok(AnalysisMethod {
+                        algorithm_version: r.get(0)?,
+                        separator_version: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    /// Notes on the track how its new analysis was made. The analysis itself holds a whole
+    /// pitch contour, which is too much to read for every track in the list.
+    fn set_analysis_method(&self, track_id: &str, made_by: &AnalysisMethod) -> Result<(), DbError> {
+        self.conn.execute(
+            "UPDATE tracks SET algorithm_version = ?1, separator_version = ?2 WHERE id = ?3",
+            params![
+                made_by.algorithm_version,
+                made_by.separator_version,
+                track_id
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Sets the status back to that of the analysis in use, or to unanalysed without
     /// one, after a job that published nothing (Plan 15).
     pub fn restore_track_analysis_status(&self, track_id: &str) -> Result<(), DbError> {
@@ -710,6 +780,7 @@ impl LibraryDb {
                 params![analysis_id, track_id, result_json, stem_cache_path, now],
             )?;
             self.set_track_analysis_status(track_id, status)?;
+            self.set_analysis_method(track_id, &result.made_by())?;
             self.save_melody_revision(track_id, &rev)?;
             Ok(())
         })();
@@ -783,6 +854,15 @@ impl LibraryDb {
             stem_cache_path: stem_path,
             created_at_utc: created,
         }))
+    }
+
+    /// Tracks with an analysis waiting for review, latest first, without reading it.
+    pub fn tracks_waiting_for_review(&self) -> Result<Vec<String>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT track_id FROM pending_reanalyses ORDER BY created_at_utc DESC")?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        ids.collect::<Result<_, _>>().map_err(DbError::from)
     }
 
     pub fn list_pending_reanalyses(&self) -> Result<Vec<PendingReanalysis>, DbError> {
@@ -871,6 +951,7 @@ impl LibraryDb {
                 ],
             )?;
             self.set_track_analysis_status(track_id, status)?;
+            self.set_analysis_method(track_id, &pending.result.made_by())?;
             self.save_melody_revision(track_id, &new_rev)?;
             self.delete_pending_reanalysis(track_id)?;
             Ok(())
