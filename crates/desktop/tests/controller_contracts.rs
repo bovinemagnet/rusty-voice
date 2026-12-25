@@ -3733,6 +3733,31 @@ fn corrected_tracks_are_reviewed_one_after_another() {
     assert_list_is_current(&mut h, "a review was accepted");
 }
 
+/// With its corrections undone there is nothing to ask, so the track is offered again
+/// rather than waiting for a question that never comes.
+#[test]
+fn a_waiting_track_whose_corrections_were_undone_is_offered_again() {
+    let undo_second = || {
+        let (mut h, _, second) = two_reviews();
+        decode_and_open(&mut h, second.clone());
+        h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+        h.ctrl.save_current_melody_revision();
+        assert!(!h.ctrl.loaded_revision.as_ref().unwrap().user_modified);
+        (h, second)
+    };
+    let (mut h, second) = undo_second();
+    h.ctrl.accept_reanalysis_replace();
+    assert_eq!(asked_about(&h), None);
+    assert!(row(&h, &second).outdated.is_some());
+    assert_list_is_current(&mut h, "a review was accepted");
+
+    let (h, second) = undo_second();
+    let mut h = reopen(h);
+    assert_ne!(asked_about(&h), Some(second.as_str()));
+    assert!(row(&h, &second).outdated.is_some());
+    assert_list_is_current(&mut h, "the app was opened again");
+}
+
 /// HIS-01: what was sung to the replaced melody must not be scored against the new one.
 #[test]
 fn a_melody_replaced_mid_pass_discards_what_was_sung() {

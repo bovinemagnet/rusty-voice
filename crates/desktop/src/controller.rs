@@ -369,9 +369,6 @@ impl AppController {
             piano_roll.label_scale = prefs.label_scale.clamp(0.85, 1.5);
         }
 
-        // Restore any pending reanalysis review that survived an app restart (Plan 3 Slice 4).
-        let restored_review = next_review(&db);
-
         let mut ctrl = Self {
             active_tab: ActiveTab::Library,
             session_state: SessionState::Idle,
@@ -410,7 +407,7 @@ impl AppController {
             loaded_raw_contour: Vec::new(),
             loaded_has_stems: false,
             loaded_duration_sec: 0.0,
-            reanalysis_review: restored_review,
+            reanalysis_review: None,
             show_melody_editor: false,
             midi_parts: Vec::new(),
             audition_vocal_only: false,
@@ -466,6 +463,8 @@ impl AppController {
         };
         ctrl.audio.send(AudioCommand::SetCountIn(true));
         ctrl.refresh_library();
+        // Restore any pending reanalysis review that survived an app restart (Plan 3 Slice 4).
+        ctrl.show_next_review();
         ctrl.sync_manual_range_fields();
         ctrl
     }
@@ -2220,6 +2219,30 @@ impl AppController {
         ))
     }
 
+    /// Asks about the next analysis waiting for the singer to choose between it and their
+    /// corrections (ANA-04). One whose corrections have since been undone is dropped, so
+    /// that its track is offered again.
+    fn show_next_review(&mut self) {
+        self.reanalysis_review = None;
+        for id in self.db.tracks_waiting_for_review().unwrap_or_default() {
+            let (Ok(Some(existing)), Ok(Some(pending))) = (
+                self.db.get_latest_melody_revision(&id),
+                self.db.get_pending_reanalysis(&id),
+            ) else {
+                continue;
+            };
+            let review = ReanalysisReview::prepare(&existing, pending.result.notes);
+            if review.requires_user_confirmation {
+                self.reanalysis_review = Some((id, review));
+                return;
+            }
+            if let Err(e) = self.db.delete_pending_reanalysis(&id) {
+                self.record_error("Failed to discard pending reanalysis", e);
+            }
+            self.refresh_track(&id);
+        }
+    }
+
     pub fn accept_reanalysis_merge(&mut self) {
         self.publish_active_reanalysis(ReanalysisPublishMode::MergePreservingUserEdits);
     }
@@ -2244,7 +2267,7 @@ impl AppController {
                     self.loaded_has_stems = stored.stem_cache_path.is_some();
                     self.discard_pass();
                 }
-                self.reanalysis_review = next_review(&self.db);
+                self.show_next_review();
                 self.refresh_track(&tid);
             }
             Ok(None) => {
@@ -2252,7 +2275,7 @@ impl AppController {
                     "Reanalysis publication failed",
                     "Pending reanalysis record was not found.",
                 );
-                self.reanalysis_review = next_review(&self.db);
+                self.show_next_review();
             }
             Err(e) => {
                 self.record_error("Failed to publish reanalysis atomically", e);
@@ -2266,7 +2289,7 @@ impl AppController {
         };
         match self.db.delete_pending_reanalysis(&tid) {
             Ok(()) => {
-                self.reanalysis_review = next_review(&self.db);
+                self.show_next_review();
                 self.refresh_track(&tid);
             }
             Err(e) => self.record_error("Failed to discard pending reanalysis", e),
@@ -3216,23 +3239,6 @@ fn write_midi_file(path: &Path, notes: &[NoteEvent], title: &str) -> Result<usiz
     }
     std::fs::write(path, write_midi(notes, title)).map_err(|e| e.to_string())?;
     Ok(count)
-}
-
-/// The next analysis waiting for the singer to choose between it and their corrections
-/// (ANA-04), including one from before a restart.
-fn next_review(db: &LibraryDb) -> Option<(String, ReanalysisReview)> {
-    let waiting = db.tracks_waiting_for_review().ok()?;
-    waiting.into_iter().find_map(|track_id| {
-        let existing = db.get_latest_melody_revision(&track_id).ok()??;
-        if !existing.user_modified {
-            return None;
-        }
-        let pending = db.get_pending_reanalysis(&track_id).ok()??;
-        let review = ReanalysisReview::prepare(&existing, pending.result.notes);
-        review
-            .requires_user_confirmation
-            .then_some((track_id, review))
-    })
 }
 
 /// `1 note`, `2 notes`.

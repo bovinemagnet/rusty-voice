@@ -781,6 +781,7 @@ impl LibraryDb {
             )?;
             self.set_track_analysis_status(track_id, status)?;
             self.set_analysis_method(track_id, &result.made_by())?;
+            self.delete_pending_reanalysis(track_id)?;
             self.save_melody_revision(track_id, &rev)?;
             Ok(())
         })();

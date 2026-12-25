@@ -870,6 +870,24 @@ fn the_method_of_a_track_is_that_of_the_analysis_in_use() {
     assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v3"));
 }
 
+/// Otherwise it would be offered for review after a restart, although it is older.
+#[test]
+fn a_new_analysis_replaces_one_still_waiting_for_review() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.upsert_track(&sample_track("t1", "One")).unwrap();
+    db.save_pending_reanalysis(
+        "t1",
+        &analysis_by("melody-v1"),
+        None,
+        "2026-12-25T00:00:00Z",
+    )
+    .unwrap();
+    db.save_analysis("t1", &analysis_by("melody-v2"), None)
+        .unwrap();
+    assert!(db.get_pending_reanalysis("t1").unwrap().is_none());
+    assert_eq!(algorithm_of(&db, "t1").as_deref(), Some("melody-v2"));
+}
+
 #[test]
 fn a_version_2_library_learns_how_its_tracks_were_analysed() {
     let tmp = TempDir::new().unwrap();
