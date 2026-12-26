@@ -494,81 +494,107 @@ impl Render for GpuiRustyVoiceView {
 
         // Reanalysis review modal (ANA-04) rendered on top when active
         if let Some(prompt) = self.ctrl.review_prompt() {
-            let modal = div()
-                .id("reanalysis-modal-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(theme.modal_backdrop)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
-                        .p(px(16.0))
-                        .rounded(px(8.0))
-                        .bg(theme.panel_bg)
-                        .border_1()
-                        .border_color(theme.accent)
-                        .child(label(
-                            &reg,
-                            "Review Reanalysis vs Your Melody Edits (ANA-04)",
-                            theme.text,
-                            15.0,
-                            true,
-                        ))
-                        .child(label(&reg, prompt, theme.text, 12.0, false))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(button(
-                                    &reg,
-                                    &theme,
-                                    "reana-merge",
-                                    "Keep My Edits + Merge New Regions",
-                                    true,
-                                    cx,
-                                    |this, _, _, cx| {
-                                        this.ctrl.accept_reanalysis_merge();
-                                        cx.notify();
-                                    },
-                                ))
-                                .child(button(
-                                    &reg,
-                                    &theme,
-                                    "reana-replace",
-                                    "Replace All with New Automatic",
-                                    true,
-                                    cx,
-                                    |this, _, _, cx| {
-                                        this.ctrl.accept_reanalysis_replace();
-                                        cx.notify();
-                                    },
-                                ))
-                                .child(button(
-                                    &reg,
-                                    &theme,
-                                    "reana-cancel",
-                                    "Cancel (Keep Existing)",
-                                    true,
-                                    cx,
-                                    |this, _, _, cx| {
-                                        this.ctrl.cancel_reanalysis_review();
-                                        cx.notify();
-                                    },
-                                )),
-                        ),
-                );
-            body = body.child(modal);
+            let title = "Review Reanalysis vs Your Melody Edits (ANA-04)";
+            let answers: [(_, _, Answer); 3] = [
+                (
+                    "reana-merge",
+                    "Keep My Edits + Merge New Regions",
+                    AppController::accept_reanalysis_merge,
+                ),
+                (
+                    "reana-replace",
+                    "Replace All with New Automatic",
+                    AppController::accept_reanalysis_replace,
+                ),
+                (
+                    "reana-cancel",
+                    "Cancel (Keep Existing)",
+                    AppController::cancel_reanalysis_review,
+                ),
+            ];
+            body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
+        }
+
+        // Unsaved melody edits that opening something else would drop (Plan 23)
+        if let Some(prompt) = self.ctrl.unsaved_prompt() {
+            let answers: [(_, _, Answer); 3] = [
+                (
+                    "unsaved-save",
+                    "Save Edits",
+                    AppController::save_edits_and_continue,
+                ),
+                (
+                    "unsaved-discard",
+                    "Discard Edits",
+                    AppController::discard_edits_and_continue,
+                ),
+                ("unsaved-keep", "Keep Editing", AppController::keep_editing),
+            ];
+            body = body.child(modal(
+                &reg,
+                &theme,
+                "Unsaved Melody Edits",
+                prompt,
+                answers,
+                cx,
+            ));
         }
 
         body
     }
+}
+
+/// What a button in a [`modal`] does.
+type Answer = fn(&mut AppController);
+
+/// A question over the whole window, each answer given as its button's ID, label and action.
+fn modal(
+    reg: &SemanticRegistry,
+    theme: &Theme,
+    title: &str,
+    prompt: String,
+    answers: [(&'static str, &'static str, Answer); 3],
+    cx: &mut Context<GpuiRustyVoiceView>,
+) -> impl IntoElement {
+    let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.0));
+    for (id, text, answer) in answers {
+        buttons = buttons.child(button(
+            reg,
+            theme,
+            id,
+            text,
+            true,
+            cx,
+            move |this, _, _, cx| {
+                answer(&mut this.ctrl);
+                cx.notify();
+            },
+        ));
+    }
+    div()
+        .id("modal-backdrop")
+        .absolute()
+        .inset_0()
+        // Keeps clicks from reaching the controls behind it.
+        .occlude()
+        .bg(theme.modal_backdrop)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .p(px(16.0))
+                .rounded(px(8.0))
+                .bg(theme.panel_bg)
+                .border_1()
+                .border_color(theme.accent)
+                .child(label(reg, title, theme.text, 15.0, true))
+                .child(label(reg, prompt, theme.text, 12.0, false))
+                .child(buttons),
+        )
 }
 
 /// Launches the production native desktop window using the GPUI frontend.

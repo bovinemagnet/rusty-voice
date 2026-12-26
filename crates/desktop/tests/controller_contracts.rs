@@ -12,7 +12,7 @@ use rusty_voice_analysis::{
     AnalysisResult, MelodyRevision, SongAnalyzer, read_midi_parts,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, LivePitchPoint, MicStatus};
-use rusty_voice_desktop::controller::open_storage;
+use rusty_voice_desktop::controller::{SessionState, open_storage};
 use rusty_voice_desktop::{
     ActiveTab, AppController, DeterministicClock, FakeAudioHandle, FakeAudioPort, FakeWorkerHandle,
     FakeWorkerPort, ImportRequest, RustyVoiceApp, WorkerEvent,
@@ -3995,6 +3995,7 @@ fn a_waiting_analysis_is_used_once_the_edits_are_gone() {
     let (mut h, id) = unsaved_note();
     finish_reanalysis(&mut h);
     decode_and_open(&mut h, id.clone());
+    h.ctrl.discard_edits_and_continue();
     assert_eq!(asked_about(&h), None);
     assert_eq!(targets(&h), [REANALYSED]);
     assert_eq!(stored_revision(&h, &id).notes, h.ctrl.active_notes());
@@ -4088,4 +4089,306 @@ fn replacing_the_melody_clears_the_selected_note() {
     select(&mut h);
     decode_and_open(&mut h, id);
     assert_eq!(h.ctrl.piano_roll.selected_note_id, None, "a track opened");
+}
+
+// ---- Plan 23: unsaved melody edits are asked about before another melody replaces them ----
+
+/// The open track with a note not saved, and the ID of another analysed track.
+fn unsaved_note_and_another_track() -> (TestHarness, String, String) {
+    let (mut h, id) = unsaved_note();
+    import_tracks(&mut h, 1);
+    let other = finish_next_analysis(&mut h, 60.0);
+    (h, id, other)
+}
+
+/// Reads the files of the tracks being opened, as the worker would.
+fn finish_loading(h: &mut TestHarness) {
+    for req in h.worker.take_decode_requests() {
+        h.worker.push_event(WorkerEvent::DecodeCompleted {
+            request_id: req.request_id,
+            track_id: req.track_id,
+            decoded: Box::new(decode_audio_file(&req.source_path).unwrap()),
+            seek_sec: req.seek_sec,
+        });
+    }
+    h.ctrl.poll_background_events();
+}
+
+fn title(h: &TestHarness, id: &str) -> String {
+    row(h, id).track.title.clone()
+}
+
+/// Refuses to store melodies from now on.
+fn refuse_revisions(h: &TestHarness) {
+    rusqlite::Connection::open(h._tmp.path().join("test.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON melody_revisions
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+}
+
+#[test]
+fn opening_a_track_asks_before_dropping_unsaved_edits() {
+    type Answer = fn(&mut AppController);
+    let answers: [(&str, Answer, bool, bool); 3] = [
+        ("save", AppController::save_edits_and_continue, true, true),
+        (
+            "discard",
+            AppController::discard_edits_and_continue,
+            false,
+            true,
+        ),
+        ("keep", AppController::keep_editing, false, false),
+    ];
+    for (what, answer, saves, opens) in answers {
+        let (mut h, id, other) = unsaved_note_and_another_track();
+        let (before, stored) = (targets(&h), stored_revision(&h, &id));
+        h.ctrl.set_active_tab(ActiveTab::Library);
+        h.audio.take_commands();
+        h.ctrl
+            .open_track_for_practice_with_shift(&other, Some(2.0), Some(3));
+        finish_loading(&mut h);
+
+        assert_eq!(
+            h.ctrl.unsaved_prompt(),
+            Some(format!(
+                "\"{}\" has melody edits that are not saved. Save them before opening \"{}\"?",
+                title(&h, &id),
+                title(&h, &other)
+            ))
+        );
+        assert_eq!(loaded_id(&h), id);
+        assert_eq!(targets(&h), before);
+        assert_eq!(h.ctrl.active_tab, ActiveTab::Library);
+        assert_eq!(h.ctrl.loading_track_id, None);
+        assert_ne!(h.ctrl.session_state, SessionState::LoadingTrack);
+        assert_eq!(h.ctrl.status_banner, None, "no longer loading");
+        assert!(h.audio.take_commands().is_empty(), "nothing changed yet");
+
+        answer(&mut h.ctrl);
+        assert_eq!(h.ctrl.unsaved_prompt(), None, "{what}");
+        h.ctrl.poll_background_events();
+        let sent = h.audio.take_commands();
+        if opens {
+            assert_eq!(loaded_id(&h), other, "{what}");
+            assert_eq!(targets(&h), [(60.0, 0.1, 0.4)]);
+            assert_eq!(h.ctrl.active_tab, ActiveTab::Practice);
+            assert_eq!(h.ctrl.telemetry.semitone_shift, 3);
+            assert!(
+                sent.iter()
+                    .any(|c| matches!(c, AudioCommand::SeekSeconds(s) if *s == 0.5)),
+                "{what}"
+            );
+        } else {
+            assert_eq!(loaded_id(&h), id, "{what}");
+            assert_eq!(targets(&h), before);
+            assert!(h.ctrl.melody_unsaved());
+            assert!(sent.is_empty(), "{what}");
+        }
+        let now = stored_revision(&h, &id);
+        if saves {
+            assert_eq!(now.parent_revision_id, Some(stored.id));
+            assert!(now.notes.iter().any(|n| n.start_sec == ADDED.1));
+        } else {
+            assert_eq!(now, stored, "{what}");
+        }
+    }
+}
+
+/// The editor still works while a track loads.
+#[test]
+fn edits_made_while_a_track_loads_are_asked_about() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    h.ctrl.open_track_for_practice(&id, None);
+    insert_note(&mut h);
+    let before = targets(&h);
+    finish_loading(&mut h);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(prompt.ends_with("before opening it again?"), "{prompt}");
+    assert_eq!(targets(&h), before);
+    h.ctrl.save_edits_and_continue();
+    assert_eq!(targets(&h), before, "read back as saved");
+    assert!(!h.ctrl.melody_unsaved());
+}
+
+#[test]
+fn a_track_that_cannot_be_read_leaves_the_edits_alone() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    let before = targets(&h);
+    h.ctrl.open_track_for_practice(&other, None);
+    let req = h.worker.take_decode_requests().remove(0);
+    h.worker.push_event(WorkerEvent::DecodeFailed {
+        request_id: req.request_id,
+        track_id: other,
+        error: "unreadable".into(),
+    });
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert_eq!(loaded_id(&h), id);
+    assert_eq!(targets(&h), before);
+}
+
+/// Going back to the automatic melody is an edit too, until it is saved.
+#[test]
+fn an_unsaved_reset_is_asked_about_before_opening_a_track() {
+    let (mut h, id) = unsaved_note();
+    h.ctrl.save_current_melody_revision();
+    h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+    decode_and_open(&mut h, id);
+    assert!(h.ctrl.unsaved_prompt().is_some());
+}
+
+#[test]
+fn edits_that_cannot_be_saved_keep_the_question() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    let before = targets(&h);
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    refuse_revisions(&h);
+    h.ctrl.save_edits_and_continue();
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains("disk full"));
+    assert!(h.ctrl.unsaved_prompt().is_some(), "can be answered again");
+    assert_eq!(loaded_id(&h), id);
+    assert_eq!(targets(&h), before);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(loaded_id(&h), other);
+}
+
+/// Saving leaves out notes past the end, which only the editor would otherwise say.
+#[test]
+fn the_question_says_which_notes_saving_leaves_out() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let id = loaded_id(&h);
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    ed.insert_note(5.0, 5.5, 44_100, 64.0).unwrap();
+    decode_and_open(&mut h, id);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    let warning = h.ctrl.melody_past_end_readout().unwrap();
+    assert!(prompt.ends_with(&warning), "{prompt}");
+}
+
+#[test]
+fn reopening_an_attempt_asks_before_dropping_unsaved_edits() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.set_playback_speed(0.7);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 0.7);
+    push_sung_frames(&h, 2, 0.7, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let attempt = h.ctrl.track_attempts[0].id.clone();
+    let id = loaded_id(&h);
+    let sung = targets(&h);
+    insert_note(&mut h);
+    let edited = targets(&h);
+    h.ctrl.set_playback_speed(1.0);
+    h.audio.take_commands();
+
+    h.ctrl.reopen_attempt(&attempt);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(
+        prompt.ends_with("before reopening the attempt?"),
+        "{prompt}"
+    );
+    assert_eq!(targets(&h), edited);
+    assert!(h.audio.take_commands().is_empty(), "nothing changed yet");
+
+    h.ctrl.keep_editing();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert_eq!(targets(&h), edited);
+
+    h.ctrl.reopen_attempt(&attempt);
+    h.ctrl.save_edits_and_continue();
+    assert_eq!(targets(&h), sung);
+    assert_eq!(sent_speeds(&h.audio.take_commands()), vec![0.7]);
+    assert_eq!(stored_revision(&h, &id).notes.len(), edited.len());
+
+    insert_note(&mut h);
+    h.ctrl.reopen_attempt(&attempt);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert_eq!(targets(&h), sung);
+}
+
+/// The editor can still be used behind the window, so the edits may go without an answer.
+#[test]
+fn what_was_asked_for_goes_ahead_once_no_edit_is_unsaved() {
+    type Settle = fn(&mut AppController);
+    let ways: [(&str, Settle); 3] = [
+        ("saved", AppController::save_current_melody_revision),
+        ("undone", |c| {
+            assert!(c.melody_editor.as_mut().unwrap().undo());
+        }),
+        ("deleted", |c| {
+            let open = c.loaded_track.as_ref().unwrap().id.clone();
+            c.delete_track_data(&open);
+        }),
+    ];
+    for (what, settle) in ways {
+        let (mut h, _, other) = unsaved_note_and_another_track();
+        h.ctrl.open_track_for_practice(&other, None);
+        finish_loading(&mut h);
+        settle(&mut h.ctrl);
+        h.ctrl.poll_background_events();
+        assert_eq!(h.ctrl.unsaved_prompt(), None, "{what}");
+        assert_eq!(loaded_id(&h), other, "{what}");
+    }
+}
+
+#[test]
+fn opening_another_track_replaces_the_question() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    h.ctrl.open_track_for_practice(&id, None);
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    finish_loading(&mut h);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(prompt.ends_with("before opening it again?"), "{prompt}");
+    h.ctrl.discard_edits_and_continue();
+    h.ctrl.poll_background_events();
+    assert_eq!(loaded_id(&h), id);
+}
+
+#[test]
+fn deleting_the_track_to_open_withdraws_the_question() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    let before = targets(&h);
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    h.ctrl.delete_track_data(&other);
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    h.ctrl.poll_background_events();
+    assert_eq!(loaded_id(&h), id);
+    assert_eq!(targets(&h), before);
+
+    let (mut h, _, other) = unsaved_note_and_another_track();
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    h.ctrl.delete_all_local_data();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert!(h.ctrl.loaded_track.is_none());
+}
+
+/// One question at a time: what happens to the edits also settles what the review is about.
+#[test]
+fn the_review_waits_behind_the_question_about_unsaved_edits() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    finish_reanalysis(&mut h);
+    assert_eq!(asked_about(&h), Some(id.as_str()));
+    assert!(h.ctrl.unsaved_prompt().is_some());
+    assert_eq!(h.ctrl.review_prompt(), None);
+    h.ctrl.save_edits_and_continue();
+    assert_eq!(loaded_id(&h), other);
+    assert!(h.ctrl.review_prompt().is_some(), "the saved edits count");
 }

@@ -244,6 +244,26 @@ impl RustyVoiceApp {
                 });
         }
 
+        // Unsaved melody edits that opening something else would drop (Plan 23)
+        if let Some(prompt) = self.ctrl.unsaved_prompt() {
+            egui::Window::new("Unsaved Melody Edits")
+                .collapsible(false)
+                .show(&ctx, |ui| {
+                    ui.label(prompt);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save Edits").clicked() {
+                            self.ctrl.save_edits_and_continue();
+                        }
+                        if ui.button("Discard Edits").clicked() {
+                            self.ctrl.discard_edits_and_continue();
+                        }
+                        if ui.button("Keep Editing").clicked() {
+                            self.ctrl.keep_editing();
+                        }
+                    });
+                });
+        }
+
         // Main Central Panel
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(banner) = self.ctrl.status_banner.clone() {
