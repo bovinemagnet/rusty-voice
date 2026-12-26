@@ -1,6 +1,6 @@
 # Plan 21 — Ask before replacing unsaved melody edits
 
-Status (25 December 2026): implemented on `fix/unsaved-melody-edits`, headless-tested only. Requirements: ANA-04, HIS-01; PRD section 8. Depends on Plans 3, 13 and 20.
+Status (25 December 2026): merged (PR #15), headless-tested only. Requirements: ANA-04, HIS-01; PRD section 8. Depends on Plans 3, 13 and 20.
 
 **Goal:** A finished analysis never replaces melody corrections, saved or not, until the singer has chosen.
 

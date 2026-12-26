@@ -37,7 +37,7 @@ Test seams: `FakeWorkerPort` and temporary or in-memory databases.
 - `db_contracts.rs`: `a_melody_saved_with_shared_note_ids_is_read_with_separate_ones`.
 - `controller_contracts.rs`: `editing_a_note_after_a_merge_leaves_the_others_alone`, `deleting_the_kept_notes_leaves_the_analysis_uncorrected`, `replacing_the_melody_clears_the_selected_note`, and an assertion in `reopening_attempt_restores_its_speed`.
 
-All failed first. The first version renumbered the new notes instead, so a melody with every kept note deleted still counted as corrected; the `deleting_the_kept_notes` test failed on it. Ten breakages were made on purpose, and all were caught.
+All failed first. The first version renumbered the new notes instead, so a melody with every kept note deleted still counted as corrected; the `deleting_the_kept_notes` test failed on it. Nine breakages were made on purpose, and all were caught.
 
 ## Commands
 
