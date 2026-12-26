@@ -23,7 +23,9 @@ XDG_DATA_HOME="$HOME/rusty-voice-check" ./target/release/rusty-voice --egui
 
 On Windows this folder cannot be changed. Close the app and rename `%LOCALAPPDATA%\rusty-voice` first, and put it back afterwards.
 
-Check that the library is empty at the first start. If it is not, stop: that is your real one.
+At the first start, check that `library.sqlite` has appeared under `rusty-voice-check`, that the library is empty, and that no error about storage is shown. Otherwise stop: the app may be using your real library.
+
+On macOS, the folder was checked with a small program that opens the library as the app does, not with the app itself. The Linux and Windows steps have not been tried.
 
 You need:
 
@@ -96,7 +98,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.5 | Select several notes in turn and change each | Only the selected note changes |
 | 5.6 | Repeat 5.3 and answer `Replace All with New Automatic` | Only the new melody is left |
 | 5.7 | While the window is open, click the controls behind it | In GPUI nothing happens. In egui they still work; note anything confusing |
-| 5.8 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
+| 5.8 | Change notes in one track while the queue analyses others | Editing stays smooth, and no window appears for the other tracks |
+| 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
 
 ## 6. Unsaved melody edits (Plan 23)
 
@@ -108,7 +111,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.4 | Repeat 6.1 and answer `Discard Edits`; then open the first track again | The change is gone |
 | 6.5 | Record an attempt, change a note, then click `Reopen` | The window asks before the attempt is reopened |
 | 6.6 | Open a long song and change a note while it loads | The window still asks |
-| 6.7 | Read and answer it as in 5.8 | As in 5.8 |
+| 6.7 | Read and answer it as in 5.9 | As in 5.9 |
 
 Closing the app with unsaved edits still loses them without a question. This is known.
 
@@ -120,6 +123,14 @@ Closing the app with unsaved edits still loses them without a question. This is 
 | 7.2 | Turn on `Record Takes`, record an attempt, pause, then `Play Take` | The recording is heard |
 | 7.3 | Change the output, then `Play Test Tone (440 Hz)` | The tone comes from the new output |
 | 7.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
+
+## Not covered
+
+These need a library made by an earlier version of the app, or a long measurement:
+
+- a calibration saved before an update is still loaded after it (Plan 19);
+- the first start after updating a large real library (Plan 20);
+- the underrun count over a 30-minute wired session (Plan 15).
 
 ## Afterwards
 
