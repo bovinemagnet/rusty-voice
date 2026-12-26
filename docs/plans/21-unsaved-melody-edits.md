@@ -54,7 +54,7 @@ Sixteen breakages were made on purpose. Thirteen were caught at first; two tests
 
 ## Known limitations
 
-- Opening a track, or reopening a saved attempt, still discards unsaved corrections without asking.
+- Opening a track, or reopening a saved attempt, still discards unsaved corrections without asking. (Fixed in [Plan 23](23-ask-before-dropping-edits.md).)
 - Merging does not keep deletions: a deleted note comes back if the new analysis finds it. The window says so only when deletions are the only corrections.
 - After a merge, a corrected note and a new one can share an ID, so a later edit to one may change the other. This was so before this plan; a throwaway test confirmed the shared ID. (Fixed in [Plan 22](22-merged-note-ids.md).)
 - The number of corrections in the window is counted when it appears, and does not follow later edits.
