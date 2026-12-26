@@ -937,3 +937,27 @@ fn a_version_2_library_learns_how_its_tracks_were_analysed() {
         assert_eq!(algorithm_of(&db, "never"), None);
     }
 }
+
+// ---- Plan 22: melodies merged when notes could still share an ID ----
+
+/// Notes are edited by ID, so a shared one would change the wrong note.
+#[test]
+fn a_melody_saved_with_shared_note_ids_is_read_with_separate_ones() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.upsert_track(&sample_track("t1", "One")).unwrap();
+    let (_, mut rev) = db
+        .save_analysis("t1", &sample_analysis(48_000), None)
+        .unwrap();
+    let note = rev.notes[0].clone();
+    rev.id = "merged".into();
+    rev.notes = [1, 2, 2, 3]
+        .map(|id| NoteEvent { id, ..note.clone() })
+        .to_vec();
+    db.save_melody_revision("t1", &rev).unwrap();
+
+    let latest = db.get_latest_melody_revision("t1").unwrap().unwrap();
+    let ids: Vec<u64> = latest.notes.iter().map(|n| n.id).collect();
+    assert_eq!(ids, [1, 2, 4, 3]);
+    let by_id = db.get_melody_revision_by_id("merged").unwrap();
+    assert_eq!(by_id, Some(latest));
+}

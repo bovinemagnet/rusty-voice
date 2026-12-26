@@ -1228,6 +1228,7 @@ impl AppController {
         self.loaded_raw_contour = raw_contour;
         self.loaded_has_stems = has_stems;
         self.midi_parts.clear();
+        self.piano_roll.selected_note_id = None;
         self.audition_vocal_only = false;
         self.active_loop = None;
         self.live_trace.clear();
@@ -1767,6 +1768,7 @@ impl AppController {
                     .unwrap_or_else(|| rev.notes.clone());
                 self.melody_editor = Some(MelodyEditor::new(auto_notes, rev.notes.clone()));
                 self.loaded_revision = Some(rev);
+                self.piano_roll.selected_note_id = None;
             }
             Ok(None) => {}
             Err(e) => self.record_error("Failed to load attempt melody revision", e),
@@ -2321,6 +2323,7 @@ impl AppController {
                         Some(MelodyEditor::new(stored.result.notes, rev.notes.clone()));
                     self.loaded_revision = Some(rev);
                     self.loaded_has_stems = stored.stem_cache_path.is_some();
+                    self.piano_roll.selected_note_id = None;
                     self.discard_pass();
                 }
                 self.refresh_track(tid);
@@ -2865,6 +2868,7 @@ impl AppController {
                                     Some(MelodyEditor::new(result.notes, rev.notes.clone()));
                                 self.loaded_revision = Some(rev);
                                 self.loaded_has_stems = stem_cache_path.is_some();
+                                self.piano_roll.selected_note_id = None;
                                 self.discard_pass();
                             }
                             // It also replaced any earlier one still asked about.

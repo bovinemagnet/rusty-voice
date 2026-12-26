@@ -1,6 +1,6 @@
 # Plan 21 — Ask before replacing unsaved melody edits
 
-Status (25 December 2026): implemented on `fix/unsaved-melody-edits`, headless-tested only. Requirements: ANA-04, HIS-01; PRD section 8. Depends on Plans 3, 13 and 20.
+Status (25 December 2026): merged (PR #15), headless-tested only. Requirements: ANA-04, HIS-01; PRD section 8. Depends on Plans 3, 13 and 20.
 
 **Goal:** A finished analysis never replaces melody corrections, saved or not, until the singer has chosen.
 
@@ -56,7 +56,7 @@ Sixteen breakages were made on purpose. Thirteen were caught at first; two tests
 
 - Opening a track, or reopening a saved attempt, still discards unsaved corrections without asking.
 - Merging does not keep deletions: a deleted note comes back if the new analysis finds it. The window says so only when deletions are the only corrections.
-- After a merge, a corrected note and a new one can share an ID, so a later edit to one may change the other. This was so before this plan; a throwaway test confirmed the shared ID.
+- After a merge, a corrected note and a new one can share an ID, so a later edit to one may change the other. This was so before this plan; a throwaway test confirmed the shared ID. (Fixed in [Plan 22](22-merged-note-ids.md).)
 - The number of corrections in the window is counted when it appears, and does not follow later edits.
 
 ## Commands

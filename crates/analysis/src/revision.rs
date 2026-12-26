@@ -1,5 +1,7 @@
 //! Melody revisions, undo/redo editing, and reanalysis review workflow (ANA-04).
 
+use std::collections::HashSet;
+
 use rusty_voice_scoring::{ConfidenceClass, NoteEvent, NoteSource};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -337,6 +339,19 @@ fn starts_past(note: &NoteEvent, duration_sec: f64) -> bool {
     note.end_sec > duration_sec && duration_sec - note.start_sec < 0.03
 }
 
+/// Gives a new ID to each note that repeats the ID of an earlier one. Notes are edited by
+/// ID, and every analysis numbers its own from 1.
+pub fn separate_note_ids(notes: &mut [NoteEvent]) {
+    let mut next_id = notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+    let mut seen = HashSet::new();
+    for note in notes {
+        if !seen.insert(note.id) {
+            note.id = next_id;
+            next_id += 1;
+        }
+    }
+}
+
 /// Review structure presented before reanalysis replaces user-corrected targets (ANA-04).
 #[derive(Debug, Clone)]
 pub struct ReanalysisReview {
@@ -372,7 +387,9 @@ impl ReanalysisReview {
             })
             .cloned()
             .collect();
+        // New notes come first and keep their IDs, so they still equal the analysis.
         merged.extend(user_edited);
+        separate_note_ids(&mut merged);
         merged.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
         Self {
@@ -489,6 +506,29 @@ mod tests {
             .iter()
             .map(|n| (n.start_sec, n.end_sec))
             .collect()
+    }
+
+    /// Notes are edited by ID, and every analysis numbers its own from 1.
+    #[test]
+    fn merged_notes_never_share_an_id() {
+        let note = |id, start, end| {
+            NoteEvent::new(id, start, end, 48_000, 57.0, ConfidenceClass::Reliable, 0.9)
+        };
+        let auto = vec![note(1, 0.0, 1.0), note(2, 2.0, 3.0)];
+        let mut ed = MelodyEditor::new(auto.clone(), auto);
+        assert!(ed.move_note_pitch(2, 60.0));
+        let rev = ed.commit_revision("ana-1", None, String::new());
+        let new = vec![note(1, 0.0, 0.4), note(2, 0.5, 1.0), note(3, 4.0, 5.0)];
+        let merged = ReanalysisReview::prepare(&rev, new.clone()).merged_preserving_user_edits;
+        let ids: Vec<u64> = merged.iter().map(|n| n.id).collect();
+        // The new notes still equal the analysis; the corrected one is renumbered.
+        assert_eq!(ids, [1, 2, 4, 3]);
+        assert_eq!(merged[2].midi_center, 60.0);
+
+        // With no corrections there is nothing to clash with, so nothing is changed.
+        let plain = MelodyRevision::initial("ana-1", vec![note(1, 0.0, 1.0)], String::new());
+        let merged = ReanalysisReview::prepare(&plain, new.clone()).merged_preserving_user_edits;
+        assert_eq!(merged, new);
     }
 
     #[test]
