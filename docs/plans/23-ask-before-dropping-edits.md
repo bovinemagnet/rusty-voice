@@ -38,10 +38,10 @@ No schema or dependency changes.
 
 Test seams: `FakeWorkerPort`, `FakeAudioPort`, temporary databases, and an SQLite trigger that refuses one write. The controls test uses the real worker, analysis and database.
 
-- `controller_contracts.rs`: `opening_a_track_asks_before_dropping_unsaved_edits`, `edits_made_while_a_track_loads_are_asked_about`, `a_track_that_cannot_be_read_leaves_the_edits_alone`, `an_unsaved_reset_is_asked_about_before_opening_a_track`, `edits_that_cannot_be_saved_keep_the_question`, `the_question_says_which_notes_saving_leaves_out`, `reopening_an_attempt_asks_before_dropping_unsaved_edits`, `what_was_asked_for_goes_ahead_once_no_edit_is_unsaved`, `opening_another_track_replaces_the_question`, `deleting_the_track_to_open_withdraws_the_question`, `the_review_waits_behind_the_question_about_unsaved_edits`.
+- `controller_contracts.rs`: `opening_a_track_asks_before_dropping_unsaved_edits`, `edits_made_while_a_track_loads_are_asked_about`, `a_track_that_cannot_be_read_leaves_the_edits_alone`, `an_unsaved_reset_is_asked_about_before_opening_a_track`, `edits_that_cannot_be_saved_keep_the_question`, `the_question_says_which_notes_saving_leaves_out`, `reopening_an_attempt_asks_before_dropping_unsaved_edits`, `what_was_asked_for_goes_ahead_once_no_edit_is_unsaved`, `opening_another_track_replaces_the_question`, `deleting_the_track_to_open_withdraws_the_question`, `the_review_waits_behind_the_question_about_unsaved_edits`, `a_review_outlives_edits_discarded_to_reopen_an_attempt`.
 - `ui_buttons.rs`: step 10 of the melody editor test, in both frontends.
 
-All failed first except `a_track_that_cannot_be_read_leaves_the_edits_alone`, which guards what already worked. `a_waiting_analysis_is_used_once_the_edits_are_gone` now answers `Discard Edits` where opening the track used to be enough.
+All failed first except two. `a_track_that_cannot_be_read_leaves_the_edits_alone` guards what already worked, and `a_review_outlives_edits_discarded_to_reopen_an_attempt` was added afterwards to record a limitation. `what_was_asked_for_goes_ahead_once_no_edit_is_unsaved` failed in its setup, as the edits were already gone; taking out the code it covers makes it fail as intended. `a_waiting_analysis_is_used_once_the_edits_are_gone` now answers `Discard Edits` where opening the track used to be enough.
 
 Twenty-two breakages were made on purpose, and all were caught.
 
@@ -50,7 +50,7 @@ Twenty-two breakages were made on purpose, and all were caught.
 - Closing the app still drops unsaved edits without asking.
 - `Delete Track Data` on the open track drops them with the rest of its data, also without asking.
 - The decoded song is held in memory while the question waits.
-- From reading the code: if a review concerns only unsaved edits, and those are discarded to reopen an attempt, the review still appears and still counts them.
+- If a review concerns only unsaved edits, and those are discarded to reopen an attempt, the review still appears and still counts them. Using the new analysis at once would replace the melody just reopened.
 
 ## Commands
 
