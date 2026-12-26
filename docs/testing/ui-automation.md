@@ -50,6 +50,8 @@ This script requires a logged-in macOS desktop and Accessibility permission for 
 
 For inspection, create a disposable directory containing `.rusty-voice-ui-test`, then run `rusty-voice --ui-test-data-dir <directory>`. Unmarked directories are rejected before storage initialization. Do not use your real library directory.
 
+For what automation cannot check, work through the [native checklist](native-checklist.md) by hand.
+
 ## Validation boundary
 
 On 16 December 2026, the seven headless journeys passed locally on macOS. On 17 December 2026, with `--features "gpui,ui-test"` on macOS, `ui_journeys` (17 tests) and `ui_buttons` (12 tests) passed and `ui_compare compare` reported that all shared scenario outcomes match. The Swift runner compiled, but its execution was blocked by macOS Accessibility permissions. A separate native launch could not be inspected through this session's app automation surface; it is not recorded as a native pass.
