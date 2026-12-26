@@ -4392,3 +4392,28 @@ fn the_review_waits_behind_the_question_about_unsaved_edits() {
     assert_eq!(loaded_id(&h), other);
     assert!(h.ctrl.review_prompt().is_some(), "the saved edits count");
 }
+
+/// Reopening an attempt must not be undone by using the waiting analysis at once, so the
+/// review stays, although the edits it counted are gone.
+#[test]
+fn a_review_outlives_edits_discarded_to_reopen_an_attempt() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let attempt = h.ctrl.track_attempts[0].id.clone();
+    let sung = targets(&h);
+    insert_note(&mut h);
+    finish_reanalysis(&mut h);
+    let id = loaded_id(&h);
+
+    h.ctrl.reopen_attempt(&attempt);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(targets(&h), sung);
+    assert_eq!(asked_about(&h), Some(id.as_str()));
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [REANALYSED], "nothing was left to keep");
+}
