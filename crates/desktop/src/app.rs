@@ -300,6 +300,10 @@ impl RustyVoiceApp {
                 ActiveTab::Audio => crate::views_audio::show_audio_view(&mut self.ctrl, ui),
             }
         });
+
+        // Last, so that it counts what was just clicked (Plan 25).
+        #[cfg(target_os = "macos")]
+        crate::macos_quit::set_asks(self.ctrl.asks_before_closing());
     }
 }
 

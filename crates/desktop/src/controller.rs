@@ -2339,16 +2339,23 @@ impl AppController {
         }
     }
 
+    /// Whether closing would drop unsaved melody edits that the singer has not settled. The
+    /// question names the open track: without one it could not be shown, and an app that
+    /// refused anyway could never be closed.
+    #[must_use]
+    pub fn asks_before_closing(&self) -> bool {
+        !self.close_confirmed && self.loaded_track.is_some() && self.melody_unsaved()
+    }
+
     /// Whether the app may close now. If that would drop unsaved melody edits, it asks first
     /// instead (Plan 24).
     #[must_use]
     pub fn request_close(&mut self) -> bool {
-        if self.close_confirmed || !self.melody_unsaved() {
+        if !self.asks_before_closing() {
             return true;
         }
         self.after_edits = Some(AfterEdits::Close);
-        // Refusing without a question to answer would leave an app that cannot be closed.
-        self.unsaved_prompt().is_none()
+        false
     }
 
     /// Drops what was asked for, and leaves the melody as it is.

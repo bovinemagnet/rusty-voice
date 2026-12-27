@@ -4528,3 +4528,27 @@ fn a_track_that_finishes_loading_leaves_the_question_about_closing() {
     assert_eq!(loaded_id(&h), other);
     assert!(!h.ctrl.close_confirmed);
 }
+
+/// macOS asks before the window is involved, so the answer is needed without a request to
+/// close. A wrong "yes" would hold up logging out, or quitting after the edits are settled
+/// (Plan 25).
+#[test]
+fn quitting_waits_only_while_there_is_something_to_ask() {
+    let mut h = TestHarness::new();
+    assert!(!h.ctrl.asks_before_closing(), "no track");
+    open_practice_track(&mut h);
+    assert!(!h.ctrl.asks_before_closing(), "nothing unsaved");
+    insert_note(&mut h);
+    assert!(h.ctrl.asks_before_closing());
+    assert!(!h.ctrl.request_close());
+    assert!(h.ctrl.asks_before_closing(), "not answered yet");
+    h.ctrl.keep_editing();
+    assert!(h.ctrl.asks_before_closing(), "still unsaved");
+    assert!(!h.ctrl.request_close());
+    h.ctrl.discard_edits_and_continue();
+    assert!(!h.ctrl.asks_before_closing(), "answered");
+
+    let (mut h, _) = unsaved_note();
+    h.ctrl.loaded_track = None;
+    assert!(!h.ctrl.asks_before_closing(), "no question to answer");
+}

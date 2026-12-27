@@ -8,6 +8,8 @@ pub mod cli;
 pub mod controller;
 #[cfg(feature = "gpui")]
 pub mod gpui_app;
+#[cfg(target_os = "macos")]
+pub mod macos_quit;
 pub mod piano_roll;
 pub mod ports;
 #[cfg(feature = "ui-test")]
