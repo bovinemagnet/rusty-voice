@@ -66,6 +66,8 @@ enum AfterEdits {
         seek_sec: Option<f64>,
     },
     ReopenAttempt(String),
+    /// Closing the app (Plan 24).
+    Close,
 }
 
 /// Shown on the Practice tab while passes are being recorded (AUD-02, Plan 14).
@@ -194,6 +196,8 @@ pub struct AppController {
     pub reanalysis_review: Option<(String, ReanalysisReview)>,
     /// Waits for the singer to save or discard their edits, or to keep editing (Plan 23).
     after_edits: Option<AfterEdits>,
+    /// The singer has settled their edits and the app is to close, which the frontend does.
+    pub close_confirmed: bool,
     pub show_melody_editor: bool,
     /// Parts of a chosen MIDI file waiting for the singer to pick one (Plan 13).
     pub midi_parts: Vec<MidiPart>,
@@ -421,6 +425,7 @@ impl AppController {
             loaded_duration_sec: 0.0,
             reanalysis_review: None,
             after_edits: None,
+            close_confirmed: false,
             show_melody_editor: false,
             midi_parts: Vec::new(),
             audition_vocal_only: false,
@@ -1189,11 +1194,14 @@ impl AppController {
             self.finish_open_decoded_track(&track_id, decoded, seek_sec);
             return;
         }
-        self.after_edits = Some(AfterEdits::OpenTrack {
-            track_id,
-            decoded,
-            seek_sec,
-        });
+        // Closing was asked for later than this track, so that question stays.
+        if !matches!(self.after_edits, Some(AfterEdits::Close)) {
+            self.after_edits = Some(AfterEdits::OpenTrack {
+                track_id,
+                decoded,
+                seek_sec,
+            });
+        }
         self.loading_track_id = None;
         self.status_banner = None;
         self.session_state = if self.telemetry.mode == PracticeMode::ListenOnly {
@@ -2297,6 +2305,7 @@ impl AppController {
                 })
             }
             AfterEdits::ReopenAttempt(_) => "reopening the attempt".into(),
+            AfterEdits::Close => "closing the app".into(),
         };
         let left_out = self
             .melody_past_end_readout()
@@ -2316,7 +2325,7 @@ impl AppController {
         }
     }
 
-    /// Does what was asked for, which replaces the melody on screen.
+    /// Does what was asked for, which drops the melody on screen.
     pub fn discard_edits_and_continue(&mut self) {
         match self.after_edits.take() {
             Some(AfterEdits::OpenTrack {
@@ -2325,8 +2334,21 @@ impl AppController {
                 seek_sec,
             }) => self.finish_open_decoded_track(&track_id, decoded, seek_sec),
             Some(AfterEdits::ReopenAttempt(id)) => self.restore_attempt(&id),
+            Some(AfterEdits::Close) => self.close_confirmed = true,
             None => {}
         }
+    }
+
+    /// Whether the app may close now. If that would drop unsaved melody edits, it asks first
+    /// instead (Plan 24).
+    #[must_use]
+    pub fn request_close(&mut self) -> bool {
+        if self.close_confirmed || !self.melody_unsaved() {
+            return true;
+        }
+        self.after_edits = Some(AfterEdits::Close);
+        // Refusing without a question to answer would leave an app that cannot be closed.
+        self.unsaved_prompt().is_none()
     }
 
     /// Drops what was asked for, and leaves the melody as it is.
@@ -3117,8 +3139,11 @@ impl AppController {
             }
         }
 
-        // Edits saved or undone behind the question leave nothing to ask about.
+        // Edits saved or undone behind the question leave nothing to ask about. The app does
+        // not close by itself, though: that would look like a crash.
         if self.after_edits.is_some() && !self.melody_unsaved() {
+            self.after_edits
+                .take_if(|next| matches!(next, AfterEdits::Close));
             self.discard_edits_and_continue();
         }
 

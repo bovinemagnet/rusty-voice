@@ -26,6 +26,7 @@ pub struct GpuiDriver {
     visual: VisualTestContext,
     view: Entity<GpuiRustyVoiceView>,
     env: UiTestEnvironment,
+    closed: bool,
 }
 
 impl GpuiDriver {
@@ -40,13 +41,21 @@ impl GpuiDriver {
             .map_err(|e| format!("failed to obtain GPUI root view: {e}"))?;
         let visual = VisualTestContext::from_window(window_handle.into(), &cx);
 
-        let mut driver = Self { visual, view, env };
+        let mut driver = Self {
+            visual,
+            view,
+            env,
+            closed: false,
+        };
         driver.tick();
         driver.tick();
         Ok(driver)
     }
 
     fn tick(&mut self) {
+        if self.window_closed() {
+            return;
+        }
         self.env.pump();
         let view = self.view.clone();
         self.visual.update(|_window, cx| {
@@ -343,6 +352,21 @@ impl ButtonTestDriver for GpuiDriver {
 
     fn pump_frame(&mut self) {
         self.tick();
+    }
+
+    fn close_window(&mut self) {
+        // Reports the app's answer. No answer registered counts as a refusal, so ask for one.
+        self.closed = self.visual.simulate_close();
+        self.tick();
+    }
+
+    fn close_minimised_window(&mut self) {
+        // The request takes the same path: GPUI asks outside drawing.
+        self.close_window();
+    }
+
+    fn window_closed(&self) -> bool {
+        self.closed || self.visual.windows().is_empty()
     }
 }
 
