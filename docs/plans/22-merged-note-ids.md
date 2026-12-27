@@ -1,6 +1,6 @@
 # Plan 22 — Give every note in a merged melody its own ID
 
-Status (25 December 2026): implemented on `fix/merged-note-ids`, headless-tested only. Requirement: ANA-04. Depends on Plans 3 and 21.
+Status (25 December 2026): merged (PR #16), headless-tested only. Requirement: ANA-04. Depends on Plans 3 and 21.
 
 **Goal:** An edit changes the note it was meant for.
 

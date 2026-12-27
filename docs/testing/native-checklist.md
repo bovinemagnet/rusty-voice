@@ -1,0 +1,147 @@
+# Native checklist
+
+A list to work through by hand, in the real app with real audio devices. It covers Plans 15–23, which have only been tested without a window, using simulated audio. This page is a procedure, not evidence: nothing here has been tried until a dated result is added under [Results](#results).
+
+It does not cover release gates such as measured latency, installers or the hardware matrix. Those are in the [packaging guide](../../packaging/README.md).
+
+## Before you start
+
+**The app has no option for a separate data folder, so a plain start uses your real library.** Use a test library instead. The app reads your music files and never changes them.
+
+Build once, then start the program directly. Do not start it with `cargo run`, which would look for its own files in the test folder too.
+
+```sh
+cargo build --release --locked -p rusty-voice-desktop --features gpui
+mkdir -p "$HOME/rusty-voice-check"
+
+# macOS. The library is in rusty-voice-check/Library/Application Support/rusty-voice
+HOME="$HOME/rusty-voice-check" ./target/release/rusty-voice --egui
+
+# Linux. The library is in rusty-voice-check/rusty-voice
+XDG_DATA_HOME="$HOME/rusty-voice-check" ./target/release/rusty-voice --egui
+```
+
+On Windows this folder cannot be changed. Close the app and rename `%LOCALAPPDATA%\rusty-voice` first, and put it back afterwards.
+
+At the first start, check that `library.sqlite` has appeared under `rusty-voice-check`, that the library is empty, and that no error about storage is shown. Otherwise stop: the app may be using your real library.
+
+On macOS, the folder was checked with a small program that opens the library as the app does, not with the app itself. The Linux and Windows steps have not been tried.
+
+You need:
+
+- a folder with several hundred songs, and if possible one on a network or slow drive;
+- a microphone and speakers for the calibration, and a second output device;
+- a full song in which the app finds a melody.
+
+Repeat sections 1, 2, 5 and 6 with `--gpui`. To try large labels, use your system's display scaling. To try a screen reader, use VoiceOver, Narrator or Orca.
+
+Mark each line pass, fail or not tried. A step that could not be done is not a pass.
+
+## 1. Import a large folder (Plans 16 and 17)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 1.1 | `Scan Folder…` and choose the large folder | Tracks appear while the scan runs, and the count in the message rises |
+| 1.2 | Scroll, search and sort during the scan | No visible stalls |
+| 1.3 | Open a song and play it during the scan | It opens and plays without gaps |
+| 1.4 | Wait for the scan to end | The totals fit the folder; files that could not be read are under `Import Failures` |
+| 1.5 | Use the list while analyses end | Each row changes to its result; no visible stalls |
+| 1.6 | Scan another folder and close the app part-way | It closes promptly; after a restart the tracks already listed are there |
+| 1.7 | Scan that folder again | The rest are added, with no duplicates |
+| 1.8 | Repeat 1.1 from the slow or network drive | The app stays usable |
+
+## 2. Stop Import (Plan 18)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 2.1 | Look at `Stop Import` with no import running | It is shown but disabled |
+| 2.2 | Start a scan, then click it | "Stopping the import…", then "Import stopped." with the totals |
+| 2.3 | Look at the list | The tracks found so far stay, and their analysis goes on |
+| 2.4 | Start two scans, then click it | Both stop, reported as one |
+| 2.5 | Repeat 2.2 on the slow or network drive | Note how long it takes to stop |
+| 2.6 | Reach and press it with the keyboard and a screen reader | It is announced by name, and as disabled when it is |
+
+## 3. Saved calibration (Plan 19)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 3.1 | In `Audio & Privacy`, choose the devices and click `Run Automatic Loopback Calibration` | "Calibrated (… ms measured)" |
+| 3.2 | Restart, choose the same devices and open `Audio & Privacy` | "Loaded saved calibration" with the same figure |
+| 3.3 | Change to the second output | The first figure is not used |
+| 3.4 | Change back | The first figure returns |
+
+## 4. Out-of-date marks (Plan 20)
+
+The analysis method has not changed yet, so no track is marked by itself. With the app **closed**, make the **test** library look older:
+
+```sh
+# macOS; on Linux use "$HOME/rusty-voice-check/rusty-voice/library.sqlite"
+sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library.sqlite" \
+  "UPDATE tracks SET algorithm_version = 'earlier' WHERE algorithm_version IS NOT NULL;"
+```
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 4.1 | Start the app | Analysed tracks show "· earlier analysis"; a line above the filters gives their number; nothing is analysed yet |
+| 4.2 | Open and play a marked track | It works as before |
+| 4.3 | Click `Analyse Again`, then `Pause Queue` and `Resume Queue` | The queue pauses and goes on; the app stays usable |
+| 4.4 | Let some finish | Their marks go, and the number falls |
+
+## 5. Review window (Plans 20, 21 and 22)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 5.1 | On two tracks, change a note and click `Save Revision`. Then `Re-analyse` both | A window asks about one, by name; after an answer it asks about the other |
+| 5.2 | Answer `Cancel (Keep Existing)` | The melody is unchanged |
+| 5.3 | Change a note without saving, then re-analyse the track | The window appears, and the change is still on screen |
+| 5.4 | Answer `Keep My Edits + Merge New Regions` | The changed note is kept beside the new ones |
+| 5.5 | Select several notes in turn and change each | Only the selected note changes |
+| 5.6 | Repeat 5.3 and answer `Replace All with New Automatic` | Only the new melody is left |
+| 5.7 | While the window is open, click the controls behind it | In GPUI nothing happens. In egui they still work; note anything confusing |
+| 5.8 | Change notes in one track while the queue analyses others | Editing stays smooth, and no window appears for the other tracks |
+| 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
+
+## 6. Unsaved melody edits (Plan 23)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 6.1 | Change a note without saving, then open another track | After loading, a window names both tracks. The first melody is still there |
+| 6.2 | Answer `Keep Editing` | Nothing changes, and playback goes on if it was running |
+| 6.3 | Repeat 6.1 and answer `Save Edits`; then open the first track again | The change is there |
+| 6.4 | Repeat 6.1 and answer `Discard Edits`; then open the first track again | The change is gone |
+| 6.5 | Record an attempt, change a note, then click `Reopen` | The window asks before the attempt is reopened |
+| 6.6 | Open a long song and change a note while it loads | The window still asks |
+| 6.7 | Read and answer it as in 5.9 | As in 5.9 |
+
+Closing the app with unsaved edits still loses them without a question. This is known.
+
+## 7. Audio after a pause or a device change (Plan 15)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 7.1 | Pause a song, then select a note in the target list | Its reference tone is heard |
+| 7.2 | Turn on `Record Takes`, record an attempt, pause, then `Play Take` | The recording is heard |
+| 7.3 | Change the output, then `Play Test Tone (440 Hz)` | The tone comes from the new output |
+| 7.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
+
+## Not covered
+
+These need a library made by an earlier version of the app, or a long measurement:
+
+- a calibration saved before an update is still loaded after it (Plan 19);
+- the first start after updating a large real library (Plan 20);
+- the underrun count over a 30-minute wired session (Plan 15).
+
+## Afterwards
+
+Close the app and delete `rusty-voice-check` yourself. It holds the test library, including any takes you recorded. On Windows, put your renamed folder back.
+
+## Results
+
+None yet. For each run, add:
+
+- date, commit, and frontend (`--egui` or `--gpui`);
+- computer, system version, and display scaling;
+- output, microphone, and sample rate;
+- number of songs scanned, and the kind of drive;
+- the lines that failed or were not tried, with what happened instead.

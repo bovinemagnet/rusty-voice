@@ -496,6 +496,42 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Keep My Edits + Merge New Regions");
     assert_eq!(d.evidence().unwrap().pending_reviews, 0);
     assert_eq!(d.evidence().unwrap().approved_notes, 1);
+
+    // 10. Opening a track asks about unsaved edits: "Keep Editing", "Discard Edits" and
+    // "Save Edits". The edit here removes the one approved note.
+    let reset_and_open = |d: &mut dyn ButtonTestDriver| {
+        click(d, "Practice");
+        click(d, "Edit Melody (ANA-04)");
+        click(d, "Reset to Auto");
+        click(d, "Edit Melody (ANA-04)");
+        click(d, "Library");
+        click(d, "▶ Start Practice");
+        wait_visible(d, "Keep Editing");
+        d.pump_frame();
+    };
+    reset_and_open(d);
+    if d.frontend() == "gpui" {
+        // Its backdrop covers everything else, so a click there must not get through.
+        click(d, "Profile & Range");
+        d.pump_frame();
+        assert!(has_visible(d, "▶ Start Practice"), "still in the library");
+    }
+    click(d, "Keep Editing");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Editing"));
+    assert!(has_visible(d, "▶ Start Practice"), "still in the library");
+
+    click(d, "▶ Start Practice");
+    wait_visible(d, "Discard Edits");
+    d.pump_frame();
+    click(d, "Discard Edits");
+    wait_visible(d, "▶ Play (Space)");
+    assert_eq!(d.evidence().unwrap().approved_notes, 1);
+
+    reset_and_open(d);
+    click(d, "Save Edits");
+    wait_visible(d, "▶ Play (Space)");
+    assert_eq!(d.evidence().unwrap().approved_notes, 0);
 }
 
 fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {

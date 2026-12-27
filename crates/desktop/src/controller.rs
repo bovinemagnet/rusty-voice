@@ -58,6 +58,16 @@ pub enum SessionState {
     Interrupted,
 }
 
+/// What was asked for while the melody had unsaved edits, which it would replace (Plan 23).
+enum AfterEdits {
+    OpenTrack {
+        track_id: String,
+        decoded: DecodedAudio,
+        seek_sec: Option<f64>,
+    },
+    ReopenAttempt(String),
+}
+
 /// Shown on the Practice tab while passes are being recorded (AUD-02, Plan 14).
 pub const TAKES_NOTICE: &str = "● Recording takes: each saved pass keeps its microphone audio.";
 
@@ -182,6 +192,8 @@ pub struct AppController {
     /// Length of the decoded song, which bounds the melody saved for it (Plan 13).
     pub loaded_duration_sec: f64,
     pub reanalysis_review: Option<(String, ReanalysisReview)>,
+    /// Waits for the singer to save or discard their edits, or to keep editing (Plan 23).
+    after_edits: Option<AfterEdits>,
     pub show_melody_editor: bool,
     /// Parts of a chosen MIDI file waiting for the singer to pick one (Plan 13).
     pub midi_parts: Vec<MidiPart>,
@@ -408,6 +420,7 @@ impl AppController {
             loaded_has_stems: false,
             loaded_duration_sec: 0.0,
             reanalysis_review: None,
+            after_edits: None,
             show_melody_editor: false,
             midi_parts: Vec::new(),
             audition_vocal_only: false,
@@ -1016,6 +1029,9 @@ impl AppController {
         }
         match self.db.delete_track_data(track_id) {
             Ok(()) => {
+                self.after_edits.take_if(
+                    |next| matches!(next, AfterEdits::OpenTrack { track_id: id, .. } if id == track_id),
+                );
                 if self.selected_track_id.as_deref() == Some(track_id) {
                     self.selected_track_id = None;
                 }
@@ -1126,6 +1142,7 @@ impl AppController {
         }
         self.prioritize_job(&track.id);
 
+        self.after_edits = None;
         self.cancel_loading_take();
         // Cancel any previous in-flight decode request so a slower earlier selection
         // cannot overwrite the newer selection.
@@ -1158,6 +1175,32 @@ impl AppController {
                 );
             }
         }
+    }
+
+    /// Opens a decoded track, or asks first if that would drop unsaved melody edits. Asking
+    /// only now covers edits made while it loaded (Plan 23).
+    fn open_decoded_track(
+        &mut self,
+        track_id: String,
+        decoded: DecodedAudio,
+        seek_sec: Option<f64>,
+    ) {
+        if !self.melody_unsaved() {
+            self.finish_open_decoded_track(&track_id, decoded, seek_sec);
+            return;
+        }
+        self.after_edits = Some(AfterEdits::OpenTrack {
+            track_id,
+            decoded,
+            seek_sec,
+        });
+        self.loading_track_id = None;
+        self.status_banner = None;
+        self.session_state = if self.telemetry.mode == PracticeMode::ListenOnly {
+            SessionState::ListenOnly
+        } else {
+            SessionState::Paused
+        };
     }
 
     /// Completes loading a decoded audio buffer into the practice session.
@@ -1740,8 +1783,17 @@ impl AppController {
     }
 
     /// Reopens a saved attempt's exact phrase window, key shift, difficulty, guide
-    /// level, and reference melody revision (HIS-01, Plan 2 & 4).
+    /// level, and reference melody revision (HIS-01, Plan 2 & 4). Asks first if that would
+    /// drop unsaved melody edits (Plan 23).
     pub fn reopen_attempt(&mut self, attempt_id: &str) {
+        if self.melody_unsaved() {
+            self.after_edits = Some(AfterEdits::ReopenAttempt(attempt_id.into()));
+        } else {
+            self.restore_attempt(attempt_id);
+        }
+    }
+
+    fn restore_attempt(&mut self, attempt_id: &str) {
         let att = match self.db.get_attempt(attempt_id) {
             Ok(Some(a)) => a,
             Ok(None) => return,
@@ -2210,9 +2262,13 @@ impl AppController {
         }
     }
 
-    /// What the review window asks, or `None` when nothing waits for review.
+    /// What the review window asks, or `None` when nothing waits for review or unsaved edits
+    /// are asked about first.
     #[must_use]
     pub fn review_prompt(&self) -> Option<String> {
+        if self.after_edits.is_some() {
+            return None;
+        }
         let (id, review) = self.reanalysis_review.as_ref()?;
         let item = self.track_items.iter().find(|i| i.track.id == *id);
         let track = item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title));
@@ -2223,6 +2279,59 @@ impl AppController {
         Some(format!(
             "{edits} Choose how to apply the new automatic analysis:"
         ))
+    }
+
+    /// What the window about unsaved edits asks, or `None` when nothing waits for an answer.
+    #[must_use]
+    pub fn unsaved_prompt(&self) -> Option<String> {
+        let next = self.after_edits.as_ref()?;
+        let open = self.loaded_track.as_ref()?;
+        let action = match next {
+            AfterEdits::OpenTrack { track_id, .. } if *track_id == open.id => {
+                "opening it again".into()
+            }
+            AfterEdits::OpenTrack { track_id, .. } => {
+                let item = self.track_items.iter().find(|i| i.track.id == *track_id);
+                item.map_or("opening another track".into(), |i| {
+                    format!("opening \"{}\"", i.track.title)
+                })
+            }
+            AfterEdits::ReopenAttempt(_) => "reopening the attempt".into(),
+        };
+        let left_out = self
+            .melody_past_end_readout()
+            .map_or(String::new(), |warning| format!(" {warning}"));
+        Some(format!(
+            "\"{}\" has melody edits that are not saved. Save them before {action}?{left_out}",
+            open.title
+        ))
+    }
+
+    /// Saves the edits, then does what was asked for. If they cannot be saved, the question
+    /// stays.
+    pub fn save_edits_and_continue(&mut self) {
+        self.save_current_melody_revision();
+        if !self.melody_unsaved() {
+            self.discard_edits_and_continue();
+        }
+    }
+
+    /// Does what was asked for, which replaces the melody on screen.
+    pub fn discard_edits_and_continue(&mut self) {
+        match self.after_edits.take() {
+            Some(AfterEdits::OpenTrack {
+                track_id,
+                decoded,
+                seek_sec,
+            }) => self.finish_open_decoded_track(&track_id, decoded, seek_sec),
+            Some(AfterEdits::ReopenAttempt(id)) => self.restore_attempt(&id),
+            None => {}
+        }
+    }
+
+    /// Drops what was asked for, and leaves the melody as it is.
+    pub fn keep_editing(&mut self) {
+        self.after_edits = None;
     }
 
     /// The melody on screen, if it is this track's and has corrections not yet saved.
@@ -2966,7 +3075,7 @@ impl AppController {
                         continue;
                     }
                     self.active_decode_request = None;
-                    self.finish_open_decoded_track(&track_id, *decoded, seek_sec);
+                    self.open_decoded_track(track_id, *decoded, seek_sec);
                 }
                 WorkerEvent::DecodeFailed {
                     request_id,
@@ -3006,6 +3115,11 @@ impl AppController {
                     }
                 }
             }
+        }
+
+        // Edits saved or undone behind the question leave nothing to ask about.
+        if self.after_edits.is_some() && !self.melody_unsaved() {
+            self.discard_edits_and_continue();
         }
 
         self.pump_analysis_queue();
