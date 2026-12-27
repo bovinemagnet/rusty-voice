@@ -66,4 +66,4 @@ As in [Plan 20](20-outdated-analyses.md#commands).
 
 ## Remaining validation
 
-- In a native window: that each system honours the refusal, that a minimised window comes back (above all from the Windows taskbar), and that the window closes after an answer. No headless test reaches these. See the [native checklist](../testing/native-checklist.md).
+- In a native window: that each system honours the refusal, that a minimised window comes back (above all from the Windows taskbar), and that the window closes after an answer. No headless test reaches these. A scripted try of the egui window on macOS was blocked on 28 December 2026, because the screen was locked: the window opened, but its controls could not be reached. See the [native checklist](../testing/native-checklist.md).

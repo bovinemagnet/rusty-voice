@@ -4517,4 +4517,14 @@ fn a_track_that_finishes_loading_leaves_the_question_about_closing() {
     h.ctrl.poll_background_events();
     assert_eq!(loaded_id(&h), id);
     assert_eq!(targets(&h), before);
+
+    // Opened after the question instead, a track does take its place.
+    assert!(!h.ctrl.request_close());
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(!prompt.contains("closing the app"), "{prompt}");
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(loaded_id(&h), other);
+    assert!(!h.ctrl.close_confirmed);
 }
