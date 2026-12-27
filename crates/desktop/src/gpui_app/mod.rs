@@ -57,6 +57,20 @@ impl GpuiRustyVoiceView {
             field_select_all.insert(id, false);
         }
         window.focus(&root_focus, cx);
+        // Refuses to close while the app asks about unsaved melody edits (Plan 24).
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                let close = this.ctrl.request_close();
+                if !close {
+                    // The question cannot be seen in a minimised window.
+                    window.activate_window();
+                    cx.notify();
+                }
+                close
+            })
+            .unwrap_or(true)
+        });
         Self {
             ctrl,
             semantics: SemanticRegistry::new(),
@@ -515,7 +529,7 @@ impl Render for GpuiRustyVoiceView {
             body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
         }
 
-        // Unsaved melody edits that opening something else would drop (Plan 23)
+        // Unsaved melody edits that opening something else or closing would drop (Plan 23)
         if let Some(prompt) = self.ctrl.unsaved_prompt() {
             let answers: [(_, _, Answer); 3] = [
                 (
@@ -565,8 +579,11 @@ fn modal(
             text,
             true,
             cx,
-            move |this, _, _, cx| {
+            move |this, _, window, cx| {
                 answer(&mut this.ctrl);
+                if this.ctrl.close_confirmed {
+                    window.remove_window();
+                }
                 cx.notify();
             },
         ));

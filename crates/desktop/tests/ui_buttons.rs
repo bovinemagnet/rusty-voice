@@ -534,6 +534,55 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     assert_eq!(d.evidence().unwrap().approved_notes, 0);
 }
 
+/// The window's close button asks about unsaved melody edits (Plan 24).
+fn scenario_closing_with_unsaved_edits(d: &mut dyn ButtonTestDriver) {
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    let approve = |d: &mut dyn ButtonTestDriver| {
+        click(d, "▶ Start Practice");
+        wait_visible(d, "▶ Play (Space)");
+        click(d, "Edit Melody (ANA-04)");
+        click(d, "Insert Note at Playhead (A3, 1.0s)");
+        click(d, "Approve Reliable");
+        assert_eq!(d.evidence().unwrap().approved_notes, 0, "not saved");
+    };
+    approve(d);
+
+    d.close_window();
+    wait_visible(d, "before closing the app?");
+    assert!(!d.window_closed());
+    click(d, "Keep Editing");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Editing"));
+    assert!(!d.window_closed());
+
+    d.close_minimised_window();
+    wait_visible(d, "before closing the app?");
+    click(d, "Discard Edits");
+    d.pump_frame();
+    d.pump_frame();
+    assert!(d.window_closed());
+
+    d.act(&Action::Restart).unwrap();
+    assert_eq!(d.evidence().unwrap().approved_notes, 0);
+    wait_visible(d, "ui-guide —");
+    click_containing(d, "ui-guide —");
+    approve(d);
+    d.close_window();
+    wait_visible(d, "Save Edits");
+    click(d, "Save Edits");
+    d.pump_frame();
+    d.pump_frame();
+    assert!(d.window_closed());
+
+    // With nothing unsaved, it closes at once.
+    d.act(&Action::Restart).unwrap();
+    assert_eq!(d.evidence().unwrap().approved_notes, 1);
+    d.close_window();
+    assert!(d.window_closed());
+}
+
 fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "Profile & Range");
     wait_visible(d, "Singer Profiles & Vocal Range");
@@ -672,6 +721,11 @@ fn egui_practice_melody_editor_and_reanalysis_modal_buttons() {
 }
 
 #[test]
+fn egui_closing_with_unsaved_edits() {
+    with_egui(scenario_closing_with_unsaved_edits);
+}
+
+#[test]
 fn egui_profile_and_range_all_buttons() {
     with_egui(scenario_profile_and_range_all_buttons);
 }
@@ -719,6 +773,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_practice_melody_editor_and_reanalysis_modal_buttons() {
         with_gpui(scenario_melody_editor_and_reanalysis_modal_buttons);
+    }
+
+    #[test]
+    fn gpui_closing_with_unsaved_edits() {
+        with_gpui(scenario_closing_with_unsaved_edits);
     }
 
     #[test]

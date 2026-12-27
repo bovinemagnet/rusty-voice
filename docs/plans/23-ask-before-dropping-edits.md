@@ -1,6 +1,6 @@
 # Plan 23 — Ask before opening something drops melody edits
 
-Status (27 December 2026): implemented on `fix/ask-before-discarding-edits`, headless-tested only. Requirements: ANA-04, HIS-01, LIB-04. Depends on Plans 13, 21 and 22.
+Status (27 December 2026): merged (PR #17), headless-tested only. Requirements: ANA-04, HIS-01, LIB-04. Depends on Plans 13, 21 and 22.
 
 **Goal:** Opening a track or reopening a saved attempt never drops unsaved melody edits until the singer has chosen.
 
@@ -47,7 +47,7 @@ Twenty-two breakages were made on purpose, and all were caught.
 
 ## Known limitations
 
-- Closing the app still drops unsaved edits without asking.
+- Closing the app still drops unsaved edits without asking. (Fixed for closing the window in [Plan 24](24-ask-before-closing.md).)
 - `Delete Track Data` on the open track drops them with the rest of its data, also without asking.
 - The decoded song is held in memory while the question waits.
 - If a review concerns only unsaved edits, and those are discarded to reopen an attempt, the review still appears and still counts them. Using the new analysis at once would replace the melody just reopened.

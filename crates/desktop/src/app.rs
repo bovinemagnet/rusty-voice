@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use egui::Context;
+use egui::{Context, ViewportCommand};
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::VocalRange;
 
@@ -94,6 +94,21 @@ impl RustyVoiceApp {
         });
         if !dropped.is_empty() {
             self.ctrl.handle_import_paths(&dropped);
+        }
+    }
+
+    /// Refuses to close the window while the app asks about unsaved melody edits, and closes
+    /// it once they are settled (Plan 24).
+    fn handle_close(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.ctrl.request_close() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                // The question cannot be seen in a minimised window.
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+        } else if self.ctrl.close_confirmed {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -244,7 +259,7 @@ impl RustyVoiceApp {
                 });
         }
 
-        // Unsaved melody edits that opening something else would drop (Plan 23)
+        // Unsaved melody edits that opening something else or closing would drop (Plan 23)
         if let Some(prompt) = self.ctrl.unsaved_prompt() {
             egui::Window::new("Unsaved Melody Edits")
                 .collapsible(false)
@@ -289,6 +304,11 @@ impl RustyVoiceApp {
 }
 
 impl eframe::App for RustyVoiceApp {
+    /// Unlike `ui`, this also runs while the window is minimised.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.handle_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.render_ui(ui);
     }

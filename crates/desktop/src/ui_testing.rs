@@ -7,7 +7,7 @@ use crate::{
     worker::{BackgroundWorker, WORKER_EVENT_BOUND},
 };
 use egui::{
-    Event, Key, Modifiers, RawInput, Rect,
+    Event, Key, Modifiers, RawInput, Rect, ViewportCommand, ViewportEvent, ViewportId,
     accesskit::{Action as AxAction, ActionRequest, Node, NodeId, Toggled, TreeId},
     pos2,
 };
@@ -333,6 +333,11 @@ pub trait ButtonTestDriver: UiDriver {
     fn fixture_path(&self) -> PathBuf;
     fn root_dir(&self) -> PathBuf;
     fn pump_frame(&mut self);
+    /// Asks the window to close, as its close button does. The app may refuse.
+    fn close_window(&mut self);
+    /// The same while the window is minimised, when egui draws nothing.
+    fn close_minimised_window(&mut self);
+    fn window_closed(&self) -> bool;
 }
 
 pub struct EguiDriver {
@@ -342,6 +347,9 @@ pub struct EguiDriver {
     nodes: HashMap<NodeId, Node>,
     root: Option<NodeId>,
     frame: u64,
+    /// The app asked for its window to be closed, which reaches it as a request next frame.
+    closing: bool,
+    closed: bool,
 }
 impl EguiDriver {
     pub fn new(root: &Path) -> Result<Self, String> {
@@ -355,12 +363,22 @@ impl EguiDriver {
             nodes: HashMap::new(),
             root: None,
             frame: 0,
+            closing: false,
+            closed: false,
         };
         d.tick(vec![], false);
         d.tick(vec![], false);
         Ok(d)
     }
+    /// Closes the window unless the app refuses, as eframe does.
+    fn settle_close(&mut self, requested: bool, commands: &[ViewportCommand]) {
+        self.closed |= requested && !commands.contains(&ViewportCommand::CancelClose);
+        self.closing = commands.contains(&ViewportCommand::Close);
+    }
     fn tick(&mut self, events: Vec<Event>, drop_fixture: bool) {
+        if self.closed {
+            return;
+        }
         self.env.pump();
         let mut input = RawInput {
             screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 1200.0))),
@@ -373,9 +391,18 @@ impl EguiDriver {
                 .dropped_files
                 .push(Arc::new(FixtureDrop(self.env.fixture.clone())));
         }
+        let close = std::mem::take(&mut self.closing);
+        if close {
+            request_close(&mut input);
+        }
         self.frame += 1;
-        let mut output = self.ctx.run_ui(input, |ui| self.app.render_ui(ui));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = self.ctx.run_ui(input, |ui| {
+            eframe::App::logic(&mut self.app, ui.ctx(), &mut frame);
+            eframe::App::ui(&mut self.app, ui, &mut frame);
+        });
         output.textures_delta.clear();
+        self.settle_close(close, &output.viewport_output[&ViewportId::ROOT].commands);
         if let Some(update) = output.platform_output.accesskit_update {
             if let Some(tree) = update.tree {
                 self.root = Some(tree.root);
@@ -684,6 +711,43 @@ impl ButtonTestDriver for EguiDriver {
     fn pump_frame(&mut self) {
         self.tick(vec![], false);
     }
+
+    fn close_window(&mut self) {
+        self.closing = true;
+        self.tick(vec![], false);
+        self.tick(vec![], false);
+    }
+
+    fn close_minimised_window(&mut self) {
+        let mut input = RawInput::default();
+        request_close(&mut input);
+        let mut frame = eframe::Frame::_new_kittest();
+        let output = self.ctx.run_logic(&input, |ctx| {
+            eframe::App::logic(&mut self.app, ctx, &mut frame);
+        });
+        let commands = output.viewport_commands.get(&ViewportId::ROOT);
+        let commands = commands.map_or(&[][..], Vec::as_slice);
+        self.settle_close(true, commands);
+        if !self.closed {
+            assert!(
+                commands.contains(&ViewportCommand::Minimized(false)),
+                "a question nobody can see"
+            );
+        }
+        self.tick(vec![], false);
+    }
+
+    fn window_closed(&self) -> bool {
+        self.closed
+    }
+}
+
+fn request_close(input: &mut RawInput) {
+    let window = input.viewports.get_mut(&ViewportId::ROOT);
+    window
+        .expect("root window")
+        .events
+        .push(ViewportEvent::Close);
 }
 #[derive(Debug)]
 struct FixtureDrop(PathBuf);
@@ -715,6 +779,10 @@ impl NativeTestApp {
     }
 }
 impl eframe::App for NativeTestApp {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.app.logic(ctx, frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.env.pump();
         ui.label("AUTOMATED TEST — SIMULATED AUDIO");

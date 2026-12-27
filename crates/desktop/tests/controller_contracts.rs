@@ -4417,3 +4417,114 @@ fn a_review_outlives_edits_discarded_to_reopen_an_attempt() {
     h.ctrl.accept_reanalysis_merge();
     assert_eq!(targets(&h), [REANALYSED], "nothing was left to keep");
 }
+
+// ---- Plan 24: closing the app asks about unsaved melody edits ----
+
+#[test]
+fn closing_asks_before_dropping_unsaved_edits() {
+    type Answer = fn(&mut AppController);
+    let answers: [(&str, Answer, bool, bool); 3] = [
+        ("save", AppController::save_edits_and_continue, true, true),
+        (
+            "discard",
+            AppController::discard_edits_and_continue,
+            false,
+            true,
+        ),
+        ("keep", AppController::keep_editing, false, false),
+    ];
+    for (what, answer, saves, closes) in answers {
+        let (mut h, id) = unsaved_note();
+        let (before, stored) = (targets(&h), stored_revision(&h, &id));
+        assert!(!h.ctrl.request_close(), "{what}");
+        assert!(!h.ctrl.request_close(), "asking twice changes nothing");
+        assert_eq!(
+            h.ctrl.unsaved_prompt(),
+            Some(format!(
+                "\"{}\" has melody edits that are not saved. Save them before closing the app?",
+                title(&h, &id)
+            ))
+        );
+        assert!(!h.ctrl.close_confirmed);
+
+        answer(&mut h.ctrl);
+        h.ctrl.poll_background_events();
+        assert_eq!(h.ctrl.unsaved_prompt(), None, "{what}");
+        assert_eq!(h.ctrl.close_confirmed, closes, "{what}");
+        assert_eq!(targets(&h), before);
+        let now = stored_revision(&h, &id);
+        if saves {
+            assert_eq!(now.parent_revision_id, Some(stored.id));
+        } else {
+            assert_eq!(now, stored, "{what}");
+        }
+        // The frontend asks again when it closes the window itself.
+        assert_eq!(h.ctrl.request_close(), closes, "{what}");
+    }
+}
+
+#[test]
+fn closing_goes_ahead_when_there_is_nothing_to_ask() {
+    let mut h = TestHarness::new();
+    assert!(h.ctrl.request_close(), "no track");
+    open_practice_track(&mut h);
+    assert!(h.ctrl.request_close(), "nothing unsaved");
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+
+    // The question names the open track. Without one it cannot be shown, and an app that
+    // refused anyway could never be closed.
+    insert_note(&mut h);
+    h.ctrl.loaded_track = None;
+    assert!(h.ctrl.request_close(), "no question to answer");
+}
+
+#[test]
+fn edits_that_cannot_be_saved_keep_the_app_open() {
+    let (mut h, _) = unsaved_note();
+    refuse_revisions(&h);
+    assert!(!h.ctrl.request_close());
+    h.ctrl.save_edits_and_continue();
+    assert!(h.ctrl.last_error.as_deref().unwrap().contains("disk full"));
+    assert!(h.ctrl.unsaved_prompt().is_some(), "can be answered again");
+    assert!(!h.ctrl.close_confirmed);
+}
+
+/// Unlike opening a track, closing does not go ahead by itself: an app that vanishes after
+/// `Save Revision` would look like a crash.
+#[test]
+fn edits_settled_behind_the_question_do_not_close_the_app() {
+    let (mut h, _) = unsaved_note();
+    assert!(!h.ctrl.request_close());
+    h.ctrl.save_current_melody_revision();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert!(!h.ctrl.close_confirmed);
+    assert!(h.ctrl.request_close(), "the next request closes it");
+}
+
+/// Closing was asked for last, so a track that finishes loading does not take its place.
+#[test]
+fn a_track_that_finishes_loading_leaves_the_question_about_closing() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    let before = targets(&h);
+    h.ctrl.open_track_for_practice(&other, None);
+    assert!(!h.ctrl.request_close());
+    finish_loading(&mut h);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(prompt.ends_with("before closing the app?"), "{prompt}");
+    assert_eq!(h.ctrl.loading_track_id, None);
+    h.ctrl.keep_editing();
+    h.ctrl.poll_background_events();
+    assert_eq!(loaded_id(&h), id);
+    assert_eq!(targets(&h), before);
+
+    // Opened after the question instead, a track does take its place.
+    assert!(!h.ctrl.request_close());
+    h.ctrl.open_track_for_practice(&other, None);
+    finish_loading(&mut h);
+    let prompt = h.ctrl.unsaved_prompt().expect("asked");
+    assert!(!prompt.contains("closing the app"), "{prompt}");
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(loaded_id(&h), other);
+    assert!(!h.ctrl.close_confirmed);
+}
