@@ -1,6 +1,6 @@
 # Plan 25 — Ask before quitting on macOS drops melody edits
 
-Status (28 December 2026): implemented on `fix/ask-before-quitting-macos`. The hook is tested in a real `NSApplication`; asking has not been seen in the app itself. Requirement: ANA-04. Depends on Plan 24.
+Status (28 December 2026): implemented on `fix/ask-before-quitting-macos`. The hook is tested in a real `NSApplication`, and refuses to quit in both real apps; the question itself has not been seen in a real window. Requirement: ANA-04. Depends on Plan 24.
 
 **Goal:** Cmd+Q, `Quit` in the menu or the Dock, and logging out never drop unsaved melody edits until the singer has chosen.
 
@@ -8,7 +8,7 @@ Status (28 December 2026): implemented on `fix/ask-before-quitting-macos`. The h
 
 ## Behaviour
 
-1. With unsaved edits, the quit is refused and the window is asked to close instead. That shows the question from Plan 24, with the same answers.
+1. With unsaved edits, the quit is refused and the window is asked to close instead. That shows the question from Plan 24, with the same answers. If the app is hidden (Cmd+H) or its window minimised, it comes back into view.
 2. After `Save Edits` or `Discard Edits` the app ends. If logging out or shutting down was what asked, that has been called off, and has to be started again.
 3. With nothing unsaved, or no window to ask in, the app quits at once and holds nothing up.
 4. If the hook cannot be added, the app says so on standard error and quits as before.
@@ -33,13 +33,15 @@ This is the first `unsafe` code in the app itself. It is confined to `macos_quit
 
 ## Tests
 
-- `macos_quit.rs`: the real hook in a real `NSApplication`, with a transparent window. It checks that `terminate:` is refused and the window then closes, and that a quit is allowed with nothing to ask, without a window, and after an answer. It has its own `main`, as AppKit needs the main thread, so it is not in the test counts. On other systems it does nothing.
+- `macos_quit.rs`: the real hook in a real `NSApplication`, with a transparent window. It checks that `terminate:` is refused and the window then closes, also when the app is hidden or the window minimised, and that a quit is allowed with nothing to ask, without a window, and after an answer. It has its own `main`, as AppKit needs the main thread, so it is not in the test counts. On other systems it does nothing.
 - `controller_contracts.rs`: `quitting_waits_only_while_there_is_something_to_ask`.
 - `ui_buttons.rs`: the two closing tests also check, on macOS, what the hook would be told.
 
-All failed first. Fourteen breakages were made on purpose, and all were caught.
+All failed first. Three cases were added to `macos_quit.rs` later: a hidden app, which failed until it was dealt with, and a minimised window and one without a close button, which passed. Seventeen breakages were made on purpose, and all were caught. None covers the calls to `install` or GPUI's quit mode, which no automated test reaches.
 
-On 28 December 2026 a script also started the test window of each frontend on macOS 27.2.1, with isolated storage, and asked it to quit with nothing unsaved. Both ended normally, with no message about the hook. The screen was locked, so no control could be reached: neither quitting with unsaved edits nor closing the GPUI window was tried.
+On 28 December 2026 a script also started the test window of each frontend on macOS 27.2.1, with isolated storage, and asked it to quit with nothing unsaved. Both ended normally.
+
+A throwaway build of both then took it that there was something to ask for a few seconds, and printed what the hook did. In both, the hook was installed, the quit was refused, the window refused to close, and the app went on running; a hidden app came back. A quit after those seconds ended the app. The screen was locked, so no control could be reached: real edits, the question on screen and its answers were not tried, nor was closing the GPUI window by its button.
 
 ## Known limitations
 

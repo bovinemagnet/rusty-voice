@@ -70,9 +70,12 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &AnyObject) ->
     let Some(window) = open_window(app) else {
         return NOW;
     };
-    // SAFETY: AppKit calls this on the main thread, and `performClose:` takes a sender that
-    // may be nil. It is sent once the quit has been refused, outside the frontend's event.
+    // SAFETY: AppKit calls this on the main thread, and both actions take a sender that may
+    // be nil. `performClose:` is sent once the quit has been refused, outside the frontend's
+    // event.
     unsafe {
+        // The question cannot be seen while the app is hidden (Cmd+H).
+        let _: () = msg_send![app, unhide: None::<&AnyObject>];
         let _: () = msg_send![
             &window,
             performSelector: sel!(performClose:),
@@ -83,11 +86,13 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &AnyObject) ->
     CANCEL
 }
 
-/// The app's window, on screen or minimised.
+/// The app's window: on screen, minimised, or hidden with the app, which makes it count as
+/// neither. A closed window can stay in the list.
 fn open_window(app: &AnyObject) -> Option<Retained<AnyObject>> {
     // SAFETY: only called on the main thread, and each message matches its AppKit
     // declaration. The index stays below the count.
     unsafe {
+        let hidden: bool = msg_send![app, isHidden];
         let windows: Retained<AnyObject> = msg_send![app, windows];
         let count: usize = msg_send![&windows, count];
         (0..count)
@@ -96,7 +101,7 @@ fn open_window(app: &AnyObject) -> Option<Retained<AnyObject>> {
                 let style: usize = msg_send![window, styleMask];
                 let visible: bool = msg_send![window, isVisible];
                 let minimised: bool = msg_send![window, isMiniaturized];
-                style & CLOSABLE != 0 && (visible || minimised)
+                style & CLOSABLE != 0 && (visible || minimised || hidden)
             })
     }
 }

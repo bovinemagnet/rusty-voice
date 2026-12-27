@@ -20,6 +20,7 @@ mod macos {
     const NOW: usize = 1;
     const BORDERLESS: usize = 0;
     const TITLED_AND_CLOSABLE: usize = 1 | 2;
+    const MINIATURIZABLE: usize = 1 << 2;
     const ACCESSORY: isize = 1;
 
     /// `terminate:` ends the process with success, which would pass for a passing test.
@@ -75,6 +76,30 @@ mod macos {
             let _: () = msg_send![&window, setStyleMask: TITLED_AND_CLOSABLE];
             let _: () = msg_send![&window, orderBack: None::<&AnyObject>];
             assert_eq!(answer(), CANCEL);
+            run_loop();
+            assert!(!visible());
+
+            // Hidden with Cmd+H, or minimised: the question has to come back into view.
+            let _: () = msg_send![&window, orderBack: None::<&AnyObject>];
+            let _: () = msg_send![&app, hide: None::<&AnyObject>];
+            run_loop();
+            let hidden = || -> bool { msg_send![&app, isHidden] };
+            assert!(hidden() && !visible());
+            assert_eq!(answer(), CANCEL, "hidden");
+            assert!(!hidden(), "shown again");
+            run_loop();
+            assert!(!visible(), "asked to close");
+
+            let _: () = msg_send![&window, setStyleMask: TITLED_AND_CLOSABLE | MINIATURIZABLE];
+            let _: () = msg_send![&window, orderBack: None::<&AnyObject>];
+            let _: () = msg_send![&window, miniaturize: None::<&AnyObject>];
+            run_loop();
+            let minimised = || -> bool { msg_send![&window, isMiniaturized] };
+            assert!(minimised());
+            assert_eq!(answer(), CANCEL, "minimised");
+            run_loop();
+            assert!(!minimised() && !visible(), "asked to close");
+
             macos_quit::set_asks(false);
             assert_eq!(answer(), NOW, "answered");
             let _: () = msg_send![&window, close];

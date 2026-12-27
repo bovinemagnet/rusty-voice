@@ -127,7 +127,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 7.8 | On macOS, change a note, then press Cmd+Q; answer `Keep Editing` | The question appears; the app stays open. With `--gpui` there is no menu, so Cmd+Q may do nothing |
 | 7.9 | On macOS, do the same with `Quit` in the menu (`--egui` only) and in the Dock | As 7.8 |
 | 7.10 | Quit from the Dock again and answer `Discard Edits` | The app ends and leaves the Dock |
-| 7.11 | On macOS, minimise the window, then quit from the Dock | The window comes back with the question |
+| 7.11 | On macOS, minimise the window, or hide the app with Cmd+H, then quit from the Dock | The window comes back with the question |
 | 7.12 | On macOS, quit with nothing unsaved | The app ends at once |
 | 7.13 | On macOS, change a note, then log out | The app asks, and logging out stops |
 
