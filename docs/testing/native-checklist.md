@@ -1,6 +1,6 @@
 # Native checklist
 
-A list to work through by hand, in the real app with real audio devices. It covers Plans 15–23, which have only been tested without a window, using simulated audio. This page is a procedure, not evidence: nothing here has been tried until a dated result is added under [Results](#results).
+A list to work through by hand, in the real app with real audio devices. It covers Plans 15–24, which have only been tested without a window, using simulated audio. This page is a procedure, not evidence: nothing here has been tried until a dated result is added under [Results](#results).
 
 It does not cover release gates such as measured latency, installers or the hardware matrix. Those are in the [packaging guide](../../packaging/README.md).
 
@@ -33,7 +33,7 @@ You need:
 - a microphone and speakers for the calibration, and a second output device;
 - a full song in which the app finds a melody.
 
-Repeat sections 1, 2, 5 and 6 with `--gpui`. To try large labels, use your system's display scaling. To try a screen reader, use VoiceOver, Narrator or Orca.
+Repeat sections 1, 2, 5, 6 and 7 with `--gpui`. To try large labels, use your system's display scaling. To try a screen reader, use VoiceOver, Narrator or Orca.
 
 Mark each line pass, fail or not tried. A step that could not be done is not a pass.
 
@@ -113,16 +113,28 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.6 | Open a long song and change a note while it loads | The window still asks |
 | 6.7 | Read and answer it as in 5.9 | As in 5.9 |
 
-Closing the app with unsaved edits still loses them without a question. This is known.
-
-## 7. Audio after a pause or a device change (Plan 15)
+## 7. Closing with unsaved melody edits (Plan 24)
 
 | # | Do | Expect |
 | --- | --- | --- |
-| 7.1 | Pause a song, then select a note in the target list | Its reference tone is heard |
-| 7.2 | Turn on `Record Takes`, record an attempt, pause, then `Play Take` | The recording is heard |
-| 7.3 | Change the output, then `Play Test Tone (440 Hz)` | The tone comes from the new output |
-| 7.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
+| 7.1 | Change a note without saving, then click the window's close button | A window asks about closing the app, which stays open |
+| 7.2 | Answer `Keep Editing` | Nothing changes |
+| 7.3 | Close again and answer `Save Edits`; then start the app and open the track | The app closed, and the change is there |
+| 7.4 | Repeat with `Discard Edits` | The app closed, and the change is gone |
+| 7.5 | With nothing unsaved, close the window | It closes at once |
+| 7.6 | Change a note, minimise the window, then close it from the taskbar or Dock preview, where the system offers that | The window comes back with the question |
+| 7.7 | On Windows and Linux, close with the keyboard, such as Alt+F4 | As 7.1 |
+
+On macOS, Cmd+Q and `Quit` in the menu or the Dock still lose unsaved edits without a question. This is known. With `--gpui` on macOS, closing the window is expected to leave the app in the Dock: quit it there.
+
+## 8. Audio after a pause or a device change (Plan 15)
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 8.1 | Pause a song, then select a note in the target list | Its reference tone is heard |
+| 8.2 | Turn on `Record Takes`, record an attempt, pause, then `Play Take` | The recording is heard |
+| 8.3 | Change the output, then `Play Test Tone (440 Hz)` | The tone comes from the new output |
+| 8.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
 
 ## Not covered
 
