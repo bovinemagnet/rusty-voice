@@ -549,6 +549,29 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Edit Melody (ANA-04)");
     wait_visible(d, "Insert Note at Playhead (A3, 1.0s)");
     assert!(!has_visible(d, "Note #1 "), "the note came back");
+
+    // 12. Deleting the open track asks about unsaved edits, and saving is no answer to it
+    // (Plan 29).
+    click(d, "Insert Note at Playhead (A3, 1.0s)");
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Library");
+    let tracks = d.evidence().unwrap().tracks;
+    click(d, "Delete Track Data");
+    wait_visible(d, "Deleting its data also deletes them");
+    d.pump_frame();
+    assert!(!has_visible(d, "Save Edits"));
+    click(d, "Keep Editing");
+    d.pump_frame();
+    assert!(!has_visible(d, "Delete Anyway"));
+    assert_eq!(d.evidence().unwrap().tracks, tracks);
+
+    click(d, "Delete Track Data");
+    wait_visible(d, "Delete Anyway");
+    d.pump_frame();
+    click(d, "Delete Anyway");
+    d.pump_frame();
+    assert!(!has_visible(d, "Delete Anyway"));
+    assert_eq!(d.evidence().unwrap().tracks, tracks - 1);
 }
 
 /// Whether macOS would be told to wait if it asked the app to quit now (Plan 25).

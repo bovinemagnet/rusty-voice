@@ -731,7 +731,7 @@ pub fn render_library_view(
             true,
             cx,
             move |this, _, _, cx| {
-                this.ctrl.delete_track_data(&tid_del);
+                this.ctrl.request_delete_track(&tid_del);
                 cx.notify();
             },
         ));

@@ -68,6 +68,16 @@ enum AfterEdits {
     ReopenAttempt(String),
     /// Closing the app (Plan 24).
     Close,
+    /// Deleting the open track (Plan 29).
+    DeleteTrack(String),
+}
+
+impl AfterEdits {
+    /// Whether this still needs its own answer when nothing is unsaved any more, or when a
+    /// track asked for earlier has loaded.
+    const fn needs_an_answer(&self) -> bool {
+        matches!(self, Self::Close | Self::DeleteTrack(_))
+    }
 }
 
 /// Shown on the Practice tab while passes are being recorded (AUD-02, Plan 14).
@@ -1018,6 +1028,16 @@ impl AppController {
         }
     }
 
+    /// Deletes a track's data. Asks first if that would drop unsaved melody edits (Plan 29).
+    pub fn request_delete_track(&mut self, track_id: &str) {
+        let open = self.loaded_track.as_ref().is_some_and(|t| t.id == track_id);
+        if open && self.melody_unsaved() {
+            self.after_edits = Some(AfterEdits::DeleteTrack(track_id.into()));
+        } else {
+            self.delete_track_data(track_id);
+        }
+    }
+
     pub fn delete_track_data(&mut self, track_id: &str) {
         // Cancel any running/queued analysis before deleting so late completions cannot resurrect it.
         if let Some(flag) = self.cancel_flags.remove(track_id) {
@@ -1194,8 +1214,12 @@ impl AppController {
             self.finish_open_decoded_track(&track_id, decoded, seek_sec);
             return;
         }
-        // Closing was asked for later than this track, so that question stays.
-        if !matches!(self.after_edits, Some(AfterEdits::Close)) {
+        // Closing or deleting was asked for later than this track, so that question stays.
+        if !self
+            .after_edits
+            .as_ref()
+            .is_some_and(AfterEdits::needs_an_answer)
+        {
             self.after_edits = Some(AfterEdits::OpenTrack {
                 track_id,
                 decoded,
@@ -2313,6 +2337,7 @@ impl AppController {
             }
             AfterEdits::ReopenAttempt(_) => "reopening the attempt".into(),
             AfterEdits::Close => "closing the app".into(),
+            AfterEdits::DeleteTrack(_) => return None,
         };
         let left_out = self
             .melody_past_end_readout()
@@ -2320,6 +2345,20 @@ impl AppController {
         Some(format!(
             "\"{}\" has melody edits that are not saved. Save them before {action}?{left_out}",
             open.title
+        ))
+    }
+
+    /// What the window about deleting a track with unsaved edits says, or `None` when that
+    /// was not asked for. Saving is no answer to it, as the saved melody is deleted too.
+    #[must_use]
+    pub fn delete_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteTrack(_)) = self.after_edits else {
+            return None;
+        };
+        Some(format!(
+            "\"{}\" has melody edits that are not saved. Deleting its data also deletes them, \
+             its saved melody and its attempts. This cannot be undone.",
+            self.loaded_track.as_ref()?.title
         ))
     }
 
@@ -2342,6 +2381,7 @@ impl AppController {
             }) => self.finish_open_decoded_track(&track_id, decoded, seek_sec),
             Some(AfterEdits::ReopenAttempt(id)) => self.restore_attempt(&id),
             Some(AfterEdits::Close) => self.close_confirmed = true,
+            Some(AfterEdits::DeleteTrack(id)) => self.delete_track_data(&id),
             None => {}
         }
     }
@@ -3162,10 +3202,10 @@ impl AppController {
         }
 
         // Edits saved or undone behind the question leave nothing to ask about. The app does
-        // not close by itself, though: that would look like a crash.
+        // not close by itself, though, as that would look like a crash, nor delete a melody
+        // just saved.
         if self.after_edits.is_some() && !self.melody_unsaved() {
-            self.after_edits
-                .take_if(|next| matches!(next, AfterEdits::Close));
+            self.after_edits.take_if(|next| next.needs_an_answer());
             self.discard_edits_and_continue();
         }
 

@@ -279,6 +279,23 @@ impl RustyVoiceApp {
                 });
         }
 
+        // Unsaved melody edits that deleting their track would drop (Plan 29)
+        if let Some(prompt) = self.ctrl.delete_prompt() {
+            egui::Window::new("Unsaved Melody Edits")
+                .collapsible(false)
+                .show(&ctx, |ui| {
+                    ui.label(prompt);
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete Anyway").clicked() {
+                            self.ctrl.discard_edits_and_continue();
+                        }
+                        if ui.button("Keep Editing").clicked() {
+                            self.ctrl.keep_editing();
+                        }
+                    });
+                });
+        }
+
         // Main Central Panel
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(banner) = self.ctrl.status_banner.clone() {
