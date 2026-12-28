@@ -4696,6 +4696,12 @@ fn the_question_about_deleting_gives_way_to_later_requests_only() {
     assert!(h.ctrl.unsaved_prompt().is_some(), "about opening");
 
     h.ctrl.request_delete_track(&id);
+    h.ctrl.reopen_attempt("any");
+    assert_eq!(h.ctrl.delete_prompt(), None);
+    let prompt = h.ctrl.unsaved_prompt().unwrap();
+    assert!(prompt.ends_with("reopening the attempt?"), "{prompt}");
+
+    h.ctrl.request_delete_track(&id);
     assert!(!h.ctrl.request_close());
     assert_eq!(h.ctrl.delete_prompt(), None);
     let prompt = h.ctrl.unsaved_prompt().unwrap();
