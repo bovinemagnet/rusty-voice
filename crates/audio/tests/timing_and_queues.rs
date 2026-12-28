@@ -1701,6 +1701,23 @@ fn a_stopped_loop_goes_on_in_the_same_pass() {
     }
 }
 
+/// A loop that is switched off has no say in where the song goes on.
+#[test]
+fn a_song_stopped_where_a_disabled_loop_ends_goes_on_past_it() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let region = LoopRegion {
+        start_frame: 1_000,
+        end_frame: 100 * 256,
+        sample_rate_hz: 48_000,
+        enabled: false,
+    };
+    let setup = vec![AudioCommand::SetLoopRegion(Some(region))];
+    let (mut core, before) = playing_for(&ctrl, setup, numbered_source(48_000), 100);
+    core.handle_command(AudioCommand::Pause, &mut Vec::new());
+    let after = play_on(&ctrl, &mut core, 2);
+    assert_goes_on("disabled loop", &before, &after, 1.0);
+}
+
 /// The pitch shifter holds back about 32 ms, which it forgets when the song stops.
 #[test]
 fn slowed_song_audio_held_back_by_the_pitch_shifter_is_heard_after_a_pause() {
