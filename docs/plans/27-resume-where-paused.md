@@ -1,6 +1,6 @@
 # Plan 27 — Resume a stopped song from what was heard
 
-Status (28 December 2026): implemented on `fix/resume-where-paused`, tested with a simulated device only. Requirements: PRA-01, AUD-04. Depends on Plans 2, 8 and 15.
+Status (28 December 2026): merged (PR #21), tested with a simulated device only. Requirements: PRA-01, AUD-04. Depends on Plans 2, 8 and 15.
 
 **Goal:** `Play` after a pause goes on with the next sample, and skips nothing.
 
@@ -43,7 +43,7 @@ The slowed case shows that a sound held back by the shifter is heard after the p
 
 - An output block being played at the moment of the pause may be reported too late, and is then heard again. That is one device buffer, often 5 to 10 ms.
 - A speed change goes on from the heard position, as before, but does not allow for what the pitch shifter holds back.
-- **Found on the way, not fixed: some finished loop passes are not reported.** A pass is missed when it ends exactly on a render block of 512 samples. In a throwaway test on a 48 kHz output, 16 passes of each loop gave the same counts on `main` and here:
+- **Found on the way: some finished loop passes are not reported.** (Fixed in [Plan 28](28-report-every-loop-pass.md).) A pass is missed when it ends exactly on a render block of 512 samples. In a throwaway test on a 48 kHz output, 16 passes of each loop gave the same counts on `main` and here:
 
   | Song | Loop | Passes reported |
   | --- | --- | --- |

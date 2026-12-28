@@ -1057,6 +1057,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 }
             }
 
+            // Follow the generation being heard, unless a finished pass still waits for its last
+            // singing. It changes without a finished pass when the song was past the end of a
+            // loop, and goes back to its start (Plan 28).
+            if self.pending_loop_completion.is_none() {
+                self.presented_generation_id = ev.generation_id;
+            }
+
             // Defer loop completion until captured samples covering the end of this loop
             // (plus total calibration/algorithmic latency) have been processed.
             if (ev.flags & OUTPUT_FLAG_LOOP_END) != 0 && self.pending_loop_completion.is_none() {

@@ -1744,3 +1744,139 @@ fn slowed_song_audio_held_back_by_the_pitch_shifter_is_heard_after_a_pause() {
     }
     assert!(loudest > 0.1, "the burst was lost, loudest {loudest}");
 }
+
+// ---- Plan 28: every finished loop pass is reported ----
+
+/// What the worker reported while a loop played, for an app that keeps only the pitch
+/// frames of the generation it was last told about.
+#[derive(Default)]
+struct LoopReplay {
+    clock_frames: i64,
+    position_sec: f64,
+    /// How often the position heard went back.
+    wraps: usize,
+    generation: u64,
+    kept_pitch_frames: usize,
+    /// The completed generation, the generation the app was in, and what it had kept.
+    passes: Vec<(u64, u64, usize)>,
+}
+
+impl LoopReplay {
+    /// Plays `frames` in real time, with the microphone open.
+    fn play(
+        &mut self,
+        ctrl: &FakeBackendControl,
+        core: &mut AudioWorkerCore<FakeAudioBackend>,
+        frames: usize,
+    ) {
+        let block = 256_usize;
+        for _ in 0..frames.div_ceil(block) {
+            let ns = self.clock_frames * 1_000_000_000 / i64::from(ctrl.out_sr);
+            self.clock_frames += block as i64;
+            let _ = ctrl.run_output_callback(block, Some(ns), Some(ns));
+            ctrl.run_input_callback(&vec![0.0_f32; block], Some(ns));
+            let mut events = Vec::new();
+            core.step(&mut events, true);
+            for event in events {
+                match event {
+                    AudioEvent::Telemetry(t) => {
+                        self.wraps += usize::from(t.position_sec < self.position_sec);
+                        self.position_sec = t.position_sec;
+                        self.enter(t.generation_id);
+                    }
+                    AudioEvent::PitchFrame(p) if p.generation_id == self.generation => {
+                        self.kept_pitch_frames += 1;
+                    }
+                    AudioEvent::LoopPassCompleted {
+                        completed_generation_id,
+                        new_generation_id,
+                    } => {
+                        let kept = self.kept_pitch_frames;
+                        self.passes
+                            .push((completed_generation_id, self.generation, kept));
+                        self.enter(new_generation_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn enter(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.generation = generation;
+            self.kept_pitch_frames = 0;
+        }
+    }
+
+    /// Every pass that was heard to its end can be scored, with nearly all of its singing.
+    fn assert_all_scored(&self, name: &str, real_sec: f64) {
+        assert_eq!(self.passes.len(), self.wraps, "{name}: passes reported");
+        for (i, (completed, current, kept)) in self.passes.iter().enumerate() {
+            assert_eq!(completed, current, "{name}: generation of pass {i}");
+            // A pitch frame every 10 ms, less the wait for the last of the pass before.
+            let expected = (real_sec - 0.15) * 100.0;
+            assert!(*kept as f64 > expected, "{name}: pass {i} kept {kept}");
+        }
+    }
+}
+
+fn loop_of(start_frame: i64, frames: i64, sample_rate_hz: u32) -> LoopRegion {
+    LoopRegion {
+        start_frame,
+        end_frame: start_frame + frames,
+        sample_rate_hz,
+        enabled: true,
+    }
+}
+
+#[test]
+fn every_finished_loop_pass_is_reported_whatever_its_length() {
+    for (rate, frames, speed) in [
+        (48_000, 51_200, 1.0), // whole render blocks of 512 frames
+        (48_000, 25_600, 1.0),
+        (48_000, 48_000, 1.0),
+        (48_000, 384_000, 1.0), // the 8 s that `Loop A–B` starts with
+        (48_000, 48_001, 1.0),
+        (44_100, 44_100, 1.0),
+        (44_100, 47_040, 1.0), // 51,200 frames at 48 kHz
+        (48_000, 25_600, 0.5),
+        (48_000, 30_000, 0.7),
+    ] {
+        let name = format!("{frames} samples of {rate} Hz at {speed}");
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let source = AudioSource::from_mono(rate, &vec![0.1; frames as usize + 2_000]);
+        let setup = vec![
+            AudioCommand::SetPlaybackSpeed(speed),
+            AudioCommand::SetLoopRegion(Some(loop_of(1_000, frames, rate))),
+        ];
+        let (mut core, _) = playing_for(&ctrl, setup, source, 0);
+        core.step(&mut Vec::new(), false);
+
+        let real_sec = frames as f64 / f64::from(rate) / speed;
+        let mut replay = LoopReplay::default();
+        // Four passes, and long enough after them for the last report, but not a fifth.
+        let frames_heard = (real_sec * 4.0 * 48_000.0) as usize + 19_200;
+        replay.play(&ctrl, &mut core, frames_heard);
+        assert_eq!(replay.wraps, 4, "{name}: passes heard");
+        replay.assert_all_scored(&name, real_sec);
+    }
+}
+
+/// Dragging a loop over a part already played moves the song back to its start.
+#[test]
+fn the_first_pass_of_a_loop_set_behind_the_song_is_scored() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let (mut core, _) = playing_for(&ctrl, vec![], level_source(48_000, 0.1), 0);
+    core.step(&mut Vec::new(), false);
+    let mut replay = LoopReplay::default();
+    replay.play(&ctrl, &mut core, 96_000);
+
+    let region = Some(loop_of(10_000, 30_000, 48_000));
+    core.handle_command(AudioCommand::SetLoopRegion(region), &mut Vec::new());
+    replay.play(&ctrl, &mut core, 9_600 + 3 * 30_000 + 14_400);
+
+    assert_eq!(replay.wraps, 4, "once back to the loop, then three passes");
+    replay.wraps -= 1; // The song before the loop was no pass.
+    replay.assert_all_scored("loop behind", 0.625);
+}

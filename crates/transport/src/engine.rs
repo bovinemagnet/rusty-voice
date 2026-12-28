@@ -219,7 +219,9 @@ pub struct TransportBlockMeta {
     /// Song seconds advanced per output second while this block played (Plan 8).
     pub playback_speed: f64,
     pub rendered_frames: usize,
-    /// If a loop wrapped mid-block, the output frame index where the new generation starts.
+    /// If a loop wrapped, the output frame index where the new generation starts. It is
+    /// `rendered_frames` when a pass ended with this block, and 0 when no pass ended: the
+    /// position was already past the loop, after a seek or when the loop was set.
     pub loop_split_frame: Option<usize>,
     /// Song timeline position (seconds) of the loop boundary when `looped_in_block` is true.
     pub loop_end_song_sec: Option<f64>,
@@ -746,6 +748,19 @@ impl TransportEngine {
                 (out_stereo[f * 2 + 1] + self.scratch_out_r[f] * vol).clamp(-1.0, 1.0);
         }
 
+        // A pass that ends with this block is reported by it (Plan 28): the next block has
+        // no frame of that pass left to mark.
+        if let Some(loop_reg) = self.loop_region
+            && loop_reg.enabled
+            && self.position_frame_f64 >= loop_reg.end_frame as f64
+        {
+            loop_end_song_sec = Some(loop_reg.end_sec());
+            self.position_frame_f64 = loop_reg.start_frame as f64;
+            looped_in_block = true;
+            loop_split_frame.get_or_insert(out_frames);
+            self.bump_generation();
+        }
+
         TransportBlockMeta {
             start_generation_id,
             generation_id: self.generation_id,
@@ -1101,5 +1116,94 @@ mod tests {
         assert_eq!(meta.generation_id, gen_before + 1);
         let split = meta.loop_split_frame.expect("mid-block split frame");
         assert!(split > 0 && split < 1024);
+    }
+
+    /// Blocks of one frame put every end of a pass on the end of a block.
+    #[test]
+    fn a_pass_ending_with_a_block_is_reported_by_that_block() {
+        for (src_sr, speed) in [(48_000, 1.0), (44_100, 1.0), (48_000, 0.7)] {
+            let mut eng = TransportEngine::new();
+            eng.load_source(AudioSource::from_mono(src_sr, &vec![0.1_f32; 4_000]));
+            eng.set_loop_region(Some(LoopRegion {
+                start_frame: 1_000,
+                end_frame: 1_300,
+                sample_rate_hz: src_sr,
+                enabled: true,
+            }));
+            eng.set_playback_speed(speed);
+            eng.play(48_000);
+
+            let mut buf = [0.0_f32; 2];
+            let mut passes = 0;
+            for _ in 0..2_000 {
+                let before = eng.generation_id();
+                let meta = eng.render_block(&mut buf, 48_000);
+                assert_eq!(meta.start_generation_id, before);
+                assert_eq!(meta.generation_id, eng.generation_id());
+                if meta.looped_in_block {
+                    passes += 1;
+                    assert_eq!(meta.loop_split_frame, Some(meta.rendered_frames));
+                    assert_eq!(meta.generation_id, before + 1);
+                    assert_eq!(meta.loop_end_song_sec, Some(1_300.0 / f64::from(src_sr)));
+                    assert_eq!(meta.end_song_sec, 1_000.0 / f64::from(src_sr));
+                } else {
+                    assert_eq!(meta.generation_id, before);
+                }
+            }
+            let frames_per_pass = (300.0 * 48_000.0 / f64::from(src_sr) / speed).ceil() as usize;
+            assert_eq!(passes, 2_000 / frames_per_pass, "{src_sr} Hz at {speed}");
+        }
+    }
+
+    /// The pitch shifter is emptied after the last block of a pass, not before it.
+    #[test]
+    fn a_pass_ending_with_a_block_sounds_the_same_to_its_end() {
+        let render = |enabled, blocks: usize| {
+            let mono: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+            let mut eng = TransportEngine::new();
+            eng.load_source(AudioSource::from_mono(48_000, &mono));
+            eng.set_loop_region(Some(LoopRegion {
+                start_frame: 0,
+                end_frame: 10 * 256, // ten blocks at half speed
+                sample_rate_hz: 48_000,
+                enabled,
+            }));
+            eng.set_playback_speed(0.5);
+            eng.play(48_000);
+            let mut out = Vec::new();
+            for _ in 0..blocks {
+                let mut buf = [0.0_f32; 1_024];
+                let meta = eng.render_block(&mut buf, 48_000);
+                assert!(enabled || !meta.looped_in_block, "the loop is off");
+                out.extend(buf);
+            }
+            out
+        };
+        let once = render(false, 10);
+        assert!(once[9 * 1_024..].iter().any(|s| s.abs() > 0.1));
+        let twice = render(true, 20);
+        assert_eq!(twice[..10 * 1_024], once, "first pass");
+        assert_eq!(
+            twice[10 * 1_024..],
+            once,
+            "nothing left over from the first pass"
+        );
+    }
+
+    /// In a loop shorter than a block, the first end in the block is the one reported.
+    #[test]
+    fn the_first_of_several_ends_in_a_block_is_reported() {
+        let mut eng = TransportEngine::new();
+        eng.load_source(AudioSource::from_mono(48_000, &[0.1_f32; 4_000]));
+        eng.set_loop_region(Some(LoopRegion {
+            start_frame: 0,
+            end_frame: 256,
+            sample_rate_hz: 48_000,
+            enabled: true,
+        }));
+        eng.play(48_000);
+        let meta = eng.render_block(&mut [0.0_f32; 1_024], 48_000);
+        assert_eq!(meta.loop_split_frame, Some(256));
+        assert_eq!(meta.generation_id, meta.start_generation_id + 2);
     }
 }
