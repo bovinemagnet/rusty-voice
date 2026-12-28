@@ -1633,6 +1633,10 @@ fn stopping_again_or_after_a_seek_does_not_move_the_song() {
             latest_telemetry(&events).unwrap().position_sec
         };
         let first = position_after(&mut core, vec![AudioCommand::Pause]);
+        // The pitch shifter, used only when slowed, held back 1,536 samples.
+        let held_back = if speed < 1.0 { 1_536.0 } else { 0.0 };
+        let heard_sec = (100.0 * 256.0 - held_back) * speed / 48_000.0;
+        assert!((first - heard_sec).abs() < 1e-9, "{first}, not {heard_sec}");
         let lost = AudioCommand::SimulateDeviceLoss("x".into());
         let chosen = AudioCommand::SelectOutputDevice { device_id: None };
         let again = position_after(&mut core, vec![AudioCommand::Pause, lost, chosen]);
@@ -1664,7 +1668,14 @@ fn a_song_stopped_in_the_count_in_starts_where_it_would_have() {
 #[test]
 fn a_stopped_loop_goes_on_in_the_same_pass() {
     // Loops of 2,400 samples end within a block, those of 2,560 with one.
-    for (length, blocks) in [(2_400, 27), (2_400, 30), (2_560, 25), (2_560, 30)] {
+    for (length, blocks, from) in [
+        (2_400, 27, 0),
+        (2_400, 30, 0),
+        (2_560, 25, 0),
+        (2_560, 30, 0),
+        // Started late in the loop, then heard from its start.
+        (2_400, 6, 1_200),
+    ] {
         let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
         let start = 48_000;
         let region = LoopRegion {
@@ -1673,7 +1684,10 @@ fn a_stopped_loop_goes_on_in_the_same_pass() {
             sample_rate_hz: 48_000,
             enabled: true,
         };
-        let setup = vec![AudioCommand::SetLoopRegion(Some(region))];
+        let setup = vec![
+            AudioCommand::SetLoopRegion(Some(region)),
+            AudioCommand::SeekSeconds((start + from) as f64 / 48_000.0),
+        ];
         let (mut core, before) = playing_for(&ctrl, setup, numbered_source(48_000), blocks);
         core.handle_command(AudioCommand::Pause, &mut Vec::new());
         let after = play_on(&ctrl, &mut core, 2);
