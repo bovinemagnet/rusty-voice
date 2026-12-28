@@ -2281,11 +2281,18 @@ impl AppController {
         let item = self.track_items.iter().find(|i| i.track.id == *id);
         let track = item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title));
         let edits = match review.existing_user_edited_count {
-            0 => format!("{track} has deleted notes, which merging may bring back."),
+            0 => format!("{track} has deleted notes."),
             count => format!("{track} has {count} user-edited target(s)."),
         };
+        let left_out = match review.left_out_count {
+            0 => String::new(),
+            count => format!(
+                " Merging leaves out {} where you removed some.",
+                counted(count, "new note")
+            ),
+        };
         Some(format!(
-            "{edits} Choose how to apply the new automatic analysis:"
+            "{edits}{left_out} Choose how to apply the new automatic analysis:"
         ))
     }
 
@@ -2378,13 +2385,21 @@ impl AppController {
         track_id: &str,
         new_notes: &[NoteEvent],
     ) -> Result<Option<ReanalysisReview>, DbError> {
-        let melody = match self.unsaved_corrections(track_id) {
-            Some(ed) => Some(ed.commit_revision("", None, String::new())),
-            None => self.db.get_latest_melody_revision(track_id)?,
+        let (melody, old_notes) = match self.unsaved_corrections(track_id) {
+            Some(ed) => (
+                ed.commit_revision("", None, String::new()),
+                ed.automatic_notes().to_vec(),
+            ),
+            None => match self.db.get_latest_melody_revision(track_id)? {
+                Some(rev) if rev.user_modified => {
+                    let old_notes = self.db.get_analysis_notes(&rev.analysis_id)?;
+                    (rev, old_notes)
+                }
+                _ => return Ok(None),
+            },
         };
-        Ok(melody
-            .map(|rev| ReanalysisReview::prepare(&rev, new_notes.to_vec()))
-            .filter(|review| review.requires_user_confirmation))
+        let review = ReanalysisReview::prepare(&melody, &old_notes, new_notes.to_vec());
+        Ok(review.requires_user_confirmation.then_some(review))
     }
 
     /// Asks about the next analysis waiting for the singer to choose between it and their

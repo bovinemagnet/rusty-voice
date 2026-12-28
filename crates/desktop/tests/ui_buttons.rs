@@ -532,6 +532,23 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Save Edits");
     wait_visible(d, "▶ Play (Space)");
     assert_eq!(d.evidence().unwrap().approved_notes, 0);
+
+    // 11. A deleted note stays deleted when the track is analysed again (Plan 26).
+    click(d, "Edit Melody (ANA-04)");
+    click_containing(d, "Note #1 ");
+    click(d, "Delete Note");
+    assert!(!has_visible(d, "Note #1 "));
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Library");
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Merging leaves out 1 new note where you removed some.");
+    d.pump_frame();
+    click(d, "Keep My Edits + Merge New Regions");
+    assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+    click(d, "Practice");
+    click(d, "Edit Melody (ANA-04)");
+    wait_visible(d, "Insert Note at Playhead (A3, 1.0s)");
+    assert!(!has_visible(d, "Note #1 "), "the note came back");
 }
 
 /// Whether macOS would be told to wait if it asked the app to quit now (Plan 25).

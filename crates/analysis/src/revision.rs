@@ -352,20 +352,58 @@ pub fn separate_note_ids(notes: &mut [NoteEvent]) {
     }
 }
 
+/// Where the analysis has a note and the melody made from it has none, which is what the
+/// singer removed. Compared by time, as every analysis numbers its notes from 1.
+fn removed_spans(auto_notes: &[NoteEvent], melody: &[NoteEvent]) -> Vec<(f64, f64)> {
+    let mut spans: Vec<(f64, f64)> = auto_notes
+        .iter()
+        .map(|n| (n.start_sec, n.end_sec))
+        .collect();
+    for note in melody {
+        spans = spans
+            .into_iter()
+            .flat_map(|(start, end)| {
+                [
+                    (start, end.min(note.start_sec)),
+                    (start.max(note.end_sec), end),
+                ]
+            })
+            .filter(|(start, end)| end > start)
+            .collect();
+    }
+    spans
+}
+
+/// Whether more than half of `note` lies in `spans`.
+fn mostly_in(note: &NoteEvent, spans: &[(f64, f64)]) -> bool {
+    let inside: f64 = spans
+        .iter()
+        .map(|(start, end)| (end.min(note.end_sec) - start.max(note.start_sec)).max(0.0))
+        .sum();
+    inside * 2.0 > note.end_sec - note.start_sec
+}
+
 /// Review structure presented before reanalysis replaces user-corrected targets (ANA-04).
 #[derive(Debug, Clone)]
 pub struct ReanalysisReview {
     pub existing_user_edited_count: usize,
     pub proposed_automatic_notes: Vec<NoteEvent>,
     pub merged_preserving_user_edits: Vec<NoteEvent>,
+    /// New notes left out of the merge because the singer removed what was there.
+    pub left_out_count: usize,
     pub requires_user_confirmation: bool,
 }
 
 impl ReanalysisReview {
     /// Compares a fresh automatic reanalysis against an existing user-edited revision
-    /// so user corrections are never silently overwritten.
+    /// so user corrections are never silently overwritten. `old_auto_notes` are those of the
+    /// analysis that the revision corrects, and show what was removed from it.
     #[must_use]
-    pub fn prepare(existing_revision: &MelodyRevision, new_auto_notes: Vec<NoteEvent>) -> Self {
+    pub fn prepare(
+        existing_revision: &MelodyRevision,
+        old_auto_notes: &[NoteEvent],
+        new_auto_notes: Vec<NoteEvent>,
+    ) -> Self {
         let user_edited: Vec<NoteEvent> = existing_revision
             .notes
             .iter()
@@ -377,7 +415,8 @@ impl ReanalysisReview {
         // Deleting notes is a correction too, but leaves none to count.
         let requires_user_confirmation = existing_revision.user_modified;
 
-        // Build a merged candidate keeping user-edited time spans and taking new auto notes elsewhere.
+        // Build a merged candidate keeping user-edited time spans and taking new auto notes
+        // elsewhere, but not where the singer removed what was there.
         let mut merged: Vec<NoteEvent> = new_auto_notes
             .iter()
             .filter(|auto| {
@@ -387,6 +426,10 @@ impl ReanalysisReview {
             })
             .cloned()
             .collect();
+        let new_count = merged.len();
+        let removed = removed_spans(old_auto_notes, &existing_revision.notes);
+        merged.retain(|auto| !mostly_in(auto, &removed));
+        let left_out_count = new_count - merged.len();
         // New notes come first and keep their IDs, so they still equal the analysis.
         merged.extend(user_edited);
         separate_note_ids(&mut merged);
@@ -396,6 +439,7 @@ impl ReanalysisReview {
             existing_user_edited_count,
             proposed_automatic_notes: new_auto_notes,
             merged_preserving_user_edits: merged,
+            left_out_count,
             requires_user_confirmation,
         }
     }
@@ -453,6 +497,7 @@ mod tests {
         let rev = ed.commit_revision("ana-1", None, "2026-12-15T00:00:00Z".into());
         let review = ReanalysisReview::prepare(
             &rev,
+            &auto,
             vec![
                 NoteEvent::new(10, 1.0, 2.0, 48_000, 56.0, ConfidenceClass::Reliable, 0.9),
                 NoteEvent::new(11, 4.0, 5.0, 48_000, 60.0, ConfidenceClass::Reliable, 0.9),
@@ -515,11 +560,12 @@ mod tests {
             NoteEvent::new(id, start, end, 48_000, 57.0, ConfidenceClass::Reliable, 0.9)
         };
         let auto = vec![note(1, 0.0, 1.0), note(2, 2.0, 3.0)];
-        let mut ed = MelodyEditor::new(auto.clone(), auto);
+        let mut ed = MelodyEditor::new(auto.clone(), auto.clone());
         assert!(ed.move_note_pitch(2, 60.0));
         let rev = ed.commit_revision("ana-1", None, String::new());
         let new = vec![note(1, 0.0, 0.4), note(2, 0.5, 1.0), note(3, 4.0, 5.0)];
-        let merged = ReanalysisReview::prepare(&rev, new.clone()).merged_preserving_user_edits;
+        let merged =
+            ReanalysisReview::prepare(&rev, &auto, new.clone()).merged_preserving_user_edits;
         let ids: Vec<u64> = merged.iter().map(|n| n.id).collect();
         // The new notes still equal the analysis; the corrected one is renumbered.
         assert_eq!(ids, [1, 2, 4, 3]);
@@ -527,8 +573,98 @@ mod tests {
 
         // With no corrections there is nothing to clash with, so nothing is changed.
         let plain = MelodyRevision::initial("ana-1", vec![note(1, 0.0, 1.0)], String::new());
-        let merged = ReanalysisReview::prepare(&plain, new.clone()).merged_preserving_user_edits;
+        let merged = ReanalysisReview::prepare(&plain, &plain.notes, new.clone())
+            .merged_preserving_user_edits;
         assert_eq!(merged, new);
+    }
+
+    fn analysed(times: &[(f64, f64)]) -> Vec<NoteEvent> {
+        (1..)
+            .zip(times)
+            .map(|(id, &(start, end))| {
+                NoteEvent::new(id, start, end, 48_000, 57.0, ConfidenceClass::Reliable, 0.9)
+            })
+            .collect()
+    }
+
+    /// Merges new notes at `new` into the edited melody: the times left, and how many of
+    /// the new notes were left out.
+    fn merge(ed: &MelodyEditor, new: &[(f64, f64)]) -> (Vec<(f64, f64)>, usize) {
+        let rev = ed.commit_revision("ana-1", None, String::new());
+        let review = ReanalysisReview::prepare(&rev, ed.automatic_notes(), analysed(new));
+        let merged = MelodyEditor::new(Vec::new(), review.merged_preserving_user_edits);
+        (times(&merged), review.left_out_count)
+    }
+
+    #[test]
+    fn merging_leaves_out_notes_where_one_was_deleted() {
+        let auto = analysed(&[(0.0, 1.0), (2.0, 3.0), (4.0, 5.0)]);
+        let mut ed = MelodyEditor::new(auto.clone(), auto);
+        assert!(ed.delete_note(2));
+        let gone = |new: &[(f64, f64)]| assert_eq!(merge(&ed, new), (vec![], new.len()), "{new:?}");
+        gone(&[(2.0, 3.0)]);
+        gone(&[(2.1, 2.9)]);
+        gone(&[(2.0, 2.4), (2.5, 3.0)]);
+        // Mostly where the deleted note was.
+        gone(&[(2.0, 3.6)]);
+
+        let kept = |new: &[(f64, f64)]| assert_eq!(merge(&ed, new), (new.to_vec(), 0), "{new:?}");
+        kept(&[(0.0, 1.0), (4.0, 5.0)]);
+        // Only touching it, or no more than half where it was.
+        kept(&[(1.0, 2.0), (3.0, 4.0)]);
+        kept(&[(2.5, 3.5)]);
+        // Where nothing was found before.
+        kept(&[(6.0, 7.0)]);
+    }
+
+    /// Time that the singer cleared in another way stays clear too.
+    #[test]
+    fn merging_leaves_out_notes_where_one_was_shortened_moved_or_replaced() {
+        let auto = analysed(&[(0.0, 1.0), (4.0, 6.0)]);
+        let edited = |edit: &dyn Fn(&mut MelodyEditor)| {
+            let mut ed = MelodyEditor::new(auto.clone(), auto.clone());
+            edit(&mut ed);
+            ed
+        };
+        let shortened = edited(&|ed| assert!(ed.adjust_note_bounds(2, 4.0, 5.0)));
+        assert_eq!(merge(&shortened, &[(5.2, 6.0)]), (vec![(4.0, 5.0)], 1));
+        // The corrected note already stands for this one.
+        assert_eq!(merge(&shortened, &[(4.0, 6.0)]), (vec![(4.0, 5.0)], 0));
+
+        let moved = edited(&|ed| assert!(ed.start_at(10.0)));
+        let there = vec![(10.0, 11.0), (14.0, 16.0)];
+        assert_eq!(merge(&moved, &[(0.0, 1.0), (4.0, 6.0)]), (there, 2));
+
+        let imported = edited(&|ed| {
+            let note = MidiNote {
+                start_sec: 0.0,
+                end_sec: 1.0,
+                midi: 60,
+            };
+            ed.replace_notes(&[note], 48_000);
+        });
+        assert_eq!(
+            merge(&imported, &[(4.0, 6.0), (7.0, 8.0)]),
+            (vec![(0.0, 1.0), (7.0, 8.0)], 1)
+        );
+    }
+
+    /// Every analysis numbers its notes from 1, so the singer's own note may have the ID
+    /// of the one left out.
+    #[test]
+    fn a_deleted_note_stays_deleted_through_later_merges() {
+        let auto = analysed(&[(4.0, 5.0)]);
+        let mut ed = MelodyEditor::new(auto.clone(), auto);
+        assert!(ed.delete_note(1));
+        assert_eq!(ed.insert_note(0.0, 1.0, 48_000, 60.0), Some(2));
+        let new = analysed(&[(2.0, 3.0), (4.0, 5.0)]);
+        for _ in 0..3 {
+            let rev = ed.commit_revision("ana-1", None, String::new());
+            let review = ReanalysisReview::prepare(&rev, ed.automatic_notes(), new.clone());
+            ed = MelodyEditor::new(new.clone(), review.merged_preserving_user_edits);
+            assert_eq!(times(&ed), [(0.0, 1.0), (2.0, 3.0)]);
+            assert_eq!(review.left_out_count, 1);
+        }
     }
 
     #[test]
