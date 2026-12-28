@@ -1057,6 +1057,12 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 }
             }
 
+            // The song moved to another generation without finishing a pass: a loop was set
+            // behind it. What is sung now belongs to the new one (Plan 28).
+            if self.pending_loop_completion.is_none() {
+                self.presented_generation_id = ev.generation_id;
+            }
+
             // Defer loop completion until captured samples covering the end of this loop
             // (plus total calibration/algorithmic latency) have been processed.
             if (ev.flags & OUTPUT_FLAG_LOOP_END) != 0 && self.pending_loop_completion.is_none() {
