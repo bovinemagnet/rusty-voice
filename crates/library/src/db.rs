@@ -917,7 +917,11 @@ impl LibraryDb {
         let (notes, user_modified) = match mode {
             ReanalysisPublishMode::MergePreservingUserEdits => {
                 if let Some(ref existing) = existing_rev {
-                    let review = ReanalysisReview::prepare(existing, pending.result.notes.clone());
+                    let review = ReanalysisReview::prepare(
+                        existing,
+                        &self.get_analysis_notes(&existing.analysis_id)?,
+                        pending.result.notes.clone(),
+                    );
                     let notes = review.merged_preserving_user_edits;
                     let user_modified = notes != pending.result.notes;
                     (notes, user_modified)
@@ -1004,6 +1008,17 @@ impl LibraryDb {
             stem_cache_path: stem_path,
             created_at_utc: created,
         }))
+    }
+
+    /// The notes an analysis found, before any corrections.
+    pub fn get_analysis_notes(&self, analysis_id: &str) -> Result<Vec<NoteEvent>, DbError> {
+        let json: String = self.conn.query_row(
+            "SELECT result_json FROM analyses WHERE id = ?1",
+            params![analysis_id],
+            |r| r.get(0),
+        )?;
+        let result: AnalysisResult = serde_json::from_str(&json)?;
+        Ok(result.notes)
     }
 
     pub fn save_melody_revision(

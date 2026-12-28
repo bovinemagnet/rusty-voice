@@ -3913,9 +3913,10 @@ fn replacing_drops_unsaved_edits_once_chosen() {
     assert_eq!(after.parent_revision_id, Some(before.id));
 }
 
-/// A deleted note leaves nothing behind to count, but is a correction all the same.
+/// A deleted note leaves nothing behind to count, but is a correction all the same. It
+/// stays deleted however often the track is analysed again (Plan 26).
 #[test]
-fn a_deleted_note_is_asked_about_too() {
+fn a_deleted_note_is_asked_about_and_stays_deleted() {
     for save in [false, true] {
         let mut h = TestHarness::new();
         open_practice_track(&mut h);
@@ -3924,20 +3925,45 @@ fn a_deleted_note_is_asked_about_too() {
             h.ctrl.save_current_melody_revision();
         }
         finish_reanalysis(&mut h);
-        assert_eq!(targets(&h), [], "saved: {save}");
         let title = h.ctrl.loaded_track.as_ref().unwrap().title.clone();
-        assert_eq!(
-            h.ctrl.review_prompt(),
-            Some(format!(
-                "\"{title}\" has deleted notes, which merging may bring back. Choose how to apply the new automatic analysis:"
-            ))
-        );
-        // Nothing of the singer's is left after this, so the next one need not ask.
-        h.ctrl.accept_reanalysis_merge();
-        assert_eq!(targets(&h), [REANALYSED]);
-        finish_reanalysis(&mut h);
-        assert_eq!(asked_about(&h), None);
+        let id = loaded_id(&h);
+        for _ in 0..2 {
+            assert_eq!(targets(&h), [], "saved: {save}");
+            assert_eq!(
+                h.ctrl.review_prompt(),
+                Some(format!(
+                    "\"{title}\" has deleted notes. Merging leaves out 1 new note where you removed some. Choose how to apply the new automatic analysis:"
+                ))
+            );
+            h.ctrl.accept_reanalysis_merge();
+            assert_eq!(targets(&h), [], "saved: {save}");
+            assert!(stored_revision(&h, &id).user_modified);
+            finish_reanalysis(&mut h);
+        }
+        h.ctrl.accept_reanalysis_replace();
+        assert_eq!(targets(&h), [REANALYSED], "still there to be chosen");
     }
+}
+
+/// Leaving out new notes is no reason to lose the others, or to claim that some were.
+#[test]
+fn a_merge_adds_new_notes_beside_a_deleted_one() {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, 0.2, 1.0);
+    assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+    insert_note(&mut h);
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, &[(1.2, 1.5)]);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(prompt.contains("has 1 user-edited target(s). Choose"));
+
+    finish_reanalysis_with(&mut h, &[(0.2, 0.5), (0.6, 1.0), (1.2, 1.5)]);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(prompt.contains(
+        "has 1 user-edited target(s). Merging leaves out 2 new notes where you removed some."
+    ));
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [(55.0, 1.2, 1.5), ADDED]);
 }
 
 /// Answering about one track must not settle another whose edits are on screen.

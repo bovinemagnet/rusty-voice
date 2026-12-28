@@ -1,6 +1,6 @@
 # Plan 25 — Ask before quitting on macOS drops melody edits
 
-Status (28 December 2026): implemented on `fix/ask-before-quitting-macos`. The hook is tested in a real `NSApplication`, and refuses to quit in both real apps; the question itself has not been seen in a real window. Requirement: ANA-04. Depends on Plan 24.
+Status (28 December 2026): merged (PR #19). The hook is tested in a real `NSApplication`, and refuses to quit in both real apps; the question itself has not been seen in a real window. Requirement: ANA-04. Depends on Plan 24.
 
 **Goal:** Cmd+Q, `Quit` in the menu or the Dock, and logging out never drop unsaved melody edits until the singer has chosen.
 
