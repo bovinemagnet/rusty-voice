@@ -500,6 +500,10 @@ pub struct AudioWorkerCore<B: AudioBackend> {
 
     /// Presentation state driven strictly by consumed output callback events.
     presented_position_sec: f64,
+    /// Song time just after the last frame presented, where a stopped song goes on (Plan 27).
+    presented_until_sec: f64,
+    /// Where the song was last started, stopped or moved to.
+    started_from_sec: f64,
     presented_generation_id: u64,
     anchored_generation_id: Option<u64>,
     last_capture_frame: i64,
@@ -557,6 +561,8 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             timing_model,
             manual_offset_sec: 0.0,
             presented_position_sec: 0.0,
+            presented_until_sec: 0.0,
+            started_from_sec: 0.0,
             presented_generation_id: 1,
             anchored_generation_id: None,
             last_capture_frame: 0,
@@ -617,8 +623,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 self.shared
                     .monitoring_enabled
                     .store(false, Ordering::Release);
-                self.transport.pause();
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.stop_where_heard();
                 drop(self.active_output.take());
                 let (new_mon_prod, new_mon_cons) = RingBuffer::<MonitorSample>::new(16_384);
                 self.mon_prod = new_mon_prod;
@@ -667,8 +672,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             }
             AudioCommand::LoadSource(src) => {
                 self.transport.load_source(src);
-                self.presented_position_sec = 0.0;
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.start_from_transport_position();
                 self.rebuild_timing();
             }
             AudioCommand::Play => {
@@ -677,18 +681,14 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     .as_ref()
                     .map_or(48_000, |o| o.sample_rate_hz);
                 self.transport.play(out_sr);
-                self.presented_position_sec = self.transport.position_sec();
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.start_from_transport_position();
             }
             AudioCommand::Pause => {
-                self.transport.pause();
-                // Flush queued playback audio so paused transport does not keep playing buffered frames.
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.stop_where_heard();
             }
             AudioCommand::SeekSeconds(sec) => {
                 self.transport.seek_seconds(sec);
-                self.presented_position_sec = self.transport.position_sec();
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.start_from_transport_position();
             }
             AudioCommand::RestartPhrase => {
                 let out_sr = self
@@ -696,8 +696,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     .as_ref()
                     .map_or(48_000, |o| o.sample_rate_hz);
                 self.transport.restart_phrase(out_sr);
-                self.presented_position_sec = self.transport.position_sec();
-                self.flush_for_discontinuity(self.transport.generation_id());
+                self.start_from_transport_position();
             }
             AudioCommand::SetLoopRegion(region) => {
                 self.transport.set_loop_region(region);
@@ -729,8 +728,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     if !self.transport.is_count_in_active() {
                         self.transport.seek_seconds(self.presented_position_sec);
                     }
-                    self.presented_position_sec = self.transport.position_sec();
-                    self.flush_for_discontinuity(self.transport.generation_id());
+                    self.start_from_transport_position();
                 }
                 if let Some(m) = self.timing_model.as_mut() {
                     m.set_playback_speed(self.transport.playback_speed());
@@ -799,12 +797,11 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     self.active_output.as_ref().map(|o| o.sample_rate_hz),
                     self.active_input.as_ref().map(|i| i.sample_rate_hz),
                 ) {
-                    self.transport.pause();
+                    self.stop_where_heard();
                     self.shared
                         .monitoring_enabled
                         .store(false, Ordering::Release);
                     let probe_gen = self.transport.generation_id();
-                    self.flush_for_discontinuity(probe_gen);
                     let probe = generate_calibration_signal(out_sr);
                     let target_len = ((probe.samples.len() as f64 / f64::from(out_sr) + 0.30)
                         * f64::from(in_sr))
@@ -845,11 +842,10 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             self.last_overrun_count = overruns;
             if self.transport.is_playing() && self.transport.mode() != PracticeMode::ListenOnly {
                 let gen_id = self.presented_generation_id;
-                self.transport.pause();
+                self.stop_where_heard();
                 self.shared
                     .monitoring_enabled
                     .store(false, Ordering::Release);
-                self.flush_for_discontinuity(self.transport.generation_id());
                 events.push(AudioEvent::StreamDiscontinuity {
                     reason:
                         "Audio capture buffer overflowed; scoring paused and monitoring disabled."
@@ -893,6 +889,41 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         }
     }
 
+    /// Stops the song and moves it back to what was heard, as up to a full queue of it was
+    /// rendered ahead and is now discarded (Plan 27).
+    fn stop_where_heard(&mut self) {
+        // The latest reports still count, and would be ignored after the flush.
+        self.process_presentation_events();
+        // A loop heard to its end goes on from its start. Rounding could leave the position
+        // just short of the end, and play one more sample as a whole pass.
+        if let Some(l) = self.transport.loop_region().filter(|l| l.enabled)
+            && (self.presented_until_sec - l.end_sec()).abs() < 1e-5
+        {
+            self.presented_until_sec = l.start_sec();
+        }
+        // The pitch shifter holds back the last of what it was given, and forgets it here.
+        let held_back_sec = self.active_output.as_ref().map_or(0.0, |o| {
+            self.transport.pitch_shifter_delay_sec(o.sample_rate_hz)
+        }) * self.transport.playback_speed();
+        let mut heard_until_sec = self.presented_until_sec - held_back_sec;
+        // Not before where it started, or stopping again and again would move it back. After
+        // a loop has wrapped it may be, and `play` keeps it inside the loop.
+        if self.presented_until_sec >= self.started_from_sec {
+            heard_until_sec = heard_until_sec.max(self.started_from_sec);
+        }
+        self.transport.pause();
+        self.transport.seek_seconds(heard_until_sec);
+        self.start_from_transport_position();
+    }
+
+    /// Discards what was queued before the transport was started, stopped or moved.
+    fn start_from_transport_position(&mut self) {
+        self.presented_position_sec = self.transport.position_sec();
+        self.presented_until_sec = self.presented_position_sec;
+        self.started_from_sec = self.presented_position_sec;
+        self.flush_for_discontinuity(self.transport.generation_id());
+    }
+
     fn flush_for_discontinuity(&mut self, new_gen: u64) {
         self.presented_generation_id = new_gen;
         self.anchored_generation_id = None;
@@ -913,14 +944,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
     }
 
     fn handle_device_loss(&mut self, reason: String, events: &mut Vec<AudioEvent>) {
-        self.transport.pause();
+        self.stop_where_heard();
         self.shared
             .monitoring_enabled
             .store(false, Ordering::Release);
         drop(self.active_input.take());
         self.mic_status = MicStatus::Inactive;
         self.latest_pitch = None;
-        self.flush_for_discontinuity(self.transport.generation_id());
         events.push(AudioEvent::DeviceLost { reason });
     }
 
@@ -1001,6 +1031,11 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
 
             if (ev.flags & OUTPUT_FLAG_PLAYING) != 0 {
                 self.presented_position_sec = ev.song_sec;
+                self.presented_until_sec = ev.song_sec;
+                if (ev.flags & OUTPUT_FLAG_COUNT_IN) == 0 {
+                    self.presented_until_sec +=
+                        self.transport.playback_speed() / f64::from(out.sample_rate_hz.max(1));
+                }
             }
 
             // Anchor & drift-track strictly on actually presented (non-count-in) frames!

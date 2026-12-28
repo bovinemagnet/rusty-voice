@@ -1521,3 +1521,226 @@ fn a_calibration_for_256_frames_is_refused_when_the_size_is_unknown() {
     assert!(calibrated_after(Some(256)));
     assert!(!calibrated_after(None));
 }
+
+// ---- Plan 27: a stopped song goes on from what was heard ----
+
+/// 3 s in which every sample tells its own number: see [`heard`].
+fn numbered_source(sr: u32) -> AudioSource {
+    AudioSource::from_mono(sr, &numbered(0, sr as usize * 3))
+}
+
+/// The numbers of the source samples heard in one output block, without silence. Between
+/// two samples, when the rates differ, they are fractions.
+fn heard(ctrl: &FakeBackendControl) -> Vec<f64> {
+    let block = ctrl.run_output_callback(256, Some(0), Some(0));
+    let left = block.iter().step_by(2).filter(|s| **s != 0.0);
+    left.map(|s| f64::from(*s) * 1e6).collect()
+}
+
+/// A core that has played `source` for `blocks` output blocks, the last of which the
+/// worker has not looked at yet, with the queue full as in the app.
+fn playing_for(
+    ctrl: &FakeBackendControl,
+    setup: Vec<AudioCommand>,
+    source: AudioSource,
+    blocks: usize,
+) -> (AudioWorkerCore<FakeAudioBackend>, Vec<f64>) {
+    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::LoadSource(source), &mut events);
+    for cmd in [
+        AudioCommand::StartMicCapture,
+        AudioCommand::SetCountIn(false),
+        AudioCommand::SetMasterVolume(1.0),
+    ]
+    .into_iter()
+    .chain(setup)
+    .chain([AudioCommand::Play])
+    {
+        core.handle_command(cmd, &mut events);
+    }
+    let mut all = Vec::new();
+    for _ in 0..blocks {
+        core.step(&mut events, false);
+        all.extend(heard(ctrl));
+    }
+    (core, all)
+}
+
+/// Plays on and returns the samples heard in the next `blocks` output blocks.
+fn play_on(
+    ctrl: &FakeBackendControl,
+    core: &mut AudioWorkerCore<FakeAudioBackend>,
+    blocks: usize,
+) -> Vec<f64> {
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Play, &mut events);
+    let mut all = Vec::new();
+    for _ in 0..blocks {
+        core.step(&mut events, false);
+        all.extend(heard(ctrl));
+    }
+    all
+}
+
+/// What is heard after a stop starts one step after what was heard before it.
+fn assert_goes_on(name: &str, before: &[f64], after: &[f64], step: f64) {
+    let skipped = after[0] - before.last().unwrap() - step;
+    assert!(skipped.abs() < 0.1, "{name}: {skipped} samples skipped");
+}
+
+#[test]
+fn a_stopped_song_goes_on_with_the_next_sample() {
+    for how in STOPS {
+        for rate in [48_000, 44_100] {
+            let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+            let (mut core, before) = playing_for(&ctrl, vec![], numbered_source(rate), 100);
+            stop_playback(how, &ctrl, &mut core);
+            let after = play_on(&ctrl, &mut core, 4);
+            assert_goes_on(how, &before, &after, f64::from(rate) / 48_000.0);
+        }
+    }
+}
+
+/// The last fifth of a second is queued when the song itself has already ended.
+#[test]
+fn a_song_stopped_just_before_its_end_still_plays_the_rest() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let source = AudioSource::from_mono(48_000, &numbered(0, 24_000));
+    let (mut core, before) = playing_for(&ctrl, vec![], source, 80);
+    let mut events = Vec::new();
+    core.step(&mut events, true);
+    assert!(!latest_telemetry(&events).unwrap().playing, "all is queued");
+    core.handle_command(AudioCommand::Pause, &mut events);
+    let after = play_on(&ctrl, &mut core, 40);
+    assert_goes_on("near the end", &before, &after, 1.0);
+    assert_eq!(after.last().unwrap().round(), 23_999.0);
+}
+
+/// Losing a device and choosing another stops the song twice.
+#[test]
+fn stopping_again_or_after_a_seek_does_not_move_the_song() {
+    for speed in [1.0, 0.7] {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let setup = vec![AudioCommand::SetPlaybackSpeed(speed)];
+        let (mut core, _) = playing_for(&ctrl, setup, numbered_source(48_000), 100);
+        let position_after = |core: &mut AudioWorkerCore<_>, cmds: Vec<AudioCommand>| {
+            let mut events = Vec::new();
+            for cmd in cmds {
+                core.handle_command(cmd, &mut events);
+            }
+            core.step(&mut events, true);
+            latest_telemetry(&events).unwrap().position_sec
+        };
+        let first = position_after(&mut core, vec![AudioCommand::Pause]);
+        // The pitch shifter, used only when slowed, held back 1,536 samples.
+        let held_back = if speed < 1.0 { 1_536.0 } else { 0.0 };
+        let heard_sec = (100.0 * 256.0 - held_back) * speed / 48_000.0;
+        assert!((first - heard_sec).abs() < 1e-9, "{first}, not {heard_sec}");
+        let lost = AudioCommand::SimulateDeviceLoss("x".into());
+        let chosen = AudioCommand::SelectOutputDevice { device_id: None };
+        let again = position_after(&mut core, vec![AudioCommand::Pause, lost, chosen]);
+        assert_eq!(again, first, "stopped again, speed {speed}");
+        let played = position_after(&mut core, vec![AudioCommand::Play, AudioCommand::Pause]);
+        assert_eq!(played, first, "nothing heard in between, speed {speed}");
+        let moved = vec![AudioCommand::SeekSeconds(1.5), AudioCommand::Pause];
+        assert_eq!(position_after(&mut core, moved), 1.5, "speed {speed}");
+    }
+}
+
+/// Song audio is queued behind the clicks, so stopping must not skip that either.
+#[test]
+fn a_song_stopped_in_the_count_in_starts_where_it_would_have() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let setup = vec![
+        AudioCommand::SeekSeconds(1.0),
+        AudioCommand::SetCountIn(true),
+    ];
+    // 2 s are 375 blocks; the queue holds 36 more.
+    let (mut core, _) = playing_for(&ctrl, setup, numbered_source(48_000), 370);
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
+    assert_eq!(play_on(&ctrl, &mut core, 2)[0].round(), 48_000.0);
+}
+
+/// The queue holds later passes, and the last sample heard may be the loop's last.
+#[test]
+fn a_stopped_loop_goes_on_in_the_same_pass() {
+    // Loops of 2,400 samples end within a block, those of 2,560 with one.
+    for (length, blocks, from) in [
+        (2_400, 27, 0),
+        (2_400, 30, 0),
+        (2_560, 25, 0),
+        (2_560, 30, 0),
+        // Started late in the loop, then heard from its start.
+        (2_400, 6, 1_200),
+    ] {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let start = 48_000;
+        let region = LoopRegion {
+            start_frame: start,
+            end_frame: start + length,
+            sample_rate_hz: 48_000,
+            enabled: true,
+        };
+        let setup = vec![
+            AudioCommand::SetLoopRegion(Some(region)),
+            AudioCommand::SeekSeconds((start + from) as f64 / 48_000.0),
+        ];
+        let (mut core, before) = playing_for(&ctrl, setup, numbered_source(48_000), blocks);
+        core.handle_command(AudioCommand::Pause, &mut Vec::new());
+        let after = play_on(&ctrl, &mut core, 2);
+        let last = before.last().unwrap().round() as i64;
+        let next = (last + 1 - start) % length + start;
+        assert_eq!(
+            after[0].round() as i64,
+            next,
+            "{length} samples, {blocks} blocks"
+        );
+    }
+}
+
+/// A loop that is switched off has no say in where the song goes on.
+#[test]
+fn a_song_stopped_where_a_disabled_loop_ends_goes_on_past_it() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let region = LoopRegion {
+        start_frame: 1_000,
+        end_frame: 100 * 256,
+        sample_rate_hz: 48_000,
+        enabled: false,
+    };
+    let setup = vec![AudioCommand::SetLoopRegion(Some(region))];
+    let (mut core, before) = playing_for(&ctrl, setup, numbered_source(48_000), 100);
+    core.handle_command(AudioCommand::Pause, &mut Vec::new());
+    let after = play_on(&ctrl, &mut core, 2);
+    assert_goes_on("disabled loop", &before, &after, 1.0);
+}
+
+/// The pitch shifter holds back about 32 ms, which it forgets when the song stops.
+#[test]
+fn slowed_song_audio_held_back_by_the_pitch_shifter_is_heard_after_a_pause() {
+    let sr = 48_000_usize;
+    let peak = |block: &[f32]| block.iter().fold(0.0_f32, |max, s| max.max(s.abs()));
+    // Where the song is when it stops, and with it a burst that has not come out yet.
+    let blocks = 100;
+    let stops_at = (blocks as f64 * 256.0 * 0.7) as usize;
+    let mut mono = vec![0.0; sr];
+    let burst = sine(440.0, 48_000, 0, 480);
+    mono[stops_at - 520..stops_at - 40].copy_from_slice(&burst);
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let setup = vec![AudioCommand::SetPlaybackSpeed(0.7)];
+    let source = AudioSource::from_mono(48_000, &mono);
+    let (mut core, before) = playing_for(&ctrl, setup, source, blocks);
+    assert!(before.iter().all(|n| n.abs() < 20_000.0), "heard too early");
+    let mut events = Vec::new();
+    core.handle_command(AudioCommand::Pause, &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    let mut loudest = 0.0_f32;
+    for _ in 0..40 {
+        core.step(&mut events, false);
+        loudest = loudest.max(peak(&ctrl.run_output_callback(256, Some(0), Some(0))));
+    }
+    assert!(loudest > 0.1, "the burst was lost, loudest {loudest}");
+}

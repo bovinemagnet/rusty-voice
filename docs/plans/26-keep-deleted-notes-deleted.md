@@ -1,6 +1,6 @@
 # Plan 26 — Keep deleted notes deleted when merging
 
-Status (28 December 2026): implemented on `fix/keep-deleted-notes-deleted`, headless-tested only. Requirement: ANA-04. Depends on Plans 21 and 22.
+Status (28 December 2026): merged (PR #20), headless-tested only. Requirement: ANA-04. Depends on Plans 21 and 22.
 
 **Goal:** After a new analysis, `Keep My Edits + Merge New Regions` does not bring back what the singer removed.
 

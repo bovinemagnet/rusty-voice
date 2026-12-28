@@ -132,7 +132,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 7.12 | On macOS, quit with nothing unsaved | The app ends at once |
 | 7.13 | On macOS, change a note, then log out | The app asks, and logging out stops |
 
-## 8. Audio after a pause or a device change (Plan 15)
+## 8. Audio after a pause or a device change (Plans 15 and 27)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -140,6 +140,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.2 | Turn on `Record Takes`, record an attempt, pause, then `Play Take` | The recording is heard |
 | 8.3 | Change the output, then `Play Test Tone (440 Hz)` | The tone comes from the new output |
 | 8.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
+| 8.5 | Pause in the middle of a word, then `Play`. Repeat a few times | The word goes on, and nothing is missing |
+| 8.6 | Repeat 8.5 at 70% speed, and in another key | As 8.5, after a very short silence |
 
 ## Not covered
 
