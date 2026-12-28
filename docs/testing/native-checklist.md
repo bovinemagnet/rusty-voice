@@ -132,7 +132,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 7.12 | On macOS, quit with nothing unsaved | The app ends at once |
 | 7.13 | On macOS, change a note, then log out | The app asks, and logging out stops |
 
-## 8. Audio after a pause or a device change (Plans 15 and 27)
+## 8. Audio after a pause or a device change, and in loops (Plans 15, 27 and 28)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -142,6 +142,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.4 | Unplug the output while a loop plays | Playback stops with "Audio Route Interrupted", and the app can go on with another output |
 | 8.5 | Pause in the middle of a word, then `Play`. Repeat a few times | The word goes on, and nothing is missing |
 | 8.6 | Repeat 8.5 at 70% speed, and in another key | As 8.5, after a very short silence |
+| 8.7 | Turn on `Loop A–B`, click `Restart Phrase` and sing four passes | Each pass gets its own score |
+| 8.8 | While a song plays, drag a loop over a part already heard, and sing it once | The first pass gets a score |
 
 ## Not covered
 
