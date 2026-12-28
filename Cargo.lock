@@ -6022,6 +6022,7 @@ dependencies = [
  "egui",
  "gpui",
  "gpui_platform",
+ "objc2 0.6.5",
  "rfd",
  "rusqlite",
  "rusty-voice-analysis",

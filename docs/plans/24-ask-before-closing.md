@@ -1,12 +1,12 @@
 # Plan 24 — Ask before closing drops melody edits
 
-Status (28 December 2026): implemented on `fix/ask-before-closing`, headless-tested only. Requirement: ANA-04. Depends on Plan 23.
+Status (28 December 2026): merged (PR #18), headless-tested only. Requirement: ANA-04. Depends on Plan 23.
 
 **Goal:** Closing the window never drops unsaved melody edits until the singer has chosen.
 
 **Before this plan:** the window closed at once. Plan 23 recorded this as a limitation.
 
-**On macOS this covers the window's close button only.** Quitting with Cmd+Q, from the menu or from the Dock still drops the edits unasked; see [Quitting on macOS](#quitting-on-macos).
+**On macOS this covers the window's close button only.** Quitting with Cmd+Q, from the menu or from the Dock still dropped the edits unasked; see [Quitting on macOS](#quitting-on-macos). (Added in [Plan 25](25-ask-before-quitting-macos.md).)
 
 ## Behaviour
 
@@ -51,12 +51,12 @@ Cmd+Q, `Quit` in the menu and the Dock all send `terminate:` to the application.
 
 A throwaway program added that method to winit's delegate at run time. Two quits were refused and a third went ahead; without it, the first one ended the program. This shows only that it can be done: the program had no window, sent `terminate:` to itself, and used neither eframe nor this app. GPUI has another delegate, which was not tried.
 
-It is not done here. It would be the first `unsafe` code in the app itself, would need a direct dependency on `objc2` on macOS, and could only be tested by hand.
+It was not done in this plan. It would be the first `unsafe` code in the app itself, would need a direct dependency on `objc2` on macOS, and could only be tested by hand.
 
 ## Known limitations
 
-- Quitting on macOS, as above. Ending the process, logging out and shutting down were not looked into, and should be taken to drop the edits.
-- With GPUI on macOS, closing the window should not quit the app, which would stay in the Dock without a window. That is GPUI's default according to its source; it was not observed, and was so before this plan.
+- Quitting on macOS, as above. (Fixed in [Plan 25](25-ask-before-quitting-macos.md).) Ending the process, logging out and shutting down were not looked into, and should be taken to drop the edits.
+- With GPUI on macOS, closing the window should not quit the app, which would stay in the Dock without a window. That is GPUI's default according to its source; it was not observed, and was so before this plan. (Changed in [Plan 25](25-ask-before-quitting-macos.md).)
 - `Delete Track Data` on the open track still drops unsaved edits with the rest of its data, without asking.
 - If a track was loading when the window was closed, `Keep Editing` leaves the present track open. It has to be opened again.
 

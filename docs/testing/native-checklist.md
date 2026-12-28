@@ -1,6 +1,6 @@
 # Native checklist
 
-A list to work through by hand, in the real app with real audio devices. It covers Plans 15–24, which have only been tested without a window, using simulated audio. This page is a procedure, not evidence: nothing here has been tried until a dated result is added under [Results](#results).
+A list to work through by hand, in the real app with real audio devices. It covers Plans 15–25, which have been tested almost entirely without a window, using simulated audio. This page is a procedure, not evidence: nothing here has been tried until a dated result is added under [Results](#results).
 
 It does not cover release gates such as measured latency, installers or the hardware matrix. Those are in the [packaging guide](../../packaging/README.md).
 
@@ -113,7 +113,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.6 | Open a long song and change a note while it loads | The window still asks |
 | 6.7 | Read and answer it as in 5.9 | As in 5.9 |
 
-## 7. Closing with unsaved melody edits (Plan 24)
+## 7. Closing with unsaved melody edits (Plans 24 and 25)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -124,8 +124,12 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 7.5 | With nothing unsaved, close the window | It closes at once |
 | 7.6 | Change a note, minimise the window, then close it from the taskbar or Dock preview, where the system offers that | The window comes back with the question |
 | 7.7 | On Windows and Linux, close with the keyboard, such as Alt+F4 | As 7.1 |
-
-On macOS, Cmd+Q and `Quit` in the menu or the Dock still lose unsaved edits without a question. This is known. With `--gpui` on macOS, closing the window is expected to leave the app in the Dock: quit it there.
+| 7.8 | On macOS, change a note, then press Cmd+Q; answer `Keep Editing` | The question appears; the app stays open. With `--gpui` there is no menu, so Cmd+Q may do nothing |
+| 7.9 | On macOS, do the same with `Quit` in the menu (`--egui` only) and in the Dock | As 7.8 |
+| 7.10 | Quit from the Dock again and answer `Discard Edits` | The app ends and leaves the Dock |
+| 7.11 | On macOS, minimise the window, or hide the app with Cmd+H, then quit from the Dock | The window comes back with the question |
+| 7.12 | On macOS, quit with nothing unsaved | The app ends at once |
+| 7.13 | On macOS, change a note, then log out | The app asks, and logging out stops |
 
 ## 8. Audio after a pause or a device change (Plan 15)
 

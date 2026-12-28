@@ -534,6 +534,19 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     assert_eq!(d.evidence().unwrap().approved_notes, 0);
 }
 
+/// Whether macOS would be told to wait if it asked the app to quit now (Plan 25).
+fn assert_quit_waits(d: &dyn ButtonTestDriver, waits: bool) {
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        rusty_voice_desktop::macos_quit::asks(),
+        waits,
+        "{}",
+        d.frontend()
+    );
+    #[cfg(not(target_os = "macos"))]
+    let _ = (d, waits);
+}
+
 /// The window's close button asks about unsaved melody edits (Plan 24).
 fn scenario_closing_with_unsaved_edits(d: &mut dyn ButtonTestDriver) {
     d.act(&Action::DropFixture).unwrap();
@@ -546,7 +559,9 @@ fn scenario_closing_with_unsaved_edits(d: &mut dyn ButtonTestDriver) {
         click(d, "Insert Note at Playhead (A3, 1.0s)");
         click(d, "Approve Reliable");
         assert_eq!(d.evidence().unwrap().approved_notes, 0, "not saved");
+        assert_quit_waits(d, true);
     };
+    assert_quit_waits(d, false);
     approve(d);
 
     d.close_window();
@@ -563,6 +578,7 @@ fn scenario_closing_with_unsaved_edits(d: &mut dyn ButtonTestDriver) {
     d.pump_frame();
     d.pump_frame();
     assert!(d.window_closed());
+    assert_quit_waits(d, false);
 
     d.act(&Action::Restart).unwrap();
     assert_eq!(d.evidence().unwrap().approved_notes, 0);

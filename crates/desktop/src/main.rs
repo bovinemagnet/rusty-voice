@@ -93,7 +93,11 @@ fn main() -> ExitCode {
                                 .with_inner_size([1360.0, 860.0]),
                             ..Default::default()
                         },
-                        Box::new(move |_| Ok(Box::new(app))),
+                        Box::new(move |_| {
+                            #[cfg(target_os = "macos")]
+                            rusty_voice_desktop::macos_quit::install();
+                            Ok(Box::new(app))
+                        }),
                     ) {
                         Ok(()) => ExitCode::SUCCESS,
                         Err(e) => {
@@ -144,7 +148,11 @@ fn main() -> ExitCode {
                 match eframe::run_native(
                     "Rusty Voice (egui)",
                     options,
-                    Box::new(|cc| Ok(Box::new(RustyVoiceApp::new(cc)))),
+                    Box::new(|cc| {
+                        #[cfg(target_os = "macos")]
+                        rusty_voice_desktop::macos_quit::install();
+                        Ok(Box::new(RustyVoiceApp::new(cc)))
+                    }),
                 ) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {

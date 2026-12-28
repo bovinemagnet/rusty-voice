@@ -28,6 +28,9 @@ rusty-voice-scoring = { workspace = true }
 rusty-voice-transport = { workspace = true }
 uuid = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+
 [dev-dependencies]
 rusqlite = { workspace = true }
 rusty-voice-fixtures = { path = "../fixtures" }
@@ -37,6 +40,11 @@ tempfile = { workspace = true }
 default = []
 gpui = ["dep:gpui", "dep:gpui_platform"]
 ui-test = ["dep:rusty-voice-ui-test", "dep:rusty-voice-fixtures", "dep:serde_json", "gpui?/test-support", "gpui_platform?/test-support"]
+
+# Runs on the main thread, as AppKit requires.
+[[test]]
+name = "macos_quit"
+harness = false
 
 [[test]]
 name = "ui_journeys"

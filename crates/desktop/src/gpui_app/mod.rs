@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use gpui::{
     App, Application, Bounds, Context, ExternalPaths, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, Pixels, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    MouseButton, Pixels, QuitMode, Render, Window, WindowBounds, WindowOptions, div, prelude::*,
+    px, size,
 };
 use rusty_voice_audio::MicStatus;
 use rusty_voice_scoring::VocalRange;
@@ -195,6 +196,8 @@ impl GpuiRustyVoiceView {
 impl Render for GpuiRustyVoiceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ctrl.poll_background_events();
+        #[cfg(target_os = "macos")]
+        crate::macos_quit::set_asks(self.ctrl.asks_before_closing());
         self.semantics.clear();
 
         let theme = Theme::for_contrast(self.ctrl.piano_roll.high_contrast);
@@ -582,6 +585,9 @@ fn modal(
             move |this, _, window, cx| {
                 answer(&mut this.ctrl);
                 if this.ctrl.close_confirmed {
+                    // Nothing is drawn again, and the app quits with its window (Plan 25).
+                    #[cfg(target_os = "macos")]
+                    crate::macos_quit::set_asks(false);
                     window.remove_window();
                 }
                 cx.notify();
@@ -614,9 +620,16 @@ fn modal(
         )
 }
 
+/// Quits with its window on every system. On macOS GPUI would otherwise stay in the Dock
+/// without one, even after a quit that asked about unsaved melody edits (Plan 25).
+fn application() -> Application {
+    Application::with_platform(gpui_platform::current_platform(false))
+        .with_quit_mode(QuitMode::LastWindowClosed)
+}
+
 /// Launches the production native desktop window using the GPUI frontend.
 pub fn run_gpui_native() -> Result<(), String> {
-    Application::with_platform(gpui_platform::current_platform(false)).run(|cx: &mut App| {
+    application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -649,6 +662,8 @@ pub fn run_gpui_native() -> Result<(), String> {
             })
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        crate::macos_quit::install();
         cx.activate(true);
     });
     Ok(())
@@ -667,7 +682,7 @@ pub fn run_gpui_native_test(root: &std::path::Path) -> Result<(), String> {
     let env = std::rc::Rc::new(std::cell::RefCell::new(env));
     let ctrl_cell = std::cell::RefCell::new(Some(ctrl));
 
-    Application::with_platform(gpui_platform::current_platform(false)).run(move |cx: &mut App| {
+    application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -705,6 +720,8 @@ pub fn run_gpui_native_test(root: &std::path::Path) -> Result<(), String> {
             })
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        crate::macos_quit::install();
         cx.activate(true);
     });
     Ok(())
