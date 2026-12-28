@@ -25,8 +25,9 @@ The first pass was lost in the same way when a loop was set behind the song whil
 ## Behaviour
 
 1. A pass is reported once, after its last sample was heard and its last singing has arrived, wherever it ends in a render block.
-2. If a loop is set behind the song while it plays, the song jumps back to the loop's start, as before. What is sung from there on counts for the first pass. The part sung before the jump is not a pass, and is not scored.
+2. If a loop is set behind the song while it plays, or the song is moved past the loop, the song jumps back to the loop's start, as before. What is sung from there on counts for the first pass. The part sung before the jump is not a pass, and is not scored.
 3. What is heard does not change.
+4. The speed ladder now judges these passes like any other. Before, it could not step on after them.
 
 ## Components
 
@@ -52,7 +53,7 @@ Test seams: the transport on its own, and the simulated audio backend, which run
 
 The first test of the transport and both of `timing_and_queues.rs` failed first. The other two guard behaviour that was right before. No existing assertion changed. The rendered sound was the same, bit for bit, before and after the fix, in 90 combinations of rate, speed, key and loop length.
 
-Thirteen breakages were made on purpose, and all are caught. Three survived at first: two led to better tests, and one showed a condition that did nothing, which was removed.
+Thirteen breakages were made on purpose, and all are caught. Five survived on the way: two led to better tests, two showed conditions that did nothing, which were removed, and one showed a check lost while a test was rewritten, which was put back.
 
 The replay stands in for the app. No test runs the real worker and the real app together through a loop.
 

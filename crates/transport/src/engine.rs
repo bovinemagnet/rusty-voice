@@ -221,7 +221,7 @@ pub struct TransportBlockMeta {
     pub rendered_frames: usize,
     /// If a loop wrapped, the output frame index where the new generation starts. It is
     /// `rendered_frames` when a pass ended with this block, and 0 when no pass ended: the
-    /// loop was set behind the position.
+    /// position was already past the loop, after a seek or when the loop was set.
     pub loop_split_frame: Option<usize>,
     /// Song timeline position (seconds) of the loop boundary when `looped_in_block` is true.
     pub loop_end_song_sec: Option<f64>,

@@ -1057,8 +1057,9 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 }
             }
 
-            // The song moved to another generation without finishing a pass: a loop was set
-            // behind it. What is sung now belongs to the new one (Plan 28).
+            // Follow the generation being heard, unless a finished pass still waits for its last
+            // singing. It changes without a finished pass when the song was past the end of a
+            // loop, and goes back to its start (Plan 28).
             if self.pending_loop_completion.is_none() {
                 self.presented_generation_id = ev.generation_id;
             }
