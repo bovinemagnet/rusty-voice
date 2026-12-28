@@ -87,7 +87,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 4.3 | Click `Analyse Again`, then `Pause Queue` and `Resume Queue` | The queue pauses and goes on; the app stays usable |
 | 4.4 | Let some finish | Their marks go, and the number falls |
 
-## 5. Review window (Plans 20, 21 and 22)
+## 5. Review window (Plans 20, 21, 22 and 26)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -100,6 +100,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.7 | While the window is open, click the controls behind it | In GPUI nothing happens. In egui they still work; note anything confusing |
 | 5.8 | Change notes in one track while the queue analyses others | Editing stays smooth, and no window appears for the other tracks |
 | 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
+| 5.10 | Delete a note, re-analyse the track and answer `Keep My Edits + Merge New Regions` | The window says how many new notes are left out, and the note stays gone |
 
 ## 6. Unsaved melody edits (Plan 23)
 
