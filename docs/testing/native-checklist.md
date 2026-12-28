@@ -102,7 +102,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
 | 5.10 | Delete a note, re-analyse the track and answer `Keep My Edits + Merge New Regions` | The window says how many new notes are left out, and the note stays gone |
 
-## 6. Unsaved melody edits (Plan 23)
+## 6. Unsaved melody edits (Plans 23 and 29)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -113,6 +113,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.5 | Record an attempt, change a note, then click `Reopen` | The window asks before the attempt is reopened |
 | 6.6 | Open a long song and change a note while it loads | The window still asks |
 | 6.7 | Read and answer it as in 5.9 | As in 5.9 |
+| 6.8 | Change a note without saving, then click `Delete Track Data` for that track; answer `Keep Editing` | A window says what is lost, and offers no way to save. The track and the change stay |
+| 6.9 | Repeat 6.8 and answer `Delete Anyway` | The track is gone from the library, and its file is still on the disk |
 
 ## 7. Closing with unsaved melody edits (Plans 24 and 25)
 

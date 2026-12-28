@@ -57,7 +57,7 @@ It was not done in this plan. It would be the first `unsafe` code in the app its
 
 - Quitting on macOS, as above. (Fixed in [Plan 25](25-ask-before-quitting-macos.md).) Ending the process, logging out and shutting down were not looked into, and should be taken to drop the edits.
 - With GPUI on macOS, closing the window should not quit the app, which would stay in the Dock without a window. That is GPUI's default according to its source; it was not observed, and was so before this plan. (Changed in [Plan 25](25-ask-before-quitting-macos.md).)
-- `Delete Track Data` on the open track still drops unsaved edits with the rest of its data, without asking.
+- `Delete Track Data` on the open track still drops unsaved edits with the rest of its data, without asking. (Fixed in [Plan 29](29-ask-before-deleting.md).)
 - If a track was loading when the window was closed, `Keep Editing` leaves the present track open. It has to be opened again.
 
 ## Commands
