@@ -1,6 +1,6 @@
 # Plan 32 — A new profile starts empty
 
-Status (29 December 2026): implemented on `fix/add-profile-shows-old-attempts`, headless-tested only. Requirements: PRO-01, HIS-01. Depends on Plans 14 and 31.
+Status (29 December 2026): merged (PR #26), headless-tested only. Requirements: PRO-01, HIS-01. Depends on Plans 14 and 31.
 
 **Goal:** a singer added while a track is open is not shown, and cannot delete, another singer's attempts and presets.
 
@@ -36,7 +36,7 @@ Both failed first. No existing test was changed. Nine breakages were made on pur
 
 - The pitch line already drawn on the piano roll stays until the next pass, seek or track.
 - A recording that is playing goes on after the singer changes.
-- In egui the profile can be changed behind the question that `Reopen` asks about unsaved edits. Answering it then reopens the previous singer's attempt, and shows its score.
+- In egui the profile can be changed behind the question that `Reopen` asks about unsaved edits. Answering it then reopens the previous singer's attempt, and shows its score. (Fixed in [Plan 33](33-reopen-belongs-to-the-singer.md).)
 - If the history cannot be read from the database when the singer changes, the previous singer's stays on screen and no error is shown.
 - A singer with no saved range is offered the previous singer's notes in the `Low note` and `High note` boxes. They are not saved until `Save Comfortable Range` is clicked.
 - A guided range exercise or a warm-up that is running goes on for the next singer.
