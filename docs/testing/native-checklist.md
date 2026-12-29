@@ -102,7 +102,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
 | 5.10 | Delete a note, re-analyse the track and answer `Keep My Edits + Merge New Regions` | The window says how many new notes are left out, and the note stays gone |
 
-## 6. Unsaved melody edits, and deleting a track or profile (Plans 23 and 29 to 33)
+## 6. Unsaved melody edits, and deleting a track or profile (Plans 23 and 29 to 34)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -122,6 +122,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.14 | Read and answer it as in 5.9 | As in 5.9 |
 | 6.15 | Record an attempt and save a preset, add a profile with the track still open, then choose the first profile again | The new singer sees no attempts, presets or phrase score. The first singer's attempt and preset are back |
 | 6.16 | Repeat 6.5, and choose another profile while the window is open | The window closes, the edits are still there and unsaved, and no attempt is reopened |
+| 6.17 | Play a track, click `Delete Track Data` for it and wait before answering `Delete Track` | It plays until the answer, and then stops |
+| 6.18 | Go to the Practice tab, then press the space bar and `R` | Nothing is heard |
 
 ## 7. Closing with unsaved melody edits (Plans 24 and 25)
 
