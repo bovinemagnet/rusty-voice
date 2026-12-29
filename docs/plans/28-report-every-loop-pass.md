@@ -1,6 +1,6 @@
 # Plan 28 — Report every finished loop pass
 
-Status (29 December 2026): implemented on `fix/report-every-loop-pass`, tested with a simulated device only. Requirements: PRA-01, PRA-04, SCO-01; PRD section 7 ("Store each loop pass separately"). Depends on Plans 2 and 27.
+Status (29 December 2026): merged (PR #22), tested with a simulated device only. Requirements: PRA-01, PRA-04, SCO-01; PRD section 7 ("Store each loop pass separately"). Depends on Plans 2 and 27.
 
 **Goal:** every loop pass sung to its end is scored, whatever the loop's length.
 

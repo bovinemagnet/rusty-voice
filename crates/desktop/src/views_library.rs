@@ -331,7 +331,7 @@ pub fn show_library_view(ctrl: &mut AppController, ui: &mut Ui) {
                 ctrl.relink_track(&item.track.id, &new_path);
             }
             if ui.button("Delete Track Data").clicked() {
-                ctrl.delete_track_data(&item.track.id);
+                ctrl.request_delete_track(&item.track.id);
             }
         });
 

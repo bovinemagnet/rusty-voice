@@ -48,7 +48,7 @@ Twenty-two breakages were made on purpose, and all were caught.
 ## Known limitations
 
 - Closing the app still drops unsaved edits without asking. (Fixed for closing the window in [Plan 24](24-ask-before-closing.md).)
-- `Delete Track Data` on the open track drops them with the rest of its data, also without asking.
+- `Delete Track Data` on the open track drops them with the rest of its data, also without asking. (Fixed in [Plan 29](29-ask-before-deleting.md).)
 - The decoded song is held in memory while the question waits.
 - If a review concerns only unsaved edits, and those are discarded to reopen an attempt, the review still appears and still counts them. Using the new analysis at once would replace the melody just reopened.
 

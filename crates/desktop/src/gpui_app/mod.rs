@@ -557,6 +557,20 @@ impl Render for GpuiRustyVoiceView {
             ));
         }
 
+        // Unsaved melody edits that deleting their track would drop (Plan 29)
+        if let Some(prompt) = self.ctrl.delete_prompt() {
+            let answers: [(_, _, Answer); 2] = [
+                (
+                    "delete-anyway",
+                    "Delete Anyway",
+                    AppController::discard_edits_and_continue,
+                ),
+                ("delete-keep", "Keep Editing", AppController::keep_editing),
+            ];
+            let title = "Unsaved Melody Edits";
+            body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
+        }
+
         body
     }
 }
@@ -565,12 +579,12 @@ impl Render for GpuiRustyVoiceView {
 type Answer = fn(&mut AppController);
 
 /// A question over the whole window, each answer given as its button's ID, label and action.
-fn modal(
+fn modal<const N: usize>(
     reg: &SemanticRegistry,
     theme: &Theme,
     title: &str,
     prompt: String,
-    answers: [(&'static str, &'static str, Answer); 3],
+    answers: [(&'static str, &'static str, Answer); N],
     cx: &mut Context<GpuiRustyVoiceView>,
 ) -> impl IntoElement {
     let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.0));
