@@ -2,7 +2,7 @@
 
 Status (29 December 2026): implemented on `fix/reopen-question-follows-singer`, headless-tested only. Requirements: PRO-01, HIS-01. Depends on Plans 23 and 32.
 
-**Goal:** changing the profile never leads to another singer's attempt being reopened.
+**Goal:** changing the profile while `Reopen` waits for an answer does not reopen the previous singer's attempt.
 
 **Before this plan:** `Reopen` asks first if the melody has unsaved edits. In egui the profile can be chosen or added behind that window. Answering then reopened the previous singer's attempt for the new one, with its score, melody and settings. Saving or undoing the edits behind the window did the same with no answer given.
 
