@@ -2229,7 +2229,10 @@ fn deleting_an_attempt_track_profile_or_everything_deletes_takes() {
             let track = c.track_items[0].track.id.clone();
             c.delete_track_data(&track);
         }),
-        ("profile", |c, _| c.delete_active_profile()),
+        ("profile", |c, _| {
+            c.request_delete_profile();
+            c.discard_edits_and_continue();
+        }),
         ("everything", |c, _| c.delete_all_local_data()),
     ];
     for (what, delete) in ways {
@@ -2592,7 +2595,10 @@ fn changing_singer_mid_pass_discards_what_was_sung() {
     let changes: [(&str, Change); 3] = [
         ("switch", |c, other| c.switch_profile(other)),
         ("add", |c, _| c.add_profile("Third")),
-        ("delete", |c, _| c.delete_active_profile()),
+        ("delete", |c, _| {
+            c.request_delete_profile();
+            c.discard_edits_and_continue();
+        }),
     ];
     for (what, change) in changes {
         let mut h = take_harness();
@@ -4826,4 +4832,147 @@ fn the_review_waits_behind_the_question_about_deleting() {
     assert_eq!(h.ctrl.review_prompt(), None);
     h.ctrl.keep_editing();
     assert!(h.ctrl.review_prompt().is_some());
+}
+
+// ---- Plan 31: deleting a profile asks first ----
+
+/// Two singers, "First" being active, with a track open and one attempt and take each.
+fn two_singers() -> (TestHarness, String, String) {
+    let mut h = take_harness();
+    let old = h.ctrl.active_profile_id.clone();
+    let mut ids = Vec::new();
+    for (name, generation_id) in [("First", 2), ("Second", 3)] {
+        h.ctrl.add_profile(name);
+        ids.push(h.ctrl.active_profile_id.clone());
+        record_a_take(&mut h, generation_id);
+        h.ctrl.loop_preset_name = format!("{name}'s loop");
+        h.ctrl.save_current_preset();
+    }
+    h.ctrl.switch_profile(old);
+    h.ctrl.request_delete_profile();
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(h.ctrl.active_profile_id, ids[0]);
+    assert_eq!((h.ctrl.profiles.len(), take_files(&h)), (2, 2));
+    let second = ids.remove(1);
+    (h, ids.remove(0), second)
+}
+
+fn profile_question(name: &str) -> Option<String> {
+    Some(format!(
+        "Delete the profile \"{name}\"? This deletes its vocal ranges, and its attempts, \
+         recorded takes and presets for every track. This cannot be undone. Tracks and their \
+         melodies are kept."
+    ))
+}
+
+#[test]
+fn deleting_a_profile_asks_first() {
+    let (mut h, first, second) = two_singers();
+    let shown = |h: &TestHarness| -> Vec<_> {
+        let attempts = h.ctrl.track_attempts.iter().map(|a| a.profile_id.clone());
+        let presets = h.ctrl.saved_presets.iter().map(|p| p.profile_id.clone());
+        attempts.chain(presets).collect()
+    };
+    assert_eq!(shown(&h), [first.clone(), first.clone()]);
+    h.ctrl.request_delete_profile();
+    for _ in 0..3 {
+        h.ctrl.poll_background_events();
+        assert_eq!(h.ctrl.delete_profile_prompt(), profile_question("First"));
+        assert_eq!(h.ctrl.profiles.len(), 2, "not answered yet");
+    }
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert_eq!(h.ctrl.delete_prompt(), None);
+    h.ctrl.keep_editing();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.delete_profile_prompt(), None);
+    assert_eq!((h.ctrl.profiles.len(), take_files(&h)), (2, 2));
+    assert_eq!(h.ctrl.active_profile_id, first);
+
+    h.ctrl.request_delete_profile();
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(h.ctrl.delete_profile_prompt(), None);
+    assert_eq!((h.ctrl.profiles.len(), take_files(&h)), (1, 1));
+    assert_eq!(h.ctrl.active_profile_id, second);
+    assert_eq!(h.ctrl.track_items.len(), 1, "tracks are kept");
+    assert!(h.ctrl.loaded_track.is_some());
+    assert_eq!(shown(&h), [second.clone(), second], "the other singer's");
+}
+
+/// The profile can still be changed behind the window in egui.
+#[test]
+fn the_profile_asked_about_is_the_one_deleted() {
+    type Change = fn(&mut AppController, String);
+    let changes: [(&str, Change, usize); 2] = [
+        ("switch", |c, other| c.switch_profile(other), 1),
+        ("add", |c, _| c.add_profile("Third"), 2),
+    ];
+    for (what, change, left) in changes {
+        let (mut h, first, second) = two_singers();
+        h.ctrl.request_delete_profile();
+        change(&mut h.ctrl, second);
+        let active = h.ctrl.active_profile_id.clone();
+        assert_ne!(active, first);
+        assert_eq!(h.ctrl.delete_profile_prompt(), profile_question("First"));
+        sing_with_audio(&mut h, 4, &[0.5; 40]);
+        h.ctrl.discard_edits_and_continue();
+        assert_eq!(h.ctrl.profiles.len(), left, "{what}");
+        assert!(h.ctrl.profiles.iter().all(|p| p.id != first), "{what}");
+        assert_eq!(h.ctrl.active_profile_id, active, "{what}");
+        h.ctrl.pause();
+        let saved = h.worker.take_save_requests().len();
+        assert_eq!(saved, 1, "{what}: the pass being sung goes on");
+    }
+}
+
+#[test]
+fn asking_about_a_profile_does_not_end_the_pass() {
+    let (mut h, first, _) = two_singers();
+    sing_with_audio(&mut h, 4, &[0.5; 40]);
+    h.ctrl.request_delete_profile();
+    h.ctrl.keep_editing();
+    h.ctrl.pause();
+    assert_eq!(h.worker.take_save_requests().len(), 1);
+    assert_eq!(h.ctrl.track_attempts.len(), 2);
+    assert_eq!(h.ctrl.track_attempts[0].profile_id, first);
+}
+
+#[test]
+fn a_profile_that_cannot_be_deleted_stays() {
+    let (mut h, first, _) = two_singers();
+    h.ctrl.request_delete_profile();
+    h.ctrl.db.set_query_only(true).unwrap();
+    h.ctrl.discard_edits_and_continue();
+    assert!(h.ctrl.last_error.is_some());
+    assert_eq!((h.ctrl.profiles.len(), take_files(&h)), (2, 2));
+    assert_eq!(h.ctrl.active_profile_id, first);
+}
+
+#[test]
+fn the_question_about_a_profile_gives_way_to_later_requests_only() {
+    let (mut h, id, other) = unsaved_note_and_another_track();
+    let before = targets(&h);
+    h.ctrl.add_profile("Second");
+    // The track was opened before the deletion was asked for.
+    h.ctrl.open_track_for_practice(&other, None);
+    h.ctrl.request_delete_profile();
+    finish_loading(&mut h);
+    assert_eq!(h.ctrl.delete_profile_prompt(), profile_question("Second"));
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    assert_eq!(loaded_id(&h), id);
+
+    finish_reanalysis(&mut h);
+    assert_eq!(h.ctrl.review_prompt(), None, "one question at a time");
+    h.ctrl.discard_edits_and_continue();
+    assert!(h.ctrl.review_prompt().is_some());
+    assert_eq!(targets(&h), before, "melodies are not the singer's");
+    assert!(h.ctrl.melody_unsaved());
+
+    h.ctrl.add_profile("Third");
+    h.ctrl.request_delete_profile();
+    h.ctrl.request_delete_track(&id);
+    assert_eq!(h.ctrl.delete_profile_prompt(), None);
+    assert!(h.ctrl.delete_prompt().is_some());
+    h.ctrl.request_delete_profile();
+    assert_eq!(h.ctrl.delete_prompt(), None);
+    assert_eq!(h.ctrl.delete_profile_prompt(), profile_question("Third"));
 }

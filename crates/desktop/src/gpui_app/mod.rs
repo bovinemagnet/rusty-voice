@@ -571,6 +571,20 @@ impl Render for GpuiRustyVoiceView {
             body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
         }
 
+        // Deleting a profile cannot be undone (Plan 31)
+        if let Some(prompt) = self.ctrl.delete_profile_prompt() {
+            let answers: [(_, _, Answer); 2] = [
+                (
+                    "delete-profile",
+                    "Delete Profile",
+                    AppController::discard_edits_and_continue,
+                ),
+                ("profile-keep", "Keep Profile", AppController::keep_editing),
+            ];
+            let title = "Delete This Profile?";
+            body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
+        }
+
         body
     }
 }
