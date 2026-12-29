@@ -1,6 +1,6 @@
 # Plan 30 — Always ask before deleting a track's data
 
-Status (29 December 2026): implemented on `fix/always-ask-before-deleting`, headless-tested only. Requirements: HIS-01, ANA-04; PRD section 8 (deletion by track). Depends on Plans 14, 23 and 29.
+Status (29 December 2026): merged (PR #24), headless-tested only. Requirements: HIS-01, ANA-04; PRD section 8 (deletion by track). Depends on Plans 14, 23 and 29.
 
 **Goal:** no single click deletes a track's saved melody, attempts and takes.
 
@@ -51,7 +51,7 @@ Twenty-two breakages were made on purpose. One survived at first: deleting a tra
 ## Known limitations
 
 - The window does not say how many attempts and takes there are.
-- Deleting one attempt, one take or a profile still does not ask.
+- Deleting one attempt, one take or a profile still does not ask. (Profiles fixed in [Plan 31](31-ask-before-deleting-profile.md).)
 - Deleting the open track while it plays sends no pause to the audio engine. The Practice tab then shows no `Pause` button, though the space bar still works there. This is older than this plan, and was seen with simulated audio only.
 
 ## Commands
