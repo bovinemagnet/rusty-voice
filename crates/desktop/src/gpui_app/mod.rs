@@ -557,17 +557,17 @@ impl Render for GpuiRustyVoiceView {
             ));
         }
 
-        // Unsaved melody edits that deleting their track would drop (Plan 29)
+        // Deleting a track's data cannot be undone (Plan 30)
         if let Some(prompt) = self.ctrl.delete_prompt() {
             let answers: [(_, _, Answer); 2] = [
                 (
-                    "delete-anyway",
-                    "Delete Anyway",
+                    "delete-track",
+                    "Delete Track",
                     AppController::discard_edits_and_continue,
                 ),
-                ("delete-keep", "Keep Editing", AppController::keep_editing),
+                ("delete-keep", "Keep Track", AppController::keep_editing),
             ];
-            let title = "Unsaved Melody Edits";
+            let title = "Delete This Track?";
             body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
         }
 

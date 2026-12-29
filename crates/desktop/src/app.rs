@@ -279,17 +279,17 @@ impl RustyVoiceApp {
                 });
         }
 
-        // Unsaved melody edits that deleting their track would drop (Plan 29)
+        // Deleting a track's data cannot be undone (Plan 30)
         if let Some(prompt) = self.ctrl.delete_prompt() {
-            egui::Window::new("Unsaved Melody Edits")
+            egui::Window::new("Delete This Track?")
                 .collapsible(false)
                 .show(&ctx, |ui| {
                     ui.label(prompt);
                     ui.horizontal(|ui| {
-                        if ui.button("Delete Anyway").clicked() {
+                        if ui.button("Delete Track").clicked() {
                             self.ctrl.discard_edits_and_continue();
                         }
-                        if ui.button("Keep Editing").clicked() {
+                        if ui.button("Keep Track").clicked() {
                             self.ctrl.keep_editing();
                         }
                     });

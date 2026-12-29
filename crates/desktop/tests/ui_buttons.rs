@@ -224,9 +224,24 @@ fn scenario_library_all_buttons(d: &mut dyn ButtonTestDriver) {
         click(d, "Library");
     }
 
-    // 10. "Delete Track Data" removes the selected track from the catalogue.
+    // 10. "Delete Track Data" asks, then removes the selected track from the catalogue
+    // (Plan 30).
     click_containing(d, "folder-track —");
     click(d, "Delete Track Data");
+    wait_visible(d, "Delete the data for \"folder-track\"?");
+    d.pump_frame();
+    assert_eq!(d.evidence().unwrap().tracks, 3);
+    click(d, "Keep Track");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Track"));
+    assert_eq!(d.evidence().unwrap().tracks, 3);
+
+    click(d, "Delete Track Data");
+    wait_visible(d, "Keep Track");
+    d.pump_frame();
+    click(d, "Delete Track");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, 2);
 }
 
@@ -557,20 +572,20 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Library");
     let tracks = d.evidence().unwrap().tracks;
     click(d, "Delete Track Data");
-    wait_visible(d, "Deleting its data also deletes them");
+    wait_visible(d, "Melody edits that are not saved go too.");
     d.pump_frame();
     assert!(!has_visible(d, "Save Edits"));
-    click(d, "Keep Editing");
+    click(d, "Keep Track");
     d.pump_frame();
-    assert!(!has_visible(d, "Delete Anyway"));
+    assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, tracks);
 
     click(d, "Delete Track Data");
-    wait_visible(d, "Delete Anyway");
+    wait_visible(d, "Keep Track");
     d.pump_frame();
-    click(d, "Delete Anyway");
+    click(d, "Delete Track");
     d.pump_frame();
-    assert!(!has_visible(d, "Delete Anyway"));
+    assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, tracks - 1);
 }
 
