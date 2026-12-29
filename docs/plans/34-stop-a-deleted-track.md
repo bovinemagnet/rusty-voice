@@ -1,6 +1,6 @@
 # Plan 34 — Deleting the open track stops it
 
-Status (29 December 2026): implemented on `fix/stop-when-open-track-deleted`, headless-tested only. Requirements: PRA-01, HIS-01; PRD section 8 (deletion). Depends on Plans 15 and 30.
+Status (29 December 2026): merged (PR #28), headless-tested only. Requirements: PRA-01, HIS-01; PRD section 8 (deletion). Depends on Plans 15 and 30.
 
 **Goal:** a deleted track is not heard any more.
 

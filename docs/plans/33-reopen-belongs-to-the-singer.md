@@ -37,7 +37,7 @@ No existing test was changed. Nine breakages were made on purpose, and all were 
 
 ## Known limitations
 
-- If the history cannot be read from the database when the singer changes, the previous singer's stays on screen (see [Plan 32](32-new-profile-starts-empty.md#known-limitations)). An attempt in it can then still be reopened or deleted.
+- If the presets cannot be read from the database when the singer changes, the previous singer's stay on screen (see [Plan 32](32-new-profile-starts-empty.md#known-limitations)). This first said that the previous singer's attempts could then be reopened or deleted, which was wrong: the attempts panel lists only the active singer's. (Fixed in [Plan 35](35-unreadable-history.md).)
 
 ## Commands
 

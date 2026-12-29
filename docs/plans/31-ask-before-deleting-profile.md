@@ -13,7 +13,7 @@ Status (29 December 2026): merged (PR #25), headless-tested only. Requirements: 
 3. The question keeps to the profile that was active when it was asked. In egui another can be chosen or added behind the window: the one named is deleted, and the other stays active.
 4. Asking does not end a pass being sung. Deleting the active profile does, as before.
 5. It is one of the questions of Plans 23 and 30: one is shown at a time, the latest request replaces an earlier one, a review waits behind it, and a track that was already loading does not replace it.
-6. After the deletion, the open track shows the next singer's attempts and presets. Before, it kept showing those of the deleted singer until the profile was switched or the track opened again.
+6. After the deletion, the open track shows the next singer's attempts and presets. Before, until the profile was switched or the track opened again, it kept showing the deleted singer's presets, and the next singer's attempts were missing. (Corrected on 30 December 2026: this said that the deleted singer's attempts were shown too. The attempts panel lists only the active singer's.)
 
 ## Components
 
@@ -41,7 +41,7 @@ All failed first. No assertion was changed. Step 1 now answers the window, and t
 
 ## Known limitations
 
-- `Add Profile` has the fault of behaviour 6: with a track open, the new singer is shown the previous singer's attempts and presets, and can delete them, until the profile is switched or the track opened again. (Fixed in [Plan 32](32-new-profile-starts-empty.md).)
+- `Add Profile` has the fault of behaviour 6: with a track open, the new singer is shown the previous singer's presets until the profile is switched or the track opened again. (Fixed in [Plan 32](32-new-profile-starts-empty.md), and corrected as above.)
 - A guided range exercise that is running goes on for the next singer. From reading the code, switching profiles does the same.
 - Deleting one attempt or one take still does not ask.
 
