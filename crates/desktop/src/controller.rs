@@ -2585,6 +2585,7 @@ impl AppController {
         if self.profiles.iter().any(|p| p.id == profile_id) {
             if self.active_profile_id != profile_id {
                 self.abandon_pass();
+                self.last_score_summary = None;
             }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
@@ -2610,11 +2611,10 @@ impl AppController {
             self.record_error("Failed to create singer profile", e);
             return;
         }
-        self.abandon_pass();
-        self.active_profile_id = p.id.clone();
+        let id = p.id.clone();
         self.profiles.push(p);
         self.new_profile_name.clear();
-        self.refresh_library();
+        self.switch_profile(id);
     }
 
     /// Asks before deleting the active profile, which cannot be undone (Plan 31). Another

@@ -4976,3 +4976,57 @@ fn the_question_about_a_profile_gives_way_to_later_requests_only() {
     assert_eq!(h.ctrl.delete_prompt(), None);
     assert_eq!(h.ctrl.delete_profile_prompt(), profile_question("Third"));
 }
+
+// ---- Plan 32: a new singer starts with nothing of the last one's ----
+
+#[test]
+fn a_new_singer_is_not_shown_the_last_ones_attempts_or_presets() {
+    let (mut h, first, _) = two_singers();
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.saved_presets.len(), 1);
+
+    h.ctrl.new_profile_name = "Third".into();
+    h.ctrl.add_profile("Third");
+    assert_eq!(h.ctrl.active_profile().unwrap().name, "Third");
+    assert_eq!(h.ctrl.new_profile_name, "");
+    let attempts = h.ctrl.track_attempts.len();
+    let presets = h.ctrl.saved_presets.len();
+    assert_eq!((attempts, presets), (0, 0), "attempts and presets shown");
+    assert!(h.ctrl.loaded_track.is_some(), "the track stays open");
+
+    // They are still there for the singer they belong to.
+    h.ctrl.switch_profile(first.clone());
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    assert_eq!(h.ctrl.track_attempts[0].profile_id, first);
+    assert_eq!(h.ctrl.saved_presets.len(), 1);
+    assert_eq!(h.ctrl.saved_presets[0].profile_id, first);
+}
+
+#[test]
+fn changing_singer_clears_the_last_ones_score() {
+    type Change = fn(&mut AppController, String);
+    let changes: [(&str, Change); 3] = [
+        ("switch", |c, other| c.switch_profile(other)),
+        ("add", |c, _| c.add_profile("Third")),
+        ("delete", |c, _| {
+            c.request_delete_profile();
+            c.discard_edits_and_continue();
+        }),
+    ];
+    let mut still_shown = Vec::new();
+    for (what, change) in changes {
+        let (mut h, first, second) = two_singers();
+        record_a_take(&mut h, 4);
+        assert!(h.ctrl.last_score_summary.is_some());
+        // Neither of these changes the singer.
+        h.ctrl.switch_profile(first);
+        h.ctrl.add_profile("  ");
+        assert!(h.ctrl.last_score_summary.is_some(), "{what}");
+
+        change(&mut h.ctrl, second);
+        if h.ctrl.last_score_summary.is_some() {
+            still_shown.push(what);
+        }
+    }
+    assert!(still_shown.is_empty(), "score still shown: {still_shown:?}");
+}
