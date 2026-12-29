@@ -12,7 +12,7 @@ Status (29 December 2026): implemented on `fix/always-ask-before-deleting`, head
 2. `Delete Track` deletes. `Keep Track` drops the request. These replace Plan 29's `Delete Anyway` and `Keep Editing`, which made no sense with nothing unsaved.
 3. If the track is open and has unsaved melody edits, the window also says that they go. This follows the editor, which can still be used behind the window in egui.
 4. Saving or undoing those edits no longer withdraws the question, as it did in Plan 29. The track still stays until the singer answers.
-5. As in Plan 29, opening a track afterwards replaces the question, and so does reopening an attempt or closing the app when that has its own question. A track that was already loading does not replace it. With nothing unsaved, that track opens behind the window.
+5. Asking to delete any track replaces a question already on screen, such as one about opening another. As in Plan 29, opening a track afterwards replaces the question, and so does reopening an attempt or closing the app when that has its own question. A track that was already loading does not replace it. With nothing unsaved, that track opens behind the window.
 6. `Delete All Local Data…` withdraws the question.
 7. Deleting a track also withdraws a review of its new analysis, and shows the next one waiting. Before, the review stayed, and accepting it could only fail. A review waits behind this question, so this would now be easier to meet.
 
@@ -52,7 +52,7 @@ Twenty-two breakages were made on purpose. One survived at first: deleting a tra
 
 - The window does not say how many attempts and takes there are.
 - Deleting one attempt, one take or a profile still does not ask.
-- Deleting the open track does not stop it playing, and the Practice tab then has no `Pause` button. This is older than this plan.
+- Deleting the open track while it plays sends no pause to the audio engine. The Practice tab then shows no `Pause` button, though the space bar still works there. This is older than this plan, and was seen with simulated audio only.
 
 ## Commands
 
