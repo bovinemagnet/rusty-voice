@@ -1,6 +1,6 @@
 # Plan 31 — Ask before deleting a profile
 
-Status (29 December 2026): implemented on `fix/ask-before-deleting-profile`, headless-tested only. Requirements: PRO-01, HIS-01; PRD section 8 (deletion by profile). Depends on Plans 14, 23 and 30.
+Status (29 December 2026): merged (PR #25), headless-tested only. Requirements: PRO-01, HIS-01; PRD section 8 (deletion by profile). Depends on Plans 14, 23 and 30.
 
 **Goal:** no single click deletes a singer's ranges, attempts and takes.
 
@@ -41,7 +41,7 @@ All failed first. No assertion was changed. Step 1 now answers the window, and t
 
 ## Known limitations
 
-- `Add Profile` has the fault of behaviour 6: with a track open, the new singer is shown the previous singer's attempts and presets, and can delete them, until the profile is switched or the track opened again.
+- `Add Profile` has the fault of behaviour 6: with a track open, the new singer is shown the previous singer's attempts and presets, and can delete them, until the profile is switched or the track opened again. (Fixed in [Plan 32](32-new-profile-starts-empty.md).)
 - A guided range exercise that is running goes on for the next singer. From reading the code, switching profiles does the same.
 - Deleting one attempt or one take still does not ask.
 
