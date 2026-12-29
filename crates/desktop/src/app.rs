@@ -296,6 +296,23 @@ impl RustyVoiceApp {
                 });
         }
 
+        // Deleting a profile cannot be undone (Plan 31)
+        if let Some(prompt) = self.ctrl.delete_profile_prompt() {
+            egui::Window::new("Delete This Profile?")
+                .collapsible(false)
+                .show(&ctx, |ui| {
+                    ui.label(prompt);
+                    ui.horizontal(|ui| {
+                        if ui.button("Delete Profile").clicked() {
+                            self.ctrl.discard_edits_and_continue();
+                        }
+                        if ui.button("Keep Profile").clicked() {
+                            self.ctrl.keep_editing();
+                        }
+                    });
+                });
+        }
+
         // Main Central Panel
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(banner) = self.ctrl.status_banner.clone() {

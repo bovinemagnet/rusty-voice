@@ -59,7 +59,7 @@ pub enum SessionState {
 }
 
 /// What was asked for and waits for an answer: anything that would replace unsaved melody
-/// edits (Plan 23), and every deletion of a track.
+/// edits (Plan 23), and every deletion of a track or profile.
 enum AfterEdits {
     OpenTrack {
         track_id: String,
@@ -71,12 +71,17 @@ enum AfterEdits {
     Close,
     /// Deleting a track, whether or not anything is unsaved (Plan 30).
     DeleteTrack(String),
+    /// Deleting a profile (Plan 31).
+    DeleteProfile(String),
 }
 
 impl AfterEdits {
     /// Whether this still needs its own answer when a track asked for earlier has loaded.
     const fn needs_an_answer(&self) -> bool {
-        matches!(self, Self::Close | Self::DeleteTrack(_))
+        matches!(
+            self,
+            Self::Close | Self::DeleteTrack(_) | Self::DeleteProfile(_)
+        )
     }
 }
 
@@ -2339,7 +2344,7 @@ impl AppController {
             }
             AfterEdits::ReopenAttempt(_) => "reopening the attempt".into(),
             AfterEdits::Close => "closing the app".into(),
-            AfterEdits::DeleteTrack(_) => return None,
+            AfterEdits::DeleteTrack(_) | AfterEdits::DeleteProfile(_) => return None,
         };
         let left_out = self
             .melody_past_end_readout()
@@ -2372,6 +2377,20 @@ impl AppController {
         ))
     }
 
+    /// What the window about deleting a profile says, or `None` when that was not asked for.
+    #[must_use]
+    pub fn delete_profile_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteProfile(id)) = &self.after_edits else {
+            return None;
+        };
+        Some(format!(
+            "Delete the profile \"{}\"? This deletes its vocal ranges, and its attempts, \
+             recorded takes and presets for every track. This cannot be undone. Tracks and \
+             their melodies are kept.",
+            self.profiles.iter().find(|p| p.id == *id)?.name
+        ))
+    }
+
     /// Saves the edits, then does what was asked for. If they cannot be saved, the question
     /// stays.
     pub fn save_edits_and_continue(&mut self) {
@@ -2392,6 +2411,7 @@ impl AppController {
             Some(AfterEdits::ReopenAttempt(id)) => self.restore_attempt(&id),
             Some(AfterEdits::Close) => self.close_confirmed = true,
             Some(AfterEdits::DeleteTrack(id)) => self.delete_track_data(&id),
+            Some(AfterEdits::DeleteProfile(id)) => self.delete_profile(&id),
             None => {}
         }
     }
@@ -2597,21 +2617,25 @@ impl AppController {
         self.refresh_library();
     }
 
-    pub fn delete_active_profile(&mut self) {
+    /// Asks before deleting the active profile, which cannot be undone (Plan 31). Another
+    /// may be active by the time of the answer, so the question keeps to this one.
+    pub fn request_delete_profile(&mut self) {
+        self.after_edits = Some(AfterEdits::DeleteProfile(self.active_profile_id.clone()));
+    }
+
+    fn delete_profile(&mut self, del_id: &str) {
         if self.profiles.len() <= 1 {
             return;
         }
-        let del_id = self.active_profile_id.clone();
-        if let Err(e) = self.db.delete_profile_data(&del_id) {
+        if let Err(e) = self.db.delete_profile_data(del_id) {
             self.record_error("Failed to delete singer profile", e);
             return;
         }
         self.remove_orphaned_takes();
         self.profiles.retain(|p| p.id != del_id);
-        self.abandon_pass();
-        self.active_profile_id = self.profiles[0].id.clone();
-        self.sync_manual_range_fields();
-        self.refresh_library();
+        if self.active_profile_id == del_id {
+            self.switch_profile(self.profiles[0].id.clone());
+        }
     }
 
     pub fn save_manual_range(&mut self) {
@@ -3219,7 +3243,7 @@ impl AppController {
         if !self.melody_unsaved() {
             match self.after_edits {
                 Some(AfterEdits::Close) => self.after_edits = None,
-                Some(AfterEdits::DeleteTrack(_)) | None => {}
+                Some(AfterEdits::DeleteTrack(_) | AfterEdits::DeleteProfile(_)) | None => {}
                 Some(_) => self.discard_edits_and_continue(),
             }
         }

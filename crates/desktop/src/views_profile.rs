@@ -51,7 +51,7 @@ pub fn show_profile_view(ctrl: &mut AppController, ui: &mut Ui) {
         }
 
         if ctrl.profiles.len() > 1 && ui.button("Delete Active Profile").clicked() {
-            ctrl.delete_active_profile();
+            ctrl.request_delete_profile();
         }
     });
 

@@ -658,11 +658,22 @@ fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "Profile & Range");
     wait_visible(d, "Singer Profiles & Vocal Range");
 
-    // 1. "Add Profile" and "Delete Active Profile".
+    // 1. "Add Profile" and "Delete Active Profile", which asks first (Plan 31).
     type_text(d, "New singer name", "Alto Tester");
     click(d, "Add Profile");
     wait_visible(d, "Delete Active Profile");
     click(d, "Delete Active Profile");
+    wait_visible(d, "Delete the profile \"Alto Tester\"?");
+    d.pump_frame();
+    click(d, "Keep Profile");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Profile"));
+    click(d, "Delete Active Profile");
+    wait_visible(d, "Keep Profile");
+    d.pump_frame();
+    click(d, "Delete Profile");
+    d.pump_frame();
+    assert!(!has_visible(d, "Keep Profile"));
     assert!(
         !has_visible(d, "Delete Active Profile"),
         "[{}] Delete Active Profile should hide when only 1 profile remains",

@@ -2607,7 +2607,7 @@ pub fn render_profile_view(
             true,
             cx,
             |this, _, _, cx| {
-                this.ctrl.delete_active_profile();
+                this.ctrl.request_delete_profile();
                 cx.notify();
             },
         ));
