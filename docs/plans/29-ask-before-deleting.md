@@ -1,6 +1,6 @@
 # Plan 29 — Ask before deleting a track drops melody edits
 
-Status (29 December 2026): implemented on `fix/ask-before-deleting-edits`, headless-tested only. Requirements: ANA-04, HIS-01. Depends on Plans 23 and 24.
+Status (29 December 2026): merged (PR #23), headless-tested only. [Plan 30](30-always-ask-before-deleting.md) replaces behaviours 2 to 4: every deletion asks. Requirements: ANA-04, HIS-01. Depends on Plans 23 and 24.
 
 **Goal:** `Delete Track Data` never drops unsaved melody edits until the singer has chosen.
 
@@ -41,7 +41,7 @@ All failed first except `a_track_without_unsaved_edits_is_deleted_at_once`, whic
 
 ## Known limitations
 
-- Only unsaved edits are asked about. A track with nothing unsaved is still deleted at once, with its saved melody, attempts and takes.
+- Only unsaved edits are asked about. A track with nothing unsaved is still deleted at once, with its saved melody, attempts and takes. (Fixed in [Plan 30](30-always-ask-before-deleting.md).)
 - `Delete All Local Data…` has its own confirmation, which does not mention unsaved edits separately.
 
 ## Commands

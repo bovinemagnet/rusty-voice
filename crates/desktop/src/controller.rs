@@ -58,7 +58,8 @@ pub enum SessionState {
     Interrupted,
 }
 
-/// What was asked for while the melody had unsaved edits, which it would replace (Plan 23).
+/// What was asked for and waits for an answer: anything that would replace unsaved melody
+/// edits (Plan 23), and every deletion of a track.
 enum AfterEdits {
     OpenTrack {
         track_id: String,
@@ -68,13 +69,12 @@ enum AfterEdits {
     ReopenAttempt(String),
     /// Closing the app (Plan 24).
     Close,
-    /// Deleting the open track (Plan 29).
+    /// Deleting a track, whether or not anything is unsaved (Plan 30).
     DeleteTrack(String),
 }
 
 impl AfterEdits {
-    /// Whether this still needs its own answer when nothing is unsaved any more, or when a
-    /// track asked for earlier has loaded.
+    /// Whether this still needs its own answer when a track asked for earlier has loaded.
     const fn needs_an_answer(&self) -> bool {
         matches!(self, Self::Close | Self::DeleteTrack(_))
     }
@@ -204,7 +204,7 @@ pub struct AppController {
     /// Length of the decoded song, which bounds the melody saved for it (Plan 13).
     pub loaded_duration_sec: f64,
     pub reanalysis_review: Option<(String, ReanalysisReview)>,
-    /// Waits for the singer to save or discard their edits, or to keep editing (Plan 23).
+    /// Waits for the singer's answer (Plans 23 and 30).
     after_edits: Option<AfterEdits>,
     /// The singer has settled their edits and the app is to close, which the frontend does.
     pub close_confirmed: bool,
@@ -1028,14 +1028,9 @@ impl AppController {
         }
     }
 
-    /// Deletes a track's data. Asks first if that would drop unsaved melody edits (Plan 29).
+    /// Asks before deleting a track's data, which cannot be undone (Plan 30).
     pub fn request_delete_track(&mut self, track_id: &str) {
-        let open = self.loaded_track.as_ref().is_some_and(|t| t.id == track_id);
-        if open && self.melody_unsaved() {
-            self.after_edits = Some(AfterEdits::DeleteTrack(track_id.into()));
-        } else {
-            self.delete_track_data(track_id);
-        }
+        self.after_edits = Some(AfterEdits::DeleteTrack(track_id.into()));
     }
 
     pub fn delete_track_data(&mut self, track_id: &str) {
@@ -1070,6 +1065,13 @@ impl AppController {
                 }
                 self.remove_orphaned_takes();
                 self.refresh_track(track_id);
+                if self
+                    .reanalysis_review
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == track_id)
+                {
+                    self.show_next_review();
+                }
             }
             Err(e) => {
                 self.record_error("Failed to delete track data", e);
@@ -2348,17 +2350,25 @@ impl AppController {
         ))
     }
 
-    /// What the window about deleting a track with unsaved edits says, or `None` when that
-    /// was not asked for. Saving is no answer to it, as the saved melody is deleted too.
+    /// What the window about deleting a track says, or `None` when that was not asked for.
+    /// Saving edits is no answer to it, as the saved melody is deleted too.
     #[must_use]
     pub fn delete_prompt(&self) -> Option<String> {
-        let Some(AfterEdits::DeleteTrack(_)) = self.after_edits else {
+        let Some(AfterEdits::DeleteTrack(id)) = &self.after_edits else {
             return None;
         };
+        let item = self.track_items.iter().find(|i| i.track.id == *id);
+        let track = item.map_or("this track".into(), |i| format!("\"{}\"", i.track.title));
+        let open = self.loaded_track.as_ref().is_some_and(|t| t.id == *id);
+        let edits = if open && self.melody_unsaved() {
+            " Melody edits that are not saved go too."
+        } else {
+            ""
+        };
         Some(format!(
-            "\"{}\" has melody edits that are not saved. Deleting its data also deletes them, \
-             its saved melody and its attempts. This cannot be undone.",
-            self.loaded_track.as_ref()?.title
+            "Delete the data for {track}? This deletes its analysis and melody, and every \
+             profile's attempts, recorded takes and presets for it.{edits} This cannot be \
+             undone. The music file is kept."
         ))
     }
 
@@ -2889,6 +2899,8 @@ impl AppController {
             problems += STEMS_LEFT;
         }
         self.confirm_delete_all = false;
+        self.after_edits = None;
+        self.reanalysis_review = None;
         self.loaded_track = None;
         self.loaded_analysis_id = None;
         self.loaded_revision = None;
@@ -3201,12 +3213,15 @@ impl AppController {
             }
         }
 
-        // Edits saved or undone behind the question leave nothing to ask about. The app does
-        // not close by itself, though, as that would look like a crash, nor delete a melody
-        // just saved.
-        if self.after_edits.is_some() && !self.melody_unsaved() {
-            self.after_edits.take_if(|next| next.needs_an_answer());
-            self.discard_edits_and_continue();
+        // Edits saved or undone behind the question leave nothing to ask about, unless it is
+        // about deleting. The app does not close by itself, though, as that would look like a
+        // crash.
+        if !self.melody_unsaved() {
+            match self.after_edits {
+                Some(AfterEdits::Close) => self.after_edits = None,
+                Some(AfterEdits::DeleteTrack(_)) | None => {}
+                Some(_) => self.discard_edits_and_continue(),
+            }
         }
 
         self.pump_analysis_queue();

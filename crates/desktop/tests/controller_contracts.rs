@@ -4579,7 +4579,20 @@ fn quitting_waits_only_while_there_is_something_to_ask() {
     assert!(!h.ctrl.asks_before_closing(), "no question to answer");
 }
 
-// ---- Plan 29: deleting the open track asks about unsaved melody edits ----
+// ---- Plans 29 and 30: deleting a track asks first ----
+
+fn delete_question(title: &str, unsaved: bool) -> Option<String> {
+    let edits = if unsaved {
+        " Melody edits that are not saved go too."
+    } else {
+        ""
+    };
+    Some(format!(
+        "Delete the data for \"{title}\"? This deletes its analysis and melody, and every \
+         profile's attempts, recorded takes and presets for it.{edits} This cannot be undone. \
+         The music file is kept."
+    ))
+}
 
 #[test]
 fn deleting_the_open_track_asks_before_dropping_unsaved_edits() {
@@ -4594,11 +4607,7 @@ fn deleting_the_open_track_asks_before_dropping_unsaved_edits() {
         h.ctrl.request_delete_track(&id);
         assert_eq!(
             h.ctrl.delete_prompt(),
-            Some(format!(
-                "\"{}\" has melody edits that are not saved. Deleting its data also deletes \
-                 them, its saved melody and its attempts. This cannot be undone.",
-                title(&h, &id)
-            ))
+            delete_question(&title(&h, &id), true)
         );
         assert_eq!(h.ctrl.unsaved_prompt(), None, "saving would not keep them");
         h.ctrl.poll_background_events();
@@ -4618,33 +4627,54 @@ fn deleting_the_open_track_asks_before_dropping_unsaved_edits() {
     }
 }
 
+/// Asks about deleting `id`, which has nothing unsaved, and gives both answers.
+fn assert_asks_before_deleting(h: &mut TestHarness, id: &str) {
+    let (question, count) = (
+        delete_question(&title(h, id), false),
+        h.ctrl.track_items.len(),
+    );
+    h.ctrl.request_delete_track(id);
+    for _ in 0..3 {
+        h.ctrl.poll_background_events();
+        assert_eq!(h.ctrl.delete_prompt(), question);
+        assert_eq!(h.ctrl.track_items.len(), count, "not answered yet");
+    }
+    assert_eq!(h.ctrl.unsaved_prompt(), None);
+    h.ctrl.keep_editing();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.delete_prompt(), None);
+    assert_eq!(h.ctrl.track_items.len(), count);
+
+    h.ctrl.request_delete_track(id);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(h.ctrl.delete_prompt(), None);
+    assert!(h.ctrl.track_items.iter().all(|i| i.track.id != id));
+    assert_eq!(h.ctrl.track_items.len(), count - 1);
+}
+
 #[test]
-fn a_track_without_unsaved_edits_is_deleted_at_once() {
+fn a_track_without_unsaved_edits_is_asked_about_too() {
     let mut h = TestHarness::new();
-    import_tracks(&mut h, 1);
-    let id = h.ctrl.track_items[0].track.id.clone();
-    h.ctrl.request_delete_track(&id);
-    assert!(h.ctrl.track_items.is_empty(), "no track is open");
+    import_tracks(&mut h, 2);
+    let id = h.ctrl.track_items[1].track.id.clone();
+    assert_asks_before_deleting(&mut h, &id);
 
     let mut h = TestHarness::new();
     open_practice_track(&mut h);
     let id = loaded_id(&h);
-    h.ctrl.request_delete_track(&id);
-    assert_eq!(h.ctrl.delete_prompt(), None);
-    assert!(h.ctrl.track_items.is_empty(), "nothing is unsaved");
+    assert_asks_before_deleting(&mut h, &id);
+    assert!(h.ctrl.loaded_track.is_none());
 
+    // The unsaved edits are another track's, and stay.
     let (mut h, id, other) = unsaved_note_and_another_track();
     let before = targets(&h);
-    h.ctrl.request_delete_track(&other);
-    assert_eq!(h.ctrl.delete_prompt(), None);
-    assert_eq!(h.ctrl.track_items.len(), 1, "the edits are another track's");
+    assert_asks_before_deleting(&mut h, &other);
     assert_eq!(loaded_id(&h), id);
     assert_eq!(targets(&h), before);
     assert!(h.ctrl.melody_unsaved());
 }
 
-/// The editor can still be used behind the window in egui. Saving there says the singer
-/// wants the melody, so the track must not go.
+/// The editor can still be used behind the window in egui.
 #[test]
 fn edits_settled_behind_the_question_do_not_delete_the_track() {
     type Settle = fn(&mut AppController);
@@ -4656,13 +4686,88 @@ fn edits_settled_behind_the_question_do_not_delete_the_track() {
     ];
     for (what, settle) in ways {
         let (mut h, id) = unsaved_note();
+        let question = |h: &TestHarness, unsaved| delete_question(&title(h, &id), unsaved);
         h.ctrl.request_delete_track(&id);
+        assert_eq!(h.ctrl.delete_prompt(), question(&h, true), "{what}");
         settle(&mut h.ctrl);
         h.ctrl.poll_background_events();
-        assert_eq!(h.ctrl.delete_prompt(), None, "{what}");
+        assert_eq!(h.ctrl.delete_prompt(), question(&h, false), "{what}");
         assert_eq!(h.ctrl.track_items.len(), 1, "{what}");
         assert_eq!(loaded_id(&h), id, "{what}");
     }
+}
+
+/// Opening it drops nothing, and the question names the track it is about.
+#[test]
+fn a_track_that_was_loading_opens_behind_the_question_about_deleting() {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 2);
+    let ids: Vec<_> = h
+        .ctrl
+        .track_items
+        .iter()
+        .map(|i| i.track.id.clone())
+        .collect();
+    h.ctrl.open_track_for_practice(&ids[0], None);
+    h.ctrl.request_delete_track(&ids[1]);
+    finish_loading(&mut h);
+    assert_eq!(loaded_id(&h), ids[0]);
+    let question = delete_question(&title(&h, &ids[1]), false);
+    assert_eq!(h.ctrl.delete_prompt(), question);
+}
+
+#[test]
+fn deleting_everything_withdraws_the_question_about_deleting() {
+    let (mut h, id) = unsaved_note();
+    h.ctrl.request_delete_track(&id);
+    h.ctrl.delete_all_local_data();
+    h.ctrl.poll_background_events();
+    assert_eq!(h.ctrl.delete_prompt(), None);
+}
+
+#[test]
+fn deleting_a_track_withdraws_its_review_and_shows_the_next() {
+    type Delete = fn(&mut AppController, &str);
+    let ways: [(&str, Delete); 2] = [
+        ("track", |c, id| {
+            c.request_delete_track(id);
+            c.discard_edits_and_continue();
+        }),
+        ("everything", |c, _| c.delete_all_local_data()),
+    ];
+    for (what, delete) in ways {
+        let (mut h, id) = unsaved_note();
+        finish_reanalysis(&mut h);
+        assert_eq!(asked_about(&h), Some(id.as_str()));
+        delete(&mut h.ctrl, &id);
+        assert_eq!(h.ctrl.review_prompt(), None, "{what}");
+        assert_eq!(h.ctrl.last_error, None, "{what}");
+    }
+
+    let (mut h, first, second) = two_reviews();
+    h.ctrl.request_delete_track(&second);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(asked_about(&h), Some(first.as_str()), "another track's");
+
+    // The newest is the next one shown, but does not push out the one on screen.
+    let (mut h, first, second) = two_reviews();
+    let wav = h.make_wav("third.wav", 300.0, 0.5);
+    let batch = scan_and_probe_paths(&[wav], &AtomicBool::new(false));
+    h.ctrl.commit_import_batch(batch);
+    let mut items = h.ctrl.track_items.iter();
+    let third = items.find(|i| i.track.id != first && i.track.id != second);
+    let third = third.unwrap().track.id.clone();
+    h.ctrl.request_delete_track(&third);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(h.ctrl.track_items.len(), 2);
+    assert_eq!(asked_about(&h), Some(first.as_str()), "still on screen");
+
+    let (mut h, first, second) = two_reviews();
+    h.ctrl.request_delete_track(&first);
+    assert_eq!(h.ctrl.review_prompt(), None, "one question at a time");
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(asked_about(&h), Some(second.as_str()));
+    assert!(h.ctrl.review_prompt().is_some());
 }
 
 #[test]
