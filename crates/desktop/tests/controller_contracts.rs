@@ -5030,3 +5030,91 @@ fn changing_singer_clears_the_last_ones_score() {
     }
     assert!(still_shown.is_empty(), "score still shown: {still_shown:?}");
 }
+
+// ---- Plan 33: a waiting `Reopen` is the singer's who asked ----
+
+/// The profile can still be changed behind the window in egui.
+#[test]
+fn changing_singer_withdraws_the_attempt_to_reopen() {
+    type Step = fn(&mut AppController);
+    let changes: [(&str, Step); 2] = [
+        ("switch", |c| {
+            let other = c.profiles.iter().find(|p| p.name == "Second").unwrap();
+            c.switch_profile(other.id.clone());
+        }),
+        ("add", |c| c.add_profile("Third")),
+    ];
+    let answers: [(&str, Step, bool); 3] = [
+        ("discard", AppController::discard_edits_and_continue, true),
+        ("save", AppController::save_edits_and_continue, false),
+        (
+            "undo",
+            |c| assert!(c.melody_editor.as_mut().unwrap().undo()),
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (change_name, change) in changes {
+        for (answer_name, answer, unsaved) in answers {
+            let what = format!("{change_name}, {answer_name}");
+            let (mut h, first, _) = two_singers();
+            // Reopening the attempt would bring this speed back.
+            let attempt = h.ctrl.track_attempts[0].clone();
+            assert!((attempt.settings_snapshot.playback_speed - 1.0).abs() < 1e-12);
+            h.ctrl.set_playback_speed(0.7);
+            insert_note(&mut h);
+            let edited = targets(&h);
+            h.ctrl.reopen_attempt(&attempt.id);
+            // Neither of these changes the singer.
+            h.ctrl.switch_profile(first);
+            h.ctrl.add_profile("  ");
+            assert!(h.ctrl.unsaved_prompt().is_some(), "{what}");
+
+            change(&mut h.ctrl);
+            if h.ctrl.unsaved_prompt().is_some() {
+                wrong.push(format!("{what}: still asks"));
+            }
+            assert_eq!(targets(&h), edited, "{what}: the edits are kept");
+            assert!(h.ctrl.melody_unsaved(), "{what}");
+
+            h.audio.take_commands();
+            answer(&mut h.ctrl);
+            h.ctrl.poll_background_events();
+            if h.ctrl.last_score_summary.is_some() || !h.audio.take_commands().is_empty() {
+                wrong.push(format!("{what}: reopened"));
+            }
+            if h.ctrl.melody_unsaved() != unsaved {
+                wrong.push(format!("{what}: edits"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Everything else that waits for an answer is not the singer's.
+#[test]
+fn changing_singer_keeps_the_other_questions() {
+    type Ask = fn(&mut TestHarness, &str);
+    let asks: [(&str, Ask); 2] = [
+        ("open", |h, other| {
+            h.ctrl.open_track_for_practice(other, None);
+            finish_loading(h);
+        }),
+        ("close", |h, _| assert!(!h.ctrl.request_close())),
+    ];
+    for (what, ask) in asks {
+        let (mut h, _, other) = unsaved_note_and_another_track();
+        ask(&mut h, &other);
+        let asked = h.ctrl.unsaved_prompt();
+        assert!(asked.is_some(), "{what}");
+        h.ctrl.add_profile("Second");
+        assert_eq!(h.ctrl.unsaved_prompt(), asked, "{what}");
+    }
+
+    let (mut h, id) = unsaved_note();
+    h.ctrl.request_delete_track(&id);
+    let asked = h.ctrl.delete_prompt();
+    h.ctrl.add_profile("Second");
+    assert_eq!(h.ctrl.delete_prompt(), asked);
+    assert!(asked.is_some());
+}

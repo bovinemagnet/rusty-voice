@@ -2586,6 +2586,9 @@ impl AppController {
             if self.active_profile_id != profile_id {
                 self.abandon_pass();
                 self.last_score_summary = None;
+                // The attempt waiting to be reopened is the last singer's (Plan 33).
+                self.after_edits
+                    .take_if(|next| matches!(next, AfterEdits::ReopenAttempt(_)));
             }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
