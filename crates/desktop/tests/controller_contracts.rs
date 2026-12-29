@@ -5217,3 +5217,163 @@ fn the_open_track_plays_on_unless_it_is_deleted() {
         assert_eq!(loaded_id(&h), open, "{what}");
     }
 }
+
+// ---- Plan 35: a history that cannot be read is not replaced by another one ----
+
+/// A column that spoils a saved attempt or preset, and what is said when it cannot be read.
+const DAMAGE: [(&str, &str, &str); 2] = [
+    ("attempts", "summary_json", "attempt history"),
+    ("practice_presets", "loop_enabled", "saved presets"),
+];
+
+/// Sets a column of the one row a singer has in `table`, and returns what was there.
+fn replace_value(h: &TestHarness, table: &str, column: &str, singer: &str, new: &str) -> String {
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let read = format!("SELECT CAST({column} AS TEXT) FROM {table} WHERE profile_id = ?1");
+    let old = disk.query_row(&read, [singer], |r| r.get(0)).unwrap();
+    let write = format!("UPDATE {table} SET {column} = ?1 WHERE profile_id = ?2");
+    assert_eq!(disk.execute(&write, [new, singer]).unwrap(), 1);
+    old
+}
+
+/// Whose attempts and presets are shown, and for which track.
+type Owners = Vec<(String, String)>;
+fn history_owners(h: &TestHarness) -> (Owners, Owners) {
+    let attempts = h.ctrl.track_attempts.iter();
+    let presets = h.ctrl.saved_presets.iter();
+    (
+        attempts
+            .map(|a| (a.profile_id.clone(), a.track_id.clone()))
+            .collect(),
+        presets
+            .map(|p| (p.profile_id.clone(), p.track_id.clone()))
+            .collect(),
+    )
+}
+
+/// One attempt and one preset, without what is kept in the table that cannot be read.
+fn all_but(table: &str, singer: &str, track: &str) -> (Owners, Owners) {
+    let one = vec![(singer.to_owned(), track.to_owned())];
+    match table {
+        "attempts" => (Vec::new(), one),
+        "practice_presets" => (one, Vec::new()),
+        _ => (one.clone(), one),
+    }
+}
+
+fn error(h: &TestHarness) -> String {
+    h.ctrl.last_error.clone().unwrap_or_default()
+}
+
+#[test]
+fn a_singer_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
+    type Change = fn(&mut AppController, String);
+    let changes: [(&str, Change); 2] = [
+        ("switch", |c, other| c.switch_profile(other)),
+        ("delete", |c, _| {
+            c.request_delete_profile();
+            c.discard_edits_and_continue();
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (table, column, says) in DAMAGE {
+        for (change_name, change) in changes {
+            let what = format!("{table}, {change_name}");
+            let (mut h, _, second) = two_singers();
+            let track = loaded_id(&h);
+            replace_value(&h, table, column, &second, "damaged");
+            assert_eq!(h.ctrl.last_error, None);
+            change(&mut h.ctrl, second.clone());
+            assert_eq!(h.ctrl.active_profile_id, second);
+            if history_owners(&h) != all_but(table, &second, &track) {
+                wrong.push(format!("{what}: another singer's history"));
+            }
+            if !error(&h).contains(says) {
+                wrong.push(format!("{what}: says {:?}", error(&h)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Choosing the active singer again reads the history again, and loses nothing.
+#[test]
+fn a_singers_own_history_stays_when_it_cannot_be_read_again() {
+    for (table, column, says) in DAMAGE {
+        let (mut h, first, second) = two_singers();
+        let track = loaded_id(&h);
+        let both = all_but("nothing", &first, &track);
+        let good = replace_value(&h, table, column, &first, "damaged");
+        h.ctrl.switch_profile(first.clone());
+        assert_eq!(history_owners(&h), both, "{table}");
+        assert!(error(&h).contains(says), "{table}: {}", error(&h));
+
+        // Once it can be read, choosing the singer brings it back.
+        h.ctrl.switch_profile(second);
+        h.ctrl.switch_profile(first.clone());
+        assert_eq!(history_owners(&h), all_but(table, &first, &track));
+        replace_value(&h, table, column, &first, &good);
+        h.ctrl.clear_error();
+        h.ctrl.switch_profile(first);
+        assert_eq!(history_owners(&h), both, "{table}");
+        assert_eq!(h.ctrl.last_error, None, "{table}");
+    }
+}
+
+#[test]
+fn a_track_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
+    let mut wrong = Vec::new();
+    for (table, column, says) in DAMAGE {
+        // The singer may also have changed since, with no track open.
+        for change_singer in [false, true] {
+            let what = format!("{table}, {change_singer}");
+            let (mut h, first, second) = two_singers();
+            let opened = loaded_id(&h);
+            import_tracks(&mut h, 1);
+            let next = finish_next_analysis(&mut h, 60.0);
+            replace_value(&h, "practice_presets", "semitone_shift", &first, "3");
+            h.ctrl.switch_profile(first.clone());
+            assert_eq!(h.ctrl.saved_presets[0].semitone_shift, 3);
+
+            // The next track has one attempt and preset, one of which cannot be read.
+            replace_value(&h, table, column, &second, "damaged");
+            for (table, _, _) in DAMAGE {
+                replace_value(&h, table, "track_id", &second, &next);
+            }
+            let singer = if change_singer {
+                delete_when_asked(&mut h, &opened);
+                h.ctrl.switch_profile(second.clone());
+                second
+            } else {
+                let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+                for (table, _, _) in DAMAGE {
+                    let sql = format!("UPDATE {table} SET profile_id = ?1 WHERE profile_id = ?2");
+                    assert_eq!(disk.execute(&sql, [&first, &second]).unwrap(), 1);
+                }
+                first
+            };
+            h.ctrl.clear_error();
+
+            decode_and_open(&mut h, next.clone());
+            if history_owners(&h) != all_but(table, &singer, &next) {
+                wrong.push(format!("{what}: another history"));
+            }
+            if h.ctrl.telemetry.semitone_shift != 0 {
+                wrong.push(format!("{what}: another preset's key"));
+            }
+            if !error(&h).contains(says) {
+                wrong.push(format!("{what}: says {:?}", error(&h)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn deleting_everything_forgets_the_history_shown() {
+    let (mut h, first, _) = two_singers();
+    let track = loaded_id(&h);
+    assert_eq!(history_owners(&h), all_but("nothing", &first, &track));
+    h.ctrl.delete_all_local_data();
+    assert_eq!(history_owners(&h), (Vec::new(), Vec::new()));
+}
