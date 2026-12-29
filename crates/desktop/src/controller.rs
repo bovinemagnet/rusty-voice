@@ -1324,14 +1324,8 @@ impl AppController {
         self.loading_track_id = None;
         self.recheck_review();
 
-        match self.db.list_presets(&self.active_profile_id, &track.id) {
-            Ok(presets) => self.saved_presets = presets,
-            Err(e) => self.record_error("Failed to load saved presets", e),
-        }
-        match self.db.list_attempts(&self.active_profile_id, &track.id) {
-            Ok(attempts) => self.track_attempts = attempts,
-            Err(e) => self.record_error("Failed to load attempt history", e),
-        }
+        self.clear_history();
+        self.load_history(&track.id);
 
         if let Some(shift) = self.pending_shift_after_decode.take() {
             self.telemetry.semitone_shift = shift;
@@ -2598,19 +2592,33 @@ impl AppController {
                 // The attempt waiting to be reopened is the last singer's (Plan 33).
                 self.after_edits
                     .take_if(|next| matches!(next, AfterEdits::ReopenAttempt(_)));
+                self.clear_history();
             }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
             self.refresh_library();
-            if let Some(track) = &self.loaded_track {
-                if let Ok(presets) = self.db.list_presets(&self.active_profile_id, &track.id) {
-                    self.saved_presets = presets;
-                }
-                if let Ok(attempts) = self.db.list_attempts(&self.active_profile_id, &track.id) {
-                    self.track_attempts = attempts;
-                }
+            if let Some(track) = self.loaded_track.clone() {
+                self.load_history(&track.id);
             }
         }
+    }
+
+    /// Reads the active singer's presets and attempts for a track. What cannot be read stays
+    /// as it was, so clear it first if it may be another singer's or track's (Plan 35).
+    fn load_history(&mut self, track_id: &str) {
+        match self.db.list_presets(&self.active_profile_id, track_id) {
+            Ok(presets) => self.saved_presets = presets,
+            Err(e) => self.record_error("Failed to load saved presets", e),
+        }
+        match self.db.list_attempts(&self.active_profile_id, track_id) {
+            Ok(attempts) => self.track_attempts = attempts,
+            Err(e) => self.record_error("Failed to load attempt history", e),
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.track_attempts.clear();
+        self.saved_presets.clear();
     }
 
     pub fn add_profile(&mut self, name: &str) {
@@ -2943,8 +2951,7 @@ impl AppController {
         self.loaded_revision = None;
         self.melody_editor = None;
         self.loaded_raw_contour.clear();
-        self.track_attempts.clear();
-        self.saved_presets.clear();
+        self.clear_history();
         self.session_state = SessionState::Idle;
         self.refresh_library();
         self.unfinished_deletion = Some(problems);
