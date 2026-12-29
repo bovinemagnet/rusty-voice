@@ -5118,3 +5118,102 @@ fn changing_singer_keeps_the_other_questions() {
     assert_eq!(h.ctrl.delete_prompt(), asked);
     assert!(asked.is_some());
 }
+
+// ---- Plan 34: deleting the open track stops it ----
+
+/// The playback commands sent since the last look, by name.
+fn playback(h: &TestHarness) -> Vec<&'static str> {
+    let name = |c: &AudioCommand| match c {
+        AudioCommand::Play => Some("play"),
+        AudioCommand::Pause => Some("pause"),
+        AudioCommand::RestartPhrase => Some("restart"),
+        _ => None,
+    };
+    h.audio.take_commands().iter().filter_map(name).collect()
+}
+
+fn delete_when_asked(h: &mut TestHarness, id: &str) {
+    h.ctrl.request_delete_track(id);
+    h.ctrl.discard_edits_and_continue();
+}
+
+type DeleteOpen = fn(&mut TestHarness, &str);
+const WAYS_TO_DELETE_THE_OPEN_TRACK: [(&str, DeleteOpen); 2] = [
+    ("track", delete_when_asked),
+    ("everything", |h, _| h.ctrl.delete_all_local_data()),
+];
+
+#[test]
+fn deleting_the_open_track_stops_it() {
+    for (what, delete) in WAYS_TO_DELETE_THE_OPEN_TRACK {
+        // The engine may not have reported yet that it is playing.
+        for reported in [true, false] {
+            let mut h = take_harness();
+            let id = loaded_id(&h);
+            playback(&h);
+            if reported {
+                sing_with_audio(&mut h, 2, &[0.5; 40]);
+            } else {
+                h.ctrl.play();
+            }
+            assert_eq!(h.ctrl.telemetry.playing, reported);
+            delete(&mut h, &id);
+            assert_eq!(playback(&h), ["play", "pause"], "{what}, {reported}");
+            assert_eq!(h.ctrl.last_error, None, "{what}");
+
+            // What was sung goes with the track.
+            h.ctrl.poll_background_events();
+            assert!(h.worker.take_save_requests().is_empty(), "{what}");
+            assert!(h.ctrl.db.attempt_ids().unwrap().is_empty(), "{what}");
+        }
+    }
+}
+
+/// The engine still holds the song, and the keyboard shortcuts work without a track.
+#[test]
+fn a_deleted_track_cannot_be_started_again() {
+    for (what, delete) in WAYS_TO_DELETE_THE_OPEN_TRACK {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        let id = loaded_id(&h);
+        delete(&mut h, &id);
+        playback(&h);
+        assert!(!h.ctrl.telemetry.playing);
+        h.ctrl.toggle_play_pause();
+        assert_eq!(playback(&h), [""; 0], "{what}: play");
+        h.ctrl.restart_phrase();
+        assert_eq!(playback(&h), [""; 0], "{what}: restart");
+    }
+}
+
+#[test]
+fn the_open_track_plays_on_unless_it_is_deleted() {
+    type Step = fn(&mut TestHarness, &str, &str);
+    let steps: [(&str, Step); 4] = [
+        ("asking", |h, open, _| h.ctrl.request_delete_track(open)),
+        ("keeping", |h, open, _| {
+            h.ctrl.request_delete_track(open);
+            h.ctrl.keep_editing();
+        }),
+        ("another track", |h, _, other| {
+            delete_when_asked(h, other);
+            assert_eq!(h.ctrl.track_items.len(), 1);
+        }),
+        ("failing", |h, open, _| {
+            h.ctrl.db.set_query_only(true).unwrap();
+            delete_when_asked(h, open);
+            assert!(h.ctrl.last_error.is_some());
+            h.ctrl.delete_all_local_data();
+        }),
+    ];
+    for (what, step) in steps {
+        let (mut h, open, other) = unsaved_note_and_another_track();
+        h.ctrl.play();
+        push_playing_telemetry(&h, 2, 1.0);
+        h.ctrl.poll_background_events();
+        playback(&h);
+        step(&mut h, &open, &other);
+        assert_eq!(playback(&h), [""; 0], "{what}");
+        assert_eq!(loaded_id(&h), open, "{what}");
+    }
+}
