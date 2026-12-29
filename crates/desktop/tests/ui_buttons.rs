@@ -468,7 +468,8 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Save Revision");
     assert!(d.evidence().unwrap().approved_notes >= 1);
 
-    // 7. Close Melody Editor, record an attempt, then test "Reopen" and "Delete".
+    // 7. Close Melody Editor, record an attempt, then test "Reopen" and "Delete", which
+    // asks first (Plan 36).
     click(d, "Edit Melody (ANA-04)");
     click(d, "2s Count-In");
     click(d, "▶ Play (Space)");
@@ -480,6 +481,14 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     click(d, "Reopen");
     wait_visible(d, "Overall:");
     click(d, "Delete");
+    wait_visible(d, "Delete attempt #1 (Overall ");
+    assert_eq!(d.evidence().unwrap().attempts, 1);
+    click(d, "Keep Attempt");
+    assert!(!has_visible(d, "Delete attempt #1"));
+    assert_eq!(d.evidence().unwrap().attempts, 1);
+    click(d, "Delete");
+    click(d, "Delete Attempt");
+    assert!(!has_visible(d, "Delete attempt #1"));
     assert_eq!(d.evidence().unwrap().attempts, 0);
 
     // 8. Reanalysis review modal buttons: "Cancel (Keep Existing)" and "Replace All with New Automatic".

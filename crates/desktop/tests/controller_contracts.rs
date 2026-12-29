@@ -5377,3 +5377,257 @@ fn deleting_everything_forgets_the_history_shown() {
     h.ctrl.delete_all_local_data();
     assert_eq!(history_owners(&h), (Vec::new(), Vec::new()));
 }
+
+// ---- Plan 36: deleting an attempt or its take asks first ----
+
+/// How the question names an attempt: as its row in the list does.
+fn attempt_name(h: &TestHarness, id: &str, number: usize) -> String {
+    let attempt = h.ctrl.db.get_attempt(id).unwrap().unwrap();
+    let score = attempt.summary.overall_score.unwrap();
+    format!("attempt #{number} (Overall {score:.0}/100)")
+}
+
+fn attempt_question(name: &str, has_take: bool) -> Option<String> {
+    let deleted = if has_take {
+        "its score and its recorded take"
+    } else {
+        "its score"
+    };
+    Some(format!(
+        "Delete {name}? This deletes {deleted}. This cannot be undone."
+    ))
+}
+
+fn take_question(name: &str) -> Option<String> {
+    Some(format!(
+        "Delete the recorded take of {name}? Its score is kept. This cannot be undone."
+    ))
+}
+
+type Request = fn(&mut AppController, &str);
+type Prompt = fn(&AppController) -> Option<String>;
+const SMALL_DELETIONS: [(&str, Request, Prompt); 2] = [
+    (
+        "attempt",
+        AppController::request_delete_attempt,
+        AppController::delete_attempt_prompt,
+    ),
+    (
+        "take",
+        AppController::request_delete_take,
+        AppController::delete_take_prompt,
+    ),
+];
+
+/// Which attempts are stored, newest first, and whether each has a take.
+fn stored_attempts(h: &TestHarness) -> Vec<(String, bool)> {
+    let singer = &h.ctrl.active_profile_id;
+    let attempts = h.ctrl.db.list_attempts(singer, &loaded_id(h)).unwrap();
+    let takes = take_store(h);
+    attempts
+        .into_iter()
+        .map(|a| (a.id.clone(), takes.path(&a.id).is_some()))
+        .collect()
+}
+
+#[test]
+fn deleting_an_attempt_or_its_take_asks_first() {
+    for (what, request, prompt) in SMALL_DELETIONS {
+        let mut h = take_harness();
+        let older = record_a_take(&mut h, 2);
+        let newer = record_a_take(&mut h, 3);
+        let both = [(newer.clone(), true), (older.clone(), true)];
+        let name = attempt_name(&h, &older, 1);
+        let (question, left) = if what == "take" {
+            (
+                take_question(&name),
+                vec![both[0].clone(), (older.clone(), false)],
+            )
+        } else {
+            (attempt_question(&name, true), vec![both[0].clone()])
+        };
+
+        request(&mut h.ctrl, &older);
+        for _ in 0..3 {
+            h.ctrl.poll_background_events();
+            assert_eq!(prompt(&h.ctrl), question, "{what}");
+            assert_eq!(stored_attempts(&h), both, "{what}: not answered yet");
+        }
+        let prompts = [
+            h.ctrl.delete_attempt_prompt(),
+            h.ctrl.delete_take_prompt(),
+            h.ctrl.delete_prompt(),
+            h.ctrl.delete_profile_prompt(),
+            h.ctrl.unsaved_prompt(),
+        ];
+        assert_eq!(prompts.iter().flatten().count(), 1, "{what}: {prompts:?}");
+        h.ctrl.keep_editing();
+        h.ctrl.poll_background_events();
+        assert_eq!(prompt(&h.ctrl), None, "{what}");
+        assert_eq!(stored_attempts(&h), both, "{what}: kept");
+
+        request(&mut h.ctrl, &older);
+        h.ctrl.discard_edits_and_continue();
+        assert_eq!(prompt(&h.ctrl), None, "{what}");
+        assert_eq!(stored_attempts(&h), left, "{what}: deleted");
+        assert_eq!(h.ctrl.track_attempts.len(), left.len(), "{what}");
+        assert_eq!(h.ctrl.last_error, None, "{what}");
+    }
+}
+
+#[test]
+fn the_question_about_an_attempt_mentions_a_take_only_if_there_is_one() {
+    let mut h = take_harness();
+    sing_with_audio(&mut h, 2, &[0.5; 40]);
+    h.ctrl.pause();
+    let id = h.ctrl.track_attempts[0].id.clone();
+    let name = attempt_name(&h, &id, 1);
+    h.ctrl.request_delete_attempt(&id);
+    let question = h.ctrl.delete_attempt_prompt();
+    assert_eq!(question, attempt_question(&name, true), "being written");
+    write_takes(&mut h);
+    let question = h.ctrl.delete_attempt_prompt();
+    assert_eq!(question, attempt_question(&name, true), "written");
+    h.ctrl.delete_take(&id);
+    let question = h.ctrl.delete_attempt_prompt();
+    assert_eq!(question, attempt_question(&name, false));
+}
+
+/// The rest of the app can still be used behind the window in egui.
+#[test]
+fn the_attempt_asked_about_is_the_one_deleted() {
+    type Change = fn(&mut TestHarness);
+    let changes: [(&str, Change); 4] = [
+        ("key", |h| h.ctrl.set_semitone_shift(2)),
+        ("another pass", |h| {
+            record_a_take(h, 4);
+        }),
+        ("edits saved", |h| {
+            assert!(h.ctrl.melody_unsaved());
+            h.ctrl.save_current_melody_revision();
+        }),
+        ("edits undone", |h| {
+            assert!(h.ctrl.melody_editor.as_mut().unwrap().undo());
+        }),
+    ];
+    for (what, request, prompt) in SMALL_DELETIONS {
+        for (change_name, change) in changes {
+            let what = format!("{what}, {change_name}");
+            let mut h = take_harness();
+            let older = record_a_take(&mut h, 2);
+            record_a_take(&mut h, 3);
+            if change_name.starts_with("edits") {
+                insert_note(&mut h);
+            }
+            request(&mut h.ctrl, &older);
+            let question = prompt(&h.ctrl);
+            assert!(question.is_some(), "{what}");
+            change(&mut h);
+            h.ctrl.poll_background_events();
+            assert_eq!(prompt(&h.ctrl), question, "{what}");
+
+            let mut expected = stored_attempts(&h);
+            assert_eq!(expected.pop(), Some((older.clone(), true)), "{what}");
+            if what.starts_with("take") {
+                expected.push((older, false));
+            }
+            h.ctrl.discard_edits_and_continue();
+            assert_eq!(stored_attempts(&h), expected, "{what}");
+        }
+    }
+}
+
+/// The attempt is no longer listed, so the question would be about something out of sight.
+#[test]
+fn a_change_of_singer_or_track_withdraws_the_question_about_an_attempt() {
+    type Change = fn(&mut TestHarness, &str, &str);
+    let changes: [(&str, Change); 4] = [
+        ("switch", |h, second, _| {
+            h.ctrl.switch_profile(second.into())
+        }),
+        ("add", |h, _, _| h.ctrl.add_profile("Third")),
+        ("track", |h, _, other| decode_and_open(h, other.into())),
+        ("everything", |h, _, _| h.ctrl.delete_all_local_data()),
+    ];
+    for (what, request, prompt) in SMALL_DELETIONS {
+        for (change_name, change) in changes {
+            let what = format!("{what}, {change_name}");
+            let (mut h, _, second) = two_singers();
+            import_tracks(&mut h, 1);
+            let other = finish_next_analysis(&mut h, 60.0);
+            let id = h.ctrl.track_attempts[0].id.clone();
+            request(&mut h.ctrl, &id);
+            assert!(prompt(&h.ctrl).is_some(), "{what}");
+            change(&mut h, &second, &other);
+            assert_eq!(prompt(&h.ctrl), None, "{what}");
+            // Nothing is left waiting that an answer could still set off.
+            h.ctrl.discard_edits_and_continue();
+            if change_name != "everything" {
+                assert!(h.ctrl.db.get_attempt(&id).unwrap().is_some(), "{what}");
+                assert_eq!(take_files(&h), 2, "{what}");
+            }
+        }
+    }
+}
+
+/// Choosing the active singer again changes nothing, so the question stays.
+#[test]
+fn choosing_the_same_singer_keeps_the_question_about_an_attempt() {
+    for (what, request, prompt) in SMALL_DELETIONS {
+        let (mut h, first, _) = two_singers();
+        let id = h.ctrl.track_attempts[0].id.clone();
+        request(&mut h.ctrl, &id);
+        h.ctrl.switch_profile(first);
+        assert!(prompt(&h.ctrl).is_some(), "{what}");
+    }
+}
+
+#[test]
+fn the_question_about_an_attempt_gives_way_to_later_requests_only() {
+    for (what, request, prompt) in SMALL_DELETIONS {
+        let mut h = take_harness();
+        let id = record_a_take(&mut h, 2);
+        insert_note(&mut h);
+        import_tracks(&mut h, 1);
+        let other = finish_next_analysis(&mut h, 60.0);
+        // The track was opened before the deletion was asked for.
+        h.ctrl.open_track_for_practice(&other, None);
+        request(&mut h.ctrl, &id);
+        finish_loading(&mut h);
+        assert!(prompt(&h.ctrl).is_some(), "{what}: still asked");
+        assert_eq!(h.ctrl.unsaved_prompt(), None, "{what}");
+
+        h.ctrl.open_track_for_practice(&other, None);
+        finish_loading(&mut h);
+        assert_eq!(prompt(&h.ctrl), None, "{what}");
+        assert!(h.ctrl.unsaved_prompt().is_some(), "{what}: about opening");
+        h.ctrl.keep_editing();
+        assert_eq!(stored_attempts(&h), [(id, true)], "{what}");
+    }
+}
+
+#[test]
+fn an_attempt_that_cannot_be_deleted_stays() {
+    let mut h = take_harness();
+    let id = record_a_take(&mut h, 2);
+    h.ctrl.request_delete_attempt(&id);
+    h.ctrl.db.set_query_only(true).unwrap();
+    h.ctrl.discard_edits_and_continue();
+    assert!(error(&h).contains("Failed to delete saved attempt"));
+    assert_eq!(h.ctrl.delete_attempt_prompt(), None);
+    assert_eq!(stored_attempts(&h), [(id, true)]);
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+}
+
+#[test]
+fn an_attempt_that_is_not_listed_is_not_asked_about() {
+    for (what, request, prompt) in SMALL_DELETIONS {
+        let mut h = take_harness();
+        let id = record_a_take(&mut h, 2);
+        h.ctrl.set_semitone_shift(2);
+        for unlisted in ["none", &id] {
+            request(&mut h.ctrl, unlisted);
+            assert_eq!(prompt(&h.ctrl), None, "{what}");
+        }
+    }
+}

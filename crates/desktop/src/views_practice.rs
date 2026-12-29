@@ -733,13 +733,13 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
         ctrl.reopen_attempt(&id);
     }
     if let Some(id) = delete_id {
-        ctrl.delete_attempt(&id);
+        ctrl.request_delete_attempt(&id);
     }
     if let Some(id) = play_take_id {
         ctrl.play_take(&id);
     }
     if let Some(id) = delete_take_id {
-        ctrl.delete_take(&id);
+        ctrl.request_delete_take(&id);
     }
 }
 
