@@ -1,6 +1,6 @@
 # Plan 33 — A waiting `Reopen` belongs to the singer who asked
 
-Status (29 December 2026): implemented on `fix/reopen-question-follows-singer`, headless-tested only. Requirements: PRO-01, HIS-01. Depends on Plans 23 and 32.
+Status (29 December 2026): merged (PR #27), headless-tested only. Requirements: PRO-01, HIS-01. Depends on Plans 23 and 32.
 
 **Goal:** changing the profile while `Reopen` waits for an answer does not reopen the previous singer's attempt.
 

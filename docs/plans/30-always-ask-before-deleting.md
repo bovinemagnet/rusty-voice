@@ -52,7 +52,7 @@ Twenty-two breakages were made on purpose. One survived at first: deleting a tra
 
 - The window does not say how many attempts and takes there are.
 - Deleting one attempt, one take or a profile still does not ask. (Profiles fixed in [Plan 31](31-ask-before-deleting-profile.md).)
-- Deleting the open track while it plays sends no pause to the audio engine. The Practice tab then shows no `Pause` button, though the space bar still works there. This is older than this plan, and was seen with simulated audio only.
+- Deleting the open track while it plays sends no pause to the audio engine. The Practice tab then shows no `Pause` button, though the space bar still works there. This is older than this plan, and was seen with simulated audio only. (Fixed in [Plan 34](34-stop-a-deleted-track.md).)
 
 ## Commands
 

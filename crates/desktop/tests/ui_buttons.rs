@@ -566,9 +566,11 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     assert!(!has_visible(d, "Note #1 "), "the note came back");
 
     // 12. Deleting the open track asks about unsaved edits, and saving is no answer to it
-    // (Plan 29).
+    // (Plan 29). It plays on until it is deleted, and cannot be started again (Plan 34).
     click(d, "Insert Note at Playhead (A3, 1.0s)");
     click(d, "Edit Melody (ANA-04)");
+    click(d, "▶ Play (Space)");
+    wait_visible(d, "⏸ Pause (Space)");
     click(d, "Library");
     let tracks = d.evidence().unwrap().tracks;
     click(d, "Delete Track Data");
@@ -579,6 +581,7 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     d.pump_frame();
     assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, tracks);
+    assert!(d.evidence().unwrap().playing);
 
     click(d, "Delete Track Data");
     wait_visible(d, "Keep Track");
@@ -587,6 +590,14 @@ fn scenario_melody_editor_and_reanalysis_modal_buttons(d: &mut dyn ButtonTestDri
     d.pump_frame();
     assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, tracks - 1);
+    d.pump_frame();
+    assert!(!d.evidence().unwrap().playing, "[{}]", d.frontend());
+    click(d, "Practice");
+    wait_visible(d, "No Track Loaded");
+    d.act(&Action::Key("Space".into())).unwrap();
+    d.pump_frame();
+    d.pump_frame();
+    assert!(!d.evidence().unwrap().playing, "[{}]", d.frontend());
 }
 
 /// Whether macOS would be told to wait if it asked the app to quit now (Plan 25).

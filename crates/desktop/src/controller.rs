@@ -1061,6 +1061,7 @@ impl AppController {
                     self.selected_track_id = None;
                 }
                 if self.loaded_track.as_ref().is_some_and(|t| t.id == track_id) {
+                    self.audio.send(AudioCommand::Pause);
                     self.loaded_track = None;
                     self.loaded_analysis_id = None;
                     self.loaded_revision = None;
@@ -1385,7 +1386,11 @@ impl AppController {
 
     // --- Transport & Practice Commands ---
 
+    /// Does nothing without a track: the engine still holds one that was deleted (Plan 34).
     pub fn play(&mut self) {
+        if self.loaded_track.is_none() {
+            return;
+        }
         self.cancel_loading_take();
         self.audio.send(AudioCommand::Play);
     }
@@ -1410,7 +1415,11 @@ impl AppController {
         }
     }
 
+    /// Does nothing without a track, as with `play`.
     pub fn restart_phrase(&mut self) {
+        if self.loaded_track.is_none() {
+            return;
+        }
         self.cancel_loading_take();
         self.audio.send(AudioCommand::RestartPhrase);
     }
@@ -2928,6 +2937,7 @@ impl AppController {
         self.confirm_delete_all = false;
         self.after_edits = None;
         self.reanalysis_review = None;
+        self.audio.send(AudioCommand::Pause);
         self.loaded_track = None;
         self.loaded_analysis_id = None;
         self.loaded_revision = None;
