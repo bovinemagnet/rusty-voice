@@ -1688,7 +1688,20 @@ pub fn render_practice_view(
     }
 
     if let Some(notice) = view.ctrl.unreadable_presets_readout() {
-        util_bar = util_bar.child(label(&reg, notice, theme.text, 12.0, false));
+        util_bar = util_bar
+            .child(label(&reg, notice, theme.text, 12.0, false))
+            .child(button(
+                &reg,
+                theme,
+                "prac-delete-unreadable",
+                "Delete Unreadable Presets",
+                true,
+                cx,
+                |this, _, _, cx| {
+                    this.ctrl.request_delete_unreadable_presets();
+                    cx.notify();
+                },
+            ));
     }
 
     root = root.child(transport_bar).child(util_bar).child(hsep(theme));
@@ -2395,7 +2408,27 @@ fn render_attempt_history_panel(
         ));
     }
     if let Some(notice) = view.ctrl.unreadable_attempts_readout() {
-        panel = panel.child(label(&reg, notice, theme.text, 12.0, false));
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(label(&reg, notice, theme.text, 12.0, false))
+                .child(button(
+                    &reg,
+                    theme,
+                    "att-delete-unreadable",
+                    "Delete Unreadable Attempts",
+                    true,
+                    cx,
+                    |this, _, _, cx| {
+                        this.ctrl.request_delete_unreadable_attempts();
+                        cx.notify();
+                    },
+                )),
+        );
     }
 
     // Progress for this phrase (Plan 10): pitch and timing over like-for-like

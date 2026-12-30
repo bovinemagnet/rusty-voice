@@ -557,7 +557,7 @@ impl Render for GpuiRustyVoiceView {
             ));
         }
 
-        // None of these deletions can be undone (Plans 30, 31 and 36)
+        // None of these deletions can be undone (Plans 30, 31, 36 and 41)
         for (title, prompt, (delete_id, delete), (keep_id, keep)) in [
             (
                 "Delete This Track?",
@@ -582,6 +582,18 @@ impl Render for GpuiRustyVoiceView {
                 self.ctrl.delete_take_prompt(),
                 ("delete-take", "Delete Take"),
                 ("take-keep", "Keep Take"),
+            ),
+            (
+                "Delete Unreadable Attempts?",
+                self.ctrl.delete_unreadable_attempts_prompt(),
+                ("delete-attempts", "Delete Attempts"),
+                ("attempts-keep", "Keep Attempts"),
+            ),
+            (
+                "Delete Unreadable Presets?",
+                self.ctrl.delete_unreadable_presets_prompt(),
+                ("delete-presets", "Delete Presets"),
+                ("presets-keep", "Keep Presets"),
             ),
         ] {
             let Some(prompt) = prompt else { continue };

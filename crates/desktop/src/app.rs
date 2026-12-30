@@ -279,7 +279,7 @@ impl RustyVoiceApp {
                 });
         }
 
-        // None of these deletions can be undone (Plans 30, 31 and 36)
+        // None of these deletions can be undone (Plans 30, 31, 36 and 41)
         for (title, prompt, delete, keep) in [
             (
                 "Delete This Track?",
@@ -304,6 +304,18 @@ impl RustyVoiceApp {
                 self.ctrl.delete_take_prompt(),
                 "Delete Take",
                 "Keep Take",
+            ),
+            (
+                "Delete Unreadable Attempts?",
+                self.ctrl.delete_unreadable_attempts_prompt(),
+                "Delete Attempts",
+                "Keep Attempts",
+            ),
+            (
+                "Delete Unreadable Presets?",
+                self.ctrl.delete_unreadable_presets_prompt(),
+                "Delete Presets",
+                "Keep Presets",
             ),
         ] {
             let Some(prompt) = prompt else { continue };

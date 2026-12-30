@@ -49,7 +49,7 @@ Eighteen breakages were made on purpose, in the library, the controller and both
 
 ## Known limitations
 
-- A damaged attempt or preset cannot be repaired or removed alone in the app. Deleting the profile, the track's data or everything removes it.
+- A damaged attempt or preset cannot be repaired or removed alone in the app. Deleting the profile, the track's data or everything removes it. (Removing: fixed in [Plan 41](41-delete-damaged-attempts.md).)
 - Opening a track takes the key and difficulty from the newest preset that can be read, which may be an older one than before the damage.
 - Damaged attempts are missing from the progress lines too.
 

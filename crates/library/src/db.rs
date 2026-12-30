@@ -1253,13 +1253,39 @@ impl LibraryDb {
         profile_id: &str,
         track_id: &str,
     ) -> Result<(Vec<PracticePreset>, usize), DbError> {
+        Ok(leave_out_damaged(self.read_presets(profile_id, track_id)?))
+    }
+
+    /// Every one of a singer's presets for a track, read or not, by its row ID.
+    fn read_presets(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+    ) -> Result<RowsById<PracticePreset>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, track_id, name, loop_start_frame, loop_end_frame, loop_sample_rate_hz, loop_enabled, semitone_shift, guide_level, difficulty, updated_at_utc FROM practice_presets WHERE profile_id = ?1 AND track_id = ?2 ORDER BY updated_at_utc DESC",
+            "SELECT id, profile_id, track_id, name, loop_start_frame, loop_end_frame, loop_sample_rate_hz, loop_enabled, semitone_shift, guide_level, difficulty, updated_at_utc, rowid FROM practice_presets WHERE profile_id = ?1 AND track_id = ?2 ORDER BY updated_at_utc DESC",
         )?;
         let rows = stmt.query_map(params![profile_id, track_id], |r| {
-            Ok(row_to_preset(r).map_err(DbError::from))
+            Ok((r.get(12)?, row_to_preset(r).map_err(DbError::from)))
         })?;
-        leave_out_damaged(rows)
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Deletes a singer's presets for a track that cannot be read now, all or none (Plan 41).
+    pub fn delete_unreadable_presets(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+    ) -> Result<(), DbError> {
+        self.in_transaction(|| {
+            for row_id in damaged_rows(self.read_presets(profile_id, track_id)?) {
+                self.conn.execute(
+                    "DELETE FROM practice_presets WHERE rowid = ?1",
+                    params![row_id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn delete_preset(&self, preset_id: &str) -> Result<(), DbError> {
@@ -1337,15 +1363,40 @@ impl LibraryDb {
         profile_id: &str,
         track_id: &str,
     ) -> Result<(Vec<AttemptRecord>, usize), DbError> {
+        Ok(leave_out_damaged(self.read_attempts(profile_id, track_id)?))
+    }
+
+    /// Every one of a singer's attempts at a track, read or not, by its row ID.
+    fn read_attempts(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+    ) -> Result<RowsById<AttemptRecord>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, settings_snapshot_json, created_at_utc FROM attempts WHERE profile_id = ?1 AND track_id = ?2 ORDER BY created_at_utc DESC, rowid DESC",
+            "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, settings_snapshot_json, created_at_utc, rowid FROM attempts WHERE profile_id = ?1 AND track_id = ?2 ORDER BY created_at_utc DESC, rowid DESC",
         )?;
         let rows = stmt.query_map(params![profile_id, track_id], |r| {
-            Ok(row_to_attempt_raw(r)
+            let attempt = row_to_attempt_raw(r)
                 .map_err(DbError::from)
-                .and_then(parse_attempt_raw))
+                .and_then(parse_attempt_raw);
+            Ok((r.get(13)?, attempt))
         })?;
-        leave_out_damaged(rows)
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Deletes a singer's attempts at a track that cannot be read now, all or none (Plan 41).
+    pub fn delete_unreadable_attempts(
+        &self,
+        profile_id: &str,
+        track_id: &str,
+    ) -> Result<(), DbError> {
+        self.in_transaction(|| {
+            for row_id in damaged_rows(self.read_attempts(profile_id, track_id)?) {
+                self.conn
+                    .execute("DELETE FROM attempts WHERE rowid = ?1", params![row_id])?;
+            }
+            Ok(())
+        })
     }
 
     // --- Persisted UI / Accessibility Preferences (Plan 4) ---
@@ -1539,20 +1590,22 @@ type RawAttemptRow = (
     String,
 );
 
-/// The rows that could be read, and how many could not. Only a failed query, the outer error,
-/// is an error here (Plan 37).
-fn leave_out_damaged<T>(
-    rows: impl Iterator<Item = rusqlite::Result<Result<T, DbError>>>,
-) -> Result<(Vec<T>, usize), DbError> {
-    let mut readable = Vec::new();
-    let mut damaged = 0;
-    for row in rows {
-        match row? {
-            Ok(item) => readable.push(item),
-            Err(_) => damaged += 1,
-        }
-    }
-    Ok((readable, damaged))
+/// Rows with their row IDs, which can be read even when nothing else in the row can. An error
+/// here is a damaged row; a failed query is not one (Plan 37).
+type RowsById<T> = Vec<(i64, Result<T, DbError>)>;
+
+/// The rows that could be read, and how many could not.
+fn leave_out_damaged<T>(rows: RowsById<T>) -> (Vec<T>, usize) {
+    let all = rows.len();
+    let readable: Vec<T> = rows.into_iter().filter_map(|(_, row)| row.ok()).collect();
+    let damaged = all - readable.len();
+    (readable, damaged)
+}
+
+/// The IDs of the rows that could not be read.
+fn damaged_rows<T>(rows: RowsById<T>) -> impl Iterator<Item = i64> {
+    rows.into_iter()
+        .filter_map(|(id, row)| row.is_err().then_some(id))
 }
 
 fn row_to_preset(r: &rusqlite::Row<'_>) -> rusqlite::Result<PracticePreset> {

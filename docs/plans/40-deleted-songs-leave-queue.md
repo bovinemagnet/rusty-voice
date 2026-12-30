@@ -1,6 +1,6 @@
 # Plan 40 — Deleted songs leave the analysis queue
 
-Status (30 December 2026): implemented on `fix/deleted-songs-leave-queue`, headless-tested only. Requirements: LIB-03, and deletion by track and of all data in section 8 of the PRD. Depends on Plans 3, 30 and 39.
+Status (30 December 2026): merged (PR #34), headless-tested only. Requirements: LIB-03, and deletion by track and of all data in section 8 of the PRD. Depends on Plans 3, 30 and 39.
 
 **Goal:** a deleted song is not listed anywhere on the Library tab.
 
