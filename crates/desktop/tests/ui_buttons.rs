@@ -868,6 +868,42 @@ fn scenario_damaged_attempt_and_preset(d: &mut dyn ButtonTestDriver) {
     // Practice goes on, and the notice stays beside what can be read.
     sing(d);
     wait_visible(d, "Could not read 1 saved attempt for this track.");
+
+    // They can be deleted, which asks first (Plan 41).
+    for (ask, question, keep, delete, notice) in [
+        (
+            "Delete Unreadable Attempts",
+            "Delete 1 saved attempt that could not be read",
+            "Keep Attempts",
+            "Delete Attempts",
+            "Could not read 1 saved attempt for this track.",
+        ),
+        (
+            "Delete Unreadable Presets",
+            "Delete 1 saved preset that could not be read",
+            "Keep Presets",
+            "Delete Presets",
+            "Could not read 1 saved preset for this track.",
+        ),
+    ] {
+        click(d, ask);
+        wait_visible(d, question);
+        d.pump_frame();
+        click(d, keep);
+        d.pump_frame();
+        assert!(!has_visible(d, question));
+        assert!(has_visible(d, notice));
+
+        click(d, ask);
+        wait_visible(d, question);
+        d.pump_frame();
+        click(d, delete);
+        d.pump_frame();
+        assert!(!has_visible(d, question));
+        assert!(!has_visible(d, notice), "[{}] {notice}", d.frontend());
+        assert!(!has_visible(d, ask), "[{}] {ask}", d.frontend());
+    }
+    wait_visible(d, "#1: Overall ");
 }
 
 fn with_egui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {

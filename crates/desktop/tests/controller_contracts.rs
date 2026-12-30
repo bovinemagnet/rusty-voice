@@ -6231,3 +6231,176 @@ fn a_failed_deletion_keeps_the_job() {
         assert_eq!(h.ctrl.last_error, None, "{way}");
     }
 }
+
+// ---- Plan 41: damaged attempts and presets can be deleted ----
+
+/// Asks about deleting the damaged attempts, or the damaged presets.
+fn ask_to_delete_unreadable(h: &mut TestHarness, table: &str) {
+    if table == "attempts" {
+        h.ctrl.request_delete_unreadable_attempts();
+    } else {
+        h.ctrl.request_delete_unreadable_presets();
+    }
+}
+
+fn unreadable_questions(h: &TestHarness) -> [Option<String>; 2] {
+    [
+        h.ctrl.delete_unreadable_attempts_prompt(),
+        h.ctrl.delete_unreadable_presets_prompt(),
+    ]
+}
+
+fn unreadable_question(table: &str, count: usize) -> [Option<String>; 2] {
+    let s = if count == 1 { "" } else { "s" };
+    if table == "attempts" {
+        let question = format!(
+            "Delete {count} saved attempt{s} that could not be read for this track, with any \
+             recorded takes? This cannot be undone. Attempts that can be read are kept."
+        );
+        [Some(question), None]
+    } else {
+        let question = format!(
+            "Delete {count} saved preset{s} that could not be read for this track? This \
+             cannot be undone. Presets that can be read are kept."
+        );
+        [None, Some(question)]
+    }
+}
+
+/// Three attempts with takes and three presets. The two older of each cannot be read.
+/// Returns the IDs of those that can.
+fn two_of_each_damaged() -> (TestHarness, [String; 2]) {
+    let (mut h, attempts) = three_of_each();
+    let presets = preset_ids(&h);
+    for id in &attempts[1..] {
+        let _ = damage(&h, "attempts", "summary_json", id);
+    }
+    for id in &presets[1..] {
+        let _ = damage(&h, "practice_presets", "loop_enabled", id);
+    }
+    h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
+    assert!(unreadable(&h).iter().all(Option::is_some));
+    (h, [attempts[0].clone(), presets[0].clone()])
+}
+
+const TABLES: [&str; 2] = ["attempts", "practice_presets"];
+
+#[test]
+fn damaged_attempts_and_presets_are_deleted_once_confirmed() {
+    for (n, table) in TABLES.into_iter().enumerate() {
+        let (mut h, [attempt, preset]) = two_of_each_damaged();
+        let mut says = unreadable(&h);
+        ask_to_delete_unreadable(&mut h, table);
+        for _ in 0..3 {
+            h.ctrl.poll_background_events();
+        }
+        assert_eq!(unreadable_questions(&h), unreadable_question(table, 2));
+        assert_eq!(h.ctrl.unsaved_prompt(), None);
+        h.ctrl.keep_editing();
+        assert_eq!(unreadable_questions(&h), [None, None]);
+        assert_eq!(unreadable(&h), says, "{table}: kept");
+        assert_eq!(take_files(&h), 3, "{table}: kept");
+
+        ask_to_delete_unreadable(&mut h, table);
+        h.ctrl.discard_edits_and_continue();
+        says[n] = None;
+        assert_eq!(unreadable(&h), says, "{table}");
+        assert_eq!(attempt_ids(&h), [attempt.as_str()], "{table}");
+        assert_eq!(preset_ids(&h), [preset], "{table}");
+        let takes = if table == "attempts" { 1 } else { 3 };
+        assert_eq!(take_files(&h), takes, "{table}");
+        assert!(h.ctrl.has_take(&attempt), "{table}");
+        assert_eq!(h.ctrl.last_error, None, "{table}");
+
+        // Nothing is left to ask about.
+        ask_to_delete_unreadable(&mut h, table);
+        assert_eq!(unreadable_questions(&h), [None, None], "{table}");
+    }
+}
+
+#[test]
+fn what_is_readable_again_when_the_answer_comes_is_kept() {
+    for table in TABLES {
+        let (mut h, attempts) = three_of_each();
+        let presets = preset_ids(&h);
+        let (column, id) = match table {
+            "attempts" => ("summary_json", &attempts[1]),
+            _ => ("loop_enabled", &presets[1]),
+        };
+        let repair = damage(&h, table, column, id);
+        h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
+        ask_to_delete_unreadable(&mut h, table);
+        assert_eq!(unreadable_questions(&h), unreadable_question(table, 1));
+        repair();
+        h.ctrl.discard_edits_and_continue();
+        assert_eq!(attempt_ids(&h), attempts, "{table}");
+        assert_eq!(preset_ids(&h), presets, "{table}");
+        assert_eq!(unreadable(&h), [None, None], "{table}");
+        assert_eq!(take_files(&h), 3, "{table}");
+    }
+}
+
+/// The question is about one singer and one track.
+#[test]
+fn a_change_of_singer_or_track_withdraws_the_question_about_damaged_rows() {
+    type Leave = fn(&mut TestHarness);
+    let ways: [(&str, Leave); 3] = [
+        ("singer", |h| h.ctrl.add_profile("Other")),
+        ("track", |h| {
+            let id = loaded_id(h);
+            decode_and_open(h, id);
+        }),
+        ("everything deleted", |h| h.ctrl.delete_all_local_data()),
+    ];
+    for table in TABLES {
+        for (what, leave) in ways {
+            let (mut h, _) = two_of_each_damaged();
+            let singer = h.ctrl.active_profile_id.clone();
+            let says = unreadable(&h);
+            ask_to_delete_unreadable(&mut h, table);
+            assert_eq!(unreadable_questions(&h), unreadable_question(table, 2));
+            leave(&mut h);
+            assert_eq!(unreadable_questions(&h), [None, None], "{table}, {what}");
+            h.ctrl.discard_edits_and_continue();
+            if what != "everything deleted" {
+                h.ctrl.switch_profile(singer);
+                assert_eq!(unreadable(&h), says, "{table}, {what}");
+            }
+        }
+    }
+}
+
+/// With edits unsaved, opening a track is a question too, and must not push this one out.
+#[test]
+fn the_question_about_damaged_rows_stays_when_a_track_has_loaded() {
+    for table in TABLES {
+        let (mut h, _) = two_of_each_damaged();
+        let open = loaded_id(&h);
+        import_tracks(&mut h, 1);
+        let other = finish_next_analysis(&mut h, 60.0);
+        insert_note(&mut h);
+        h.ctrl.open_track_for_practice(&other, None);
+        ask_to_delete_unreadable(&mut h, table);
+        assert_eq!(unreadable_questions(&h), unreadable_question(table, 2));
+        finish_loading(&mut h);
+        assert_eq!(unreadable_questions(&h), unreadable_question(table, 2));
+        assert_eq!(loaded_id(&h), open);
+    }
+}
+
+#[test]
+fn damaged_rows_that_cannot_be_deleted_stay_and_an_error_says_so() {
+    for (table, says) in [
+        ("attempts", "Failed to delete unreadable attempts"),
+        ("practice_presets", "Failed to delete unreadable presets"),
+    ] {
+        let (mut h, _) = two_of_each_damaged();
+        let before = unreadable(&h);
+        ask_to_delete_unreadable(&mut h, table);
+        h.ctrl.db.set_query_only(true).unwrap();
+        h.ctrl.discard_edits_and_continue();
+        assert!(error(&h).contains(says), "{}", error(&h));
+        assert_eq!(unreadable(&h), before, "{table}");
+        assert_eq!(take_files(&h), 3, "{table}");
+    }
+}

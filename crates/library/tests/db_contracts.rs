@@ -1004,51 +1004,53 @@ fn read_ids(db: &LibraryDb, table: &str) -> (Vec<String>, usize) {
     }
 }
 
+/// Every column that can be damaged alone, by table, and what is written there.
+const DAMAGES: [(&str, &[&str], &str); 3] = [
+    // Not text, and not a number: no column accepts it.
+    (
+        "attempts",
+        &[
+            "id",
+            "melody_revision_id",
+            "semitone_shift",
+            "difficulty",
+            "phrase_start_sec",
+            "phrase_end_sec",
+            "calibrated",
+            "completion_status",
+            "summary_json",
+            "settings_snapshot_json",
+            "created_at_utc",
+        ],
+        "X'FF'",
+    ),
+    (
+        "practice_presets",
+        &[
+            "id",
+            "name",
+            "loop_start_frame",
+            "loop_end_frame",
+            "loop_sample_rate_hz",
+            "loop_enabled",
+            "semitone_shift",
+            "guide_level",
+            "difficulty",
+            "updated_at_utc",
+        ],
+        "X'FF'",
+    ),
+    // Text, as it should be, but cut short.
+    (
+        "attempts",
+        &["summary_json", "settings_snapshot_json"],
+        "'{\"overall'",
+    ),
+];
+
 #[test]
 fn a_damaged_row_is_left_out_and_counted() {
-    let damages: [(&str, &[&str], &str); 3] = [
-        // Not text, and not a number: no column accepts it.
-        (
-            "attempts",
-            &[
-                "id",
-                "melody_revision_id",
-                "semitone_shift",
-                "difficulty",
-                "phrase_start_sec",
-                "phrase_end_sec",
-                "calibrated",
-                "completion_status",
-                "summary_json",
-                "settings_snapshot_json",
-                "created_at_utc",
-            ],
-            "X'FF'",
-        ),
-        (
-            "practice_presets",
-            &[
-                "id",
-                "name",
-                "loop_start_frame",
-                "loop_end_frame",
-                "loop_sample_rate_hz",
-                "loop_enabled",
-                "semitone_shift",
-                "guide_level",
-                "difficulty",
-                "updated_at_utc",
-            ],
-            "X'FF'",
-        ),
-        // Text, as it should be, but cut short.
-        (
-            "attempts",
-            &["summary_json", "settings_snapshot_json"],
-            "'{\"overall'",
-        ),
-    ];
-    for (table, columns, value) in damages {
+    for (table, columns, value) in DAMAGES {
         for column in columns {
             let tmp = TempDir::new().unwrap();
             let path = tmp.path().join("damaged.sqlite");
@@ -1086,5 +1088,90 @@ fn a_failed_query_is_not_taken_for_damaged_rows() {
         }
         assert!(db.list_attempts("p1", "t1").is_err(), "{sql}");
         assert!(db.list_presets("p1", "t1").is_err(), "{sql}");
+    }
+}
+
+fn delete_unreadable(
+    db: &LibraryDb,
+    table: &str,
+    singer: &str,
+    track: &str,
+) -> Result<(), rusty_voice_library::db::DbError> {
+    if table == "attempts" {
+        db.delete_unreadable_attempts(singer, track)
+    } else {
+        db.delete_unreadable_presets(singer, track)
+    }
+}
+
+/// Plan 41: what can be read is never deleted, nor anything of another singer or track.
+#[test]
+fn only_damaged_rows_of_that_singer_and_track_are_deleted() {
+    for (table, columns, value) in DAMAGES {
+        for column in columns {
+            let what = format!("{table}.{column}");
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join("damaged.sqlite");
+            let db = three_attempts_and_presets(&path);
+            let all = read_ids(&db, table);
+            delete_unreadable(&db, table, "p1", "t1").unwrap();
+            assert_eq!(read_ids(&db, table), all, "{what}: nothing was damaged");
+
+            let disk = rusqlite::Connection::open(&path).unwrap();
+            let sql = format!("UPDATE {table} SET {column} = {value} WHERE id = '2'");
+            assert_eq!(disk.execute(&sql, []).unwrap(), 1);
+            let readable = vec!["3".to_owned(), "1".to_owned()];
+            for (singer, track) in [("p2", "t1"), ("p1", "t2")] {
+                delete_unreadable(&db, table, singer, track).unwrap();
+                assert_eq!(read_ids(&db, table), (readable.clone(), 1), "{what}");
+            }
+            delete_unreadable(&db, table, "p1", "t1").unwrap();
+            assert_eq!(read_ids(&db, table), (readable, 0), "{what}");
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            let kept: i64 = disk.query_row(&sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(kept, 2, "{what}");
+            let other = DAMAGES.iter().find(|d| d.0 != table).unwrap().0;
+            assert_eq!(read_ids(&db, other).0.len(), 3, "{what}: the other table");
+        }
+    }
+}
+
+/// An unknown difficulty is read as Standard, so such a row is not damaged.
+#[test]
+fn deleting_damaged_rows_is_all_or_nothing_and_spares_what_can_be_read() {
+    for (table, damage) in [
+        ("attempts", "summary_json = 'damaged'"),
+        ("practice_presets", "loop_enabled = 'damaged'"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("damaged.sqlite");
+        let db = three_attempts_and_presets(&path);
+        let disk = rusqlite::Connection::open(&path).unwrap();
+        disk.execute_batch(&format!(
+            "UPDATE {table} SET difficulty = 'unknown' WHERE id = '3';
+             UPDATE {table} SET {damage} WHERE id != '3';
+             CREATE TRIGGER refuse BEFORE DELETE ON {table}
+             WHEN (SELECT COUNT(*) FROM {table}) < 3
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+        let before = (vec!["3".to_owned()], 2);
+        assert_eq!(read_ids(&db, table), before);
+        assert!(delete_unreadable(&db, table, "p1", "t1").is_err());
+        assert_eq!(read_ids(&db, table), before, "{table}: one was refused");
+
+        disk.execute_batch(&format!(
+            "DROP TRIGGER refuse; ALTER TABLE {table} RENAME COLUMN difficulty TO hidden;"
+        ))
+        .unwrap();
+        assert!(delete_unreadable(&db, table, "p1", "t1").is_err());
+        disk.execute_batch(&format!(
+            "ALTER TABLE {table} RENAME COLUMN hidden TO difficulty;"
+        ))
+        .unwrap();
+        assert_eq!(read_ids(&db, table), before, "{table}: a failed query");
+
+        delete_unreadable(&db, table, "p1", "t1").unwrap();
+        assert_eq!(read_ids(&db, table), (vec!["3".to_owned()], 0), "{table}");
     }
 }

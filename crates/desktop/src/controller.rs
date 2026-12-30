@@ -83,6 +83,10 @@ enum AfterEdits {
         id: String,
         name: String,
     },
+    /// Deleting the active singer's attempts, or presets, for the open track that cannot be
+    /// read (Plan 41). Holds how many there were when this was asked for.
+    DeleteUnreadableAttempts(usize),
+    DeleteUnreadablePresets(usize),
 }
 
 impl AfterEdits {
@@ -95,6 +99,8 @@ impl AfterEdits {
                 | Self::DeleteProfile(_)
                 | Self::DeleteAttempt { .. }
                 | Self::DeleteTake { .. }
+                | Self::DeleteUnreadableAttempts(_)
+                | Self::DeleteUnreadablePresets(_)
         )
     }
 }
@@ -1959,6 +1965,47 @@ impl AppController {
         }
     }
 
+    /// Asks before deleting the attempts left out of the list, if any were (Plan 41).
+    pub fn request_delete_unreadable_attempts(&mut self) {
+        if self.unreadable_attempts > 0 {
+            let count = self.unreadable_attempts;
+            self.after_edits = Some(AfterEdits::DeleteUnreadableAttempts(count));
+        }
+    }
+
+    /// The same for presets.
+    pub fn request_delete_unreadable_presets(&mut self) {
+        if self.unreadable_presets > 0 {
+            let count = self.unreadable_presets;
+            self.after_edits = Some(AfterEdits::DeleteUnreadablePresets(count));
+        }
+    }
+
+    fn delete_unreadable_attempts(&mut self) {
+        let Some(track) = self.loaded_track.clone() else {
+            return;
+        };
+        let singer = &self.active_profile_id;
+        if let Err(e) = self.db.delete_unreadable_attempts(singer, &track.id) {
+            self.record_error("Failed to delete unreadable attempts", e);
+            return;
+        }
+        self.remove_orphaned_takes();
+        self.load_history(&track.id);
+    }
+
+    fn delete_unreadable_presets(&mut self) {
+        let Some(track) = self.loaded_track.clone() else {
+            return;
+        };
+        let singer = &self.active_profile_id;
+        if let Err(e) = self.db.delete_unreadable_presets(singer, &track.id) {
+            self.record_error("Failed to delete unreadable presets", e);
+            return;
+        }
+        self.load_history(&track.id);
+    }
+
     // --- Take recording (Plan 14) ---
 
     /// Makes take recording available, keeping takes in `store`. Takes whose attempt is
@@ -2407,7 +2454,9 @@ impl AppController {
             AfterEdits::DeleteTrack(_)
             | AfterEdits::DeleteProfile(_)
             | AfterEdits::DeleteAttempt { .. }
-            | AfterEdits::DeleteTake { .. } => return None,
+            | AfterEdits::DeleteTake { .. }
+            | AfterEdits::DeleteUnreadableAttempts(_)
+            | AfterEdits::DeleteUnreadablePresets(_) => return None,
         };
         let left_out = self
             .melody_past_end_readout()
@@ -2481,6 +2530,33 @@ impl AppController {
         ))
     }
 
+    /// What the window about deleting attempts that cannot be read says, or `None` when that
+    /// was not asked for.
+    #[must_use]
+    pub fn delete_unreadable_attempts_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteUnreadableAttempts(count)) = self.after_edits else {
+            return None;
+        };
+        Some(format!(
+            "Delete {} that could not be read for this track, with any recorded takes? This \
+             cannot be undone. Attempts that can be read are kept.",
+            counted(count, "saved attempt")
+        ))
+    }
+
+    /// The same for presets.
+    #[must_use]
+    pub fn delete_unreadable_presets_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteUnreadablePresets(count)) = self.after_edits else {
+            return None;
+        };
+        Some(format!(
+            "Delete {} that could not be read for this track? This cannot be undone. Presets \
+             that can be read are kept.",
+            counted(count, "saved preset")
+        ))
+    }
+
     /// Saves the edits, then does what was asked for. If they cannot be saved, the question
     /// stays.
     pub fn save_edits_and_continue(&mut self) {
@@ -2504,6 +2580,8 @@ impl AppController {
             Some(AfterEdits::DeleteProfile(id)) => self.delete_profile(&id),
             Some(AfterEdits::DeleteAttempt { id, .. }) => self.delete_attempt(&id),
             Some(AfterEdits::DeleteTake { id, .. }) => self.delete_take(&id),
+            Some(AfterEdits::DeleteUnreadableAttempts(_)) => self.delete_unreadable_attempts(),
+            Some(AfterEdits::DeleteUnreadablePresets(_)) => self.delete_unreadable_presets(),
             None => {}
         }
     }
@@ -2741,7 +2819,10 @@ impl AppController {
         self.after_edits.take_if(|next| {
             matches!(
                 next,
-                AfterEdits::DeleteAttempt { .. } | AfterEdits::DeleteTake { .. }
+                AfterEdits::DeleteAttempt { .. }
+                    | AfterEdits::DeleteTake { .. }
+                    | AfterEdits::DeleteUnreadableAttempts(_)
+                    | AfterEdits::DeleteUnreadablePresets(_)
             )
         });
     }
@@ -3395,7 +3476,9 @@ impl AppController {
                     AfterEdits::DeleteTrack(_)
                     | AfterEdits::DeleteProfile(_)
                     | AfterEdits::DeleteAttempt { .. }
-                    | AfterEdits::DeleteTake { .. },
+                    | AfterEdits::DeleteTake { .. }
+                    | AfterEdits::DeleteUnreadableAttempts(_)
+                    | AfterEdits::DeleteUnreadablePresets(_),
                 )
                 | None => {}
                 Some(_) => self.discard_edits_and_continue(),
