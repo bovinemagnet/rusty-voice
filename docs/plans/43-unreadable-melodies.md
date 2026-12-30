@@ -1,6 +1,6 @@
 # Plan 43 — Corrections that cannot be read are not replaced unasked
 
-Status (30 December 2026): implemented on `fix/unreadable-melody-keeps-corrections`, headless-tested only. Requirement: ANA-04. Depends on Plans 3, 21 and 42.
+Status (30 December 2026): merged (PR #37), headless-tested only. Requirement: ANA-04. Depends on Plans 3, 21 and 42.
 
 **Goal:** a new analysis never takes the place of the singer's corrections without asking, even when the saved melody, or the analysis it was made from, cannot be read.
 
@@ -54,7 +54,7 @@ Of 27 breakages made on purpose, 26 were caught, two of them only after `a_cover
 
 ## Known limitations
 
-- What was removed before an earlier analysis (Plan 42) is still forgotten if that analysis, or the melody made from it, cannot be read. Merging then brings the note back and the window does not warn of it. If that removal was the only correction left, after `Reset to Auto` and `Save Revision`, the new analysis is used without asking. Both were tried once, and have no test.
+- What was removed before an earlier analysis (Plan 42) is still forgotten if that analysis, or the melody made from it, cannot be read. Merging then brings the note back and the window does not warn of it. If that removal was the only correction left, after `Reset to Auto` and `Save Revision`, the new analysis is used without asking. Both were tried once, and have no test. (Since [Plan 44](44-unreadable-history.md) the app asks and warns in both cases. The note is still forgotten.)
 - If the damaged melody is still open, the corrections on screen are whole, but the window cannot merge them, and `Replace All with New Automatic` drops them. `Cancel (Keep Existing)` and then `Save Revision` stores them again.
 - A review of unsaved edits now reads the old analysis from the library file rather than from memory. As in Plan 42, the time this takes has not been measured with a real song.
 - A damaged melody cannot be repaired, and earlier saved versions of it are not offered.
