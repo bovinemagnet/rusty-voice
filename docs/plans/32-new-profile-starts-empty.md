@@ -36,12 +36,12 @@ Both failed first. No existing test was changed. Nine breakages were made on pur
 
 ## Known limitations
 
-- The pitch line already drawn on the piano roll stays until the next pass, seek or track.
-- A recording that is playing goes on after the singer changes.
+- The pitch line already drawn on the piano roll stays until the next pass, seek or track. (Fixed in [Plan 38](38-singer-change-stops-activity.md).)
+- A recording that is playing goes on after the singer changes. (Fixed in [Plan 38](38-singer-change-stops-activity.md).)
 - In egui the profile can be changed behind the question that `Reopen` asks about unsaved edits. Answering it then reopens the previous singer's attempt, and shows its score. (Fixed in [Plan 33](33-reopen-belongs-to-the-singer.md).)
 - If the presets cannot be read from the database when the singer changes, the previous singer's stay on screen. No error is shown for them or for attempts. (Fixed in [Plan 35](35-unreadable-history.md).)
-- A singer with no saved range is offered the previous singer's notes in the `Low note` and `High note` boxes. They are not saved until `Save Comfortable Range` is clicked.
-- A guided range exercise or a warm-up that is running goes on for the next singer.
+- A singer with no saved range is offered the previous singer's notes in the `Low note` and `High note` boxes. They are not saved until `Save Comfortable Range` is clicked. (Fixed in [Plan 38](38-singer-change-stops-activity.md).)
+- A guided range exercise or a warm-up that is running goes on for the next singer. (Fixed in [Plan 38](38-singer-change-stops-activity.md).)
 
 These come from reading the code, and most were there before this plan.
 
