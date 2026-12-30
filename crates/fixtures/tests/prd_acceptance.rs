@@ -307,7 +307,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
     );
     db.save_melody_revision(&track.id, &rev2).unwrap();
 
-    let saved_attempts = db.list_attempts(&profile.id, &track.id).unwrap();
+    let (saved_attempts, _) = db.list_attempts(&profile.id, &track.id).unwrap();
     assert_eq!(saved_attempts[0].melody_revision_id, rev1.id);
     assert_ne!(
         db.get_latest_melody_revision(&track.id)
@@ -337,7 +337,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
         updated_at_utc: "2026-12-15T00:03:00Z".into(),
     };
     db.save_preset(&preset).unwrap();
-    assert_eq!(db.list_presets(&profile.id, &track.id).unwrap().len(), 1);
+    assert_eq!(db.list_presets(&profile.id, &track.id).unwrap().0.len(), 1);
 
     // Clear disposable stem cache: melody edits and practice history MUST survive (Section 8).
     assert!(cache.clear().unwrap() >= 1);
@@ -347,7 +347,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
             .unwrap()
             .user_modified
     );
-    assert_eq!(db.list_attempts(&profile.id, &track.id).unwrap().len(), 1);
+    assert_eq!(db.list_attempts(&profile.id, &track.id).unwrap().0.len(), 1);
 
     // Diagnostics export redacts file paths by default (Section 8).
     let diag = db.export_redacted_diagnostics().unwrap();

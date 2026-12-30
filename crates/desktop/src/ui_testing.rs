@@ -273,10 +273,10 @@ impl UiTestEnvironment {
         for p in &profiles {
             ev.range = p.comfortable_range.map(|r| (r.low_midi, r.high_midi));
             for t in &tracks {
-                let attempts = db.list_attempts(&p.id, &t.id).map_err(|e| e.to_string())?;
+                let (attempts, _) = db.list_attempts(&p.id, &t.id).map_err(|e| e.to_string())?;
                 ev.attempts += attempts.len();
                 ev.overall_score = attempts.first().and_then(|a| a.summary.overall_score);
-                let presets = db.list_presets(&p.id, &t.id).map_err(|e| e.to_string())?;
+                let (presets, _) = db.list_presets(&p.id, &t.id).map_err(|e| e.to_string())?;
                 ev.presets += presets.len();
                 ev.saved_loop = presets.last().and_then(|p| {
                     p.loop_start_frame.zip(p.loop_end_frame).map(|(a, b)| {

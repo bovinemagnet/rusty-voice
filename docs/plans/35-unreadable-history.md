@@ -36,7 +36,7 @@ Test seams: `FakeWorkerPort`, `FakeAudioPort`, and temporary databases in which 
 
 - `controller_contracts.rs`: `a_singer_whose_history_cannot_be_read_is_not_shown_the_last_ones`, `a_singers_own_history_stays_when_it_cannot_be_read_again`, `a_track_whose_history_cannot_be_read_is_not_shown_the_last_ones`, `deleting_everything_forgets_the_history_shown`.
 
-The first three failed first. The last guards what already worked. No existing test was changed.
+The first three failed first. The last guards what already worked. No existing test was changed. (Since [Plan 37](37-one-damaged-attempt.md), the first three rename a column on the disk, as one damaged row no longer makes a list unreadable.)
 
 Sixteen breakages were made on purpose. Two survived at first. One, keeping the lists when everything is deleted, led to the last test and is now caught. The other empties the lists on a change of singer only if a track is open. It makes no difference that can be seen: the lists are used only with a track open, and opening one empties them.
 
@@ -44,7 +44,7 @@ Adding a profile is not tested with a failed read, as a new profile has nothing 
 
 ## Known limitations
 
-- One damaged attempt hides all of that singer's attempts for the track, and the same goes for presets. The app offers no way to repair or remove it other than deleting the profile, the track's data or everything.
+- One damaged attempt hides all of that singer's attempts for the track, and the same goes for presets. (Fixed in [Plan 37](37-one-damaged-attempt.md): only the damaged one is left out.) The app offers no way to repair or remove it other than deleting the profile, the track's data or everything.
 - If both lists cannot be read, only the error about the attempts is shown.
 
 ## Commands

@@ -786,6 +786,51 @@ fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
     assert_eq!(d.evidence().unwrap().tracks, 0);
 }
 
+/// A damaged attempt and preset (Plan 37). As with a lost device, the fault comes from
+/// outside the app: its library file is changed behind its back, and it is started again.
+fn scenario_damaged_attempt_and_preset(d: &mut dyn ButtonTestDriver) {
+    let open = |d: &mut dyn ButtonTestDriver| {
+        click_containing(d, "ui-guide —");
+        click(d, "▶ Start Practice");
+        wait_visible(d, "▶ Play (Space)");
+    };
+    let sing = |d: &mut dyn ButtonTestDriver| {
+        click(d, "▶ Play (Space)");
+        d.act(&Action::Sing).unwrap();
+        click(d, "⏸ Pause (Space)");
+        wait_visible(d, "#1: Overall ");
+    };
+    click(d, "Isolated Vocal");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    open(d);
+    click_containing(d, "Note #1 ");
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Approve Reliable");
+    click(d, "Save Revision");
+    click(d, "Edit Melody (ANA-04)");
+    sing(d);
+    click(d, "Save Loop / Key");
+    assert!(!has_visible(d, "Could not read"));
+
+    let disk = rusqlite::Connection::open(d.root_dir().join("library.sqlite")).unwrap();
+    for table in ["attempts", "practice_presets"] {
+        let sql = format!("UPDATE {table} SET semitone_shift = 'damaged'");
+        assert_eq!(disk.execute(&sql, []).unwrap(), 1);
+    }
+    drop(disk);
+    d.act(&Action::Restart).unwrap();
+    wait_visible(d, "ui-guide —");
+    open(d);
+    wait_visible(d, "Could not read 1 saved attempt for this track.");
+    wait_visible(d, "Could not read 1 saved preset for this track.");
+    assert!(!has_visible(d, "#1: Overall "));
+
+    // Practice goes on, and the notice stays beside what can be read.
+    sing(d);
+    wait_visible(d, "Could not read 1 saved attempt for this track.");
+}
+
 fn with_egui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = EguiDriver::new(dir.path()).unwrap();
@@ -825,6 +870,11 @@ fn egui_practice_melody_editor_and_reanalysis_modal_buttons() {
 #[test]
 fn egui_closing_with_unsaved_edits() {
     with_egui(scenario_closing_with_unsaved_edits);
+}
+
+#[test]
+fn egui_damaged_attempt_and_preset() {
+    with_egui(scenario_damaged_attempt_and_preset);
 }
 
 #[test]
@@ -880,6 +930,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_closing_with_unsaved_edits() {
         with_gpui(scenario_closing_with_unsaved_edits);
+    }
+
+    #[test]
+    fn gpui_damaged_attempt_and_preset() {
+        with_gpui(scenario_damaged_attempt_and_preset);
     }
 
     #[test]
