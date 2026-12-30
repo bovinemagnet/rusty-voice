@@ -4218,7 +4218,8 @@ fn editing_a_note_after_a_merge_leaves_the_others_alone() {
 }
 
 /// Without the notes that were kept, the merged melody is the new analysis and nothing
-/// else, so there is nothing left to ask about.
+/// else, so there is nothing left to ask about. No analysis had found the kept note here,
+/// or deleting it would be remembered (Plan 45).
 #[test]
 fn deleting_the_kept_notes_leaves_the_analysis_uncorrected() {
     let (mut h, id) = unsaved_note();
@@ -6872,4 +6873,131 @@ fn damage_before_a_whole_analysis_is_not_asked_about() {
         let prompt = h.ctrl.review_prompt().unwrap();
         assert!(!prompt.contains("could not be read"), "{prompt}");
     }
+}
+
+// ---- Plan 45: a note kept by a merge and deleted afterwards stays deleted ----
+
+const KEPT: (f64, f64, f64) = (60.0, 0.2, 1.0);
+
+/// An open track whose analysed note was moved to [`KEPT`], and kept by a merge with an
+/// analysis that found nothing.
+fn kept_note(with_another: bool) -> TestHarness {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, KEPT.1, KEPT.2);
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    assert!(ed.move_note_pitch(1, KEPT.0));
+    if with_another {
+        insert_note(&mut h);
+    }
+    finish_reanalysis_with(&mut h, &[]);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h)[0], KEPT);
+    h
+}
+
+fn delete_nth_note(h: &mut TestHarness, n: usize) {
+    let id = h.ctrl.active_notes()[n].id;
+    assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(id));
+}
+
+/// ANA-04: the analysis in use never had the note, so only the melodies before show that
+/// one was found there.
+#[test]
+fn a_kept_note_deleted_later_stays_deleted() {
+    for with_another in [true, false] {
+        for (save, missed_again) in [(true, false), (false, false), (true, true)] {
+            let case = format!("other: {with_another}, saved: {save}, missed: {missed_again}");
+            let mut h = kept_note(with_another);
+            delete_nth_note(&mut h, 0);
+            if save {
+                h.ctrl.save_current_melody_revision();
+                let id = loaded_id(&h);
+                h = reopen(h);
+                decode_and_open(&mut h, id);
+            }
+            let left = if with_another { vec![ADDED] } else { vec![] };
+            if missed_again {
+                finish_reanalysis_with(&mut h, &[]);
+                h.ctrl.accept_reanalysis_merge();
+            }
+            assert_eq!(targets(&h), left, "{case}");
+
+            finish_reanalysis_with(&mut h, &[(0.2, 1.0), (1.2, 1.5)]);
+            let prompt = h.ctrl.review_prompt().unwrap_or_default();
+            assert!(
+                prompt.contains("Merging leaves out 1 new note where"),
+                "{case}: {prompt}"
+            );
+            h.ctrl.accept_reanalysis_merge();
+            let mut expected = vec![(55.0, 1.2, 1.5)];
+            expected.extend(left);
+            assert_eq!(targets(&h), expected, "{case}");
+
+            // Until the singer takes a whole analysis.
+            finish_reanalysis(&mut h);
+            h.ctrl.accept_reanalysis_replace();
+            finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+            assert_eq!(asked_about(&h), None, "{case}");
+        }
+    }
+}
+
+/// A note that is still there is a correction to keep, not something removed.
+#[test]
+fn a_kept_note_that_is_still_there_leaves_nothing_out() {
+    let mut h = kept_note(false);
+    for _ in 0..2 {
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0), (1.2, 1.5)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(!prompt.contains("leaves out"), "{prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [KEPT, (55.0, 1.2, 1.5)]);
+    }
+}
+
+/// The singer's own note where no analysis had found one says nothing about later ones,
+/// as before a merge.
+#[test]
+fn an_added_note_deleted_after_a_merge_is_not_remembered() {
+    let mut h = kept_note(true);
+    delete_nth_note(&mut h, 1);
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, &[(ADDED.1, ADDED.2)]);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [KEPT, (55.0, ADDED.1, ADDED.2)]);
+}
+
+/// Saved corrections that are gone on screen, but not saved so, are still asked about.
+#[test]
+fn corrections_dropped_on_screen_are_not_lost_unasked() {
+    // A reset is not taken for deleting each kept note.
+    let mut h = kept_note(true);
+    h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+    assert_eq!(targets(&h), []);
+    finish_reanalysis(&mut h);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(prompt.contains("2 user-edited target(s)"), "{prompt}");
+
+    // Nor is there anything on screen to ask about once an added note is deleted.
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    insert_note(&mut h);
+    h.ctrl.save_current_melody_revision();
+    delete_nth_note(&mut h, 1);
+    finish_reanalysis(&mut h);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(prompt.contains("1 user-edited target(s)"), "{prompt}");
+}
+
+/// A saved melody without the kept note looks the same however it was cleared, so a reset
+/// counts as deleting it.
+#[test]
+fn a_saved_reset_after_a_merge_is_asked_about() {
+    let mut h = kept_note(false);
+    h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+    let prompt = h.ctrl.review_prompt().unwrap_or_default();
+    assert!(prompt.contains("has deleted notes."), "{prompt}");
+    assert_eq!(targets(&h), []);
 }

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisQueue, MelodyEditor, MelodyRevision,
-    MidiPart, ReanalysisReview, read_midi_parts, write_midi,
+    MidiPart, ReanalysisReview, read_midi_parts, removed_spans, write_midi,
 };
 use rusty_voice_audio::{AudioCommand, AudioEvent, AudioTelemetry, DeviceInventory, MicStatus};
 use rusty_voice_library::db::DbError;
@@ -2654,12 +2654,23 @@ impl AppController {
         self.after_edits = None;
     }
 
-    /// The melody on screen, if it is this track's and has corrections not yet saved.
-    fn unsaved_corrections(&self, track_id: &str) -> Option<&MelodyEditor> {
-        let open = self.loaded_track.as_ref()?.id == track_id;
-        self.melody_editor
-            .as_ref()
-            .filter(|ed| open && self.melody_unsaved() && ed.notes() != ed.automatic_notes())
+    /// The melody on screen as it would be saved, if it is this track's and has corrections
+    /// not yet saved.
+    fn unsaved_corrections(&self, track_id: &str) -> Option<MelodyRevision> {
+        if self.loaded_track.as_ref()?.id != track_id || !self.melody_unsaved() {
+            return None;
+        }
+        let ed = self.melody_editor.as_ref()?;
+        let analysis_id = self.loaded_analysis_id.as_deref().unwrap_or_default();
+        let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
+        let melody = ed.commit_revision(analysis_id, parent_id, String::new());
+        // Deleting a note that a merge kept can leave just what the analysis found. So does
+        // a reset, but that is not a correction until it is saved (Plan 45).
+        let kept_note_deleted = || {
+            let (removed_before, _) = self.db.removed_before(&melody);
+            ed.is_dirty() && !removed_spans(&[], &removed_before, &melody.notes).is_empty()
+        };
+        (melody.user_modified || kept_note_deleted()).then_some(melody)
     }
 
     /// What to ask before these notes replace the track's melody, or `None` when it has no
@@ -2667,12 +2678,7 @@ impl AppController {
     /// (Plan 43).
     fn review_of(&self, track_id: &str, new_notes: &[NoteEvent]) -> Option<MelodyReview> {
         let melody = match self.unsaved_corrections(track_id) {
-            Some(ed) => {
-                // As it would be saved, so that what it was made from can be found.
-                let analysis_id = self.loaded_analysis_id.as_deref().unwrap_or_default();
-                let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
-                ed.commit_revision(analysis_id, parent_id, String::new())
-            }
+            Some(melody) => melody,
             None => match self.db.get_latest_melody_revision(track_id) {
                 Ok(rev) => rev?,
                 Err(_) => return Some(MelodyReview::Unreadable),
