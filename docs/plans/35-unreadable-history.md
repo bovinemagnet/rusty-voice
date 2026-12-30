@@ -1,6 +1,6 @@
 # Plan 35 — Attempts and presets that cannot be read
 
-Status (30 December 2026): implemented on `fix/unreadable-history-on-singer-change`, headless-tested only. Requirements: HIS-01, PRO-01, PRA-04. Depends on Plans 32 and 33.
+Status (30 December 2026): merged (PR #29), headless-tested only. Requirements: HIS-01, PRO-01, PRA-04. Depends on Plans 32 and 33.
 
 **Goal:** when attempts or presets cannot be read, the app says so and does not offer another singer's or track's presets instead.
 

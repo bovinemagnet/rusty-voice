@@ -282,11 +282,20 @@ fn journey(
             d.wait_visible("Stop Take")?;
             click(d, log, "Stop Take")?;
             click(d, log, "Delete")?;
-            expect_kept(d, 0, 0, "Delete removes the recording too")?;
+            d.wait_visible("This deletes its score and its recorded take.")?;
+            expect_kept(d, 1, 1, "Delete asks first")?;
+            click(d, log, "Delete Attempt")?;
+            expect_kept(d, 0, 0, "Delete Attempt removes the recording too")?;
 
             sing_pass(d, log)?;
             d.wait_visible("Play Take 1")?;
             click(d, log, "Delete Take 1")?;
+            d.wait_visible("Delete the recorded take of attempt #1")?;
+            expect_kept(d, 1, 1, "Delete Take 1 asks first")?;
+            click(d, log, "Keep Take")?;
+            expect_kept(d, 1, 1, "Keep Take keeps the recording")?;
+            click(d, log, "Delete Take 1")?;
+            click(d, log, "Delete Take")?;
             expect_kept(d, 1, 0, "Delete Take keeps the score")?;
 
             click(d, log, "Audio & Privacy")?;
@@ -382,9 +391,11 @@ fn journey(
             click(d, log, "Reopen")?;
             d.wait_visible("Overall:")?;
             click(d, log, "Delete")?;
+            d.wait_visible("Delete attempt #1 (Overall ")?;
+            click(d, log, "Delete Attempt")?;
             check(
                 d.evidence()?.attempts == 0,
-                "Delete did not remove saved attempt",
+                "Delete Attempt did not remove saved attempt",
             )?;
         }
         Scenario::ProgressTrend => {

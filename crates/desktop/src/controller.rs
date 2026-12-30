@@ -59,7 +59,7 @@ pub enum SessionState {
 }
 
 /// What was asked for and waits for an answer: anything that would replace unsaved melody
-/// edits (Plan 23), and every deletion of a track or profile.
+/// edits (Plan 23), and every deletion of a track, profile, attempt or take.
 enum AfterEdits {
     OpenTrack {
         track_id: String,
@@ -73,6 +73,16 @@ enum AfterEdits {
     DeleteTrack(String),
     /// Deleting a profile (Plan 31).
     DeleteProfile(String),
+    /// Deleting an attempt with its take, or only the take (Plan 36). `name` is how the list
+    /// showed the attempt when this was asked for, as the list may change meanwhile.
+    DeleteAttempt {
+        id: String,
+        name: String,
+    },
+    DeleteTake {
+        id: String,
+        name: String,
+    },
 }
 
 impl AfterEdits {
@@ -80,7 +90,11 @@ impl AfterEdits {
     const fn needs_an_answer(&self) -> bool {
         matches!(
             self,
-            Self::Close | Self::DeleteTrack(_) | Self::DeleteProfile(_)
+            Self::Close
+                | Self::DeleteTrack(_)
+                | Self::DeleteProfile(_)
+                | Self::DeleteAttempt { .. }
+                | Self::DeleteTake { .. }
         )
     }
 }
@@ -1887,6 +1901,36 @@ impl AppController {
             Some("Restored saved attempt phrase, settings, and melody revision.".into());
     }
 
+    /// Asks before deleting a listed attempt, which cannot be undone (Plan 36).
+    pub fn request_delete_attempt(&mut self, attempt_id: &str) {
+        if let Some(name) = self.attempt_name(attempt_id) {
+            let id = attempt_id.into();
+            self.after_edits = Some(AfterEdits::DeleteAttempt { id, name });
+        }
+    }
+
+    /// Asks before deleting a listed attempt's take, which cannot be undone (Plan 36).
+    pub fn request_delete_take(&mut self, attempt_id: &str) {
+        if let Some(name) = self.attempt_name(attempt_id) {
+            let id = attempt_id.into();
+            self.after_edits = Some(AfterEdits::DeleteTake { id, name });
+        }
+    }
+
+    /// An attempt's number and score as the list shows them, or `None` when it is not listed.
+    fn attempt_name(&self, attempt_id: &str) -> Option<String> {
+        let listed = self.comparable_attempts();
+        let index = listed.iter().position(|a| a.id == attempt_id)?;
+        let score = listed[index]
+            .summary
+            .overall_score
+            .map_or_else(|| "—".into(), |v| format!("{v:.0}/100"));
+        Some(format!(
+            "attempt #{} (Overall {score})",
+            listed.len() - index
+        ))
+    }
+
     /// Deletes a single saved attempt summary without affecting other attempts (HIS-01, Plan 2 & 4).
     pub fn delete_attempt(&mut self, attempt_id: &str) {
         if let Err(e) = self.db.delete_attempt(attempt_id) {
@@ -2347,7 +2391,10 @@ impl AppController {
             }
             AfterEdits::ReopenAttempt(_) => "reopening the attempt".into(),
             AfterEdits::Close => "closing the app".into(),
-            AfterEdits::DeleteTrack(_) | AfterEdits::DeleteProfile(_) => return None,
+            AfterEdits::DeleteTrack(_)
+            | AfterEdits::DeleteProfile(_)
+            | AfterEdits::DeleteAttempt { .. }
+            | AfterEdits::DeleteTake { .. } => return None,
         };
         let left_out = self
             .melody_past_end_readout()
@@ -2394,6 +2441,33 @@ impl AppController {
         ))
     }
 
+    /// What the window about deleting an attempt says, or `None` when that was not asked for.
+    #[must_use]
+    pub fn delete_attempt_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteAttempt { id, name }) = &self.after_edits else {
+            return None;
+        };
+        let take = if self.has_take(id) || self.saving_takes.contains(id) {
+            " and its recorded take"
+        } else {
+            ""
+        };
+        Some(format!(
+            "Delete {name}? This deletes its score{take}. This cannot be undone."
+        ))
+    }
+
+    /// What the window about deleting a take says, or `None` when that was not asked for.
+    #[must_use]
+    pub fn delete_take_prompt(&self) -> Option<String> {
+        let Some(AfterEdits::DeleteTake { name, .. }) = &self.after_edits else {
+            return None;
+        };
+        Some(format!(
+            "Delete the recorded take of {name}? Its score is kept. This cannot be undone."
+        ))
+    }
+
     /// Saves the edits, then does what was asked for. If they cannot be saved, the question
     /// stays.
     pub fn save_edits_and_continue(&mut self) {
@@ -2415,6 +2489,8 @@ impl AppController {
             Some(AfterEdits::Close) => self.close_confirmed = true,
             Some(AfterEdits::DeleteTrack(id)) => self.delete_track_data(&id),
             Some(AfterEdits::DeleteProfile(id)) => self.delete_profile(&id),
+            Some(AfterEdits::DeleteAttempt { id, .. }) => self.delete_attempt(&id),
+            Some(AfterEdits::DeleteTake { id, .. }) => self.delete_take(&id),
             None => {}
         }
     }
@@ -2616,9 +2692,16 @@ impl AppController {
         }
     }
 
+    /// Forgets the attempts and presets shown, and any question about deleting one of them.
     fn clear_history(&mut self) {
         self.track_attempts.clear();
         self.saved_presets.clear();
+        self.after_edits.take_if(|next| {
+            matches!(
+                next,
+                AfterEdits::DeleteAttempt { .. } | AfterEdits::DeleteTake { .. }
+            )
+        });
     }
 
     pub fn add_profile(&mut self, name: &str) {
@@ -3263,7 +3346,13 @@ impl AppController {
         if !self.melody_unsaved() {
             match self.after_edits {
                 Some(AfterEdits::Close) => self.after_edits = None,
-                Some(AfterEdits::DeleteTrack(_) | AfterEdits::DeleteProfile(_)) | None => {}
+                Some(
+                    AfterEdits::DeleteTrack(_)
+                    | AfterEdits::DeleteProfile(_)
+                    | AfterEdits::DeleteAttempt { .. }
+                    | AfterEdits::DeleteTake { .. },
+                )
+                | None => {}
                 Some(_) => self.discard_edits_and_continue(),
             }
         }

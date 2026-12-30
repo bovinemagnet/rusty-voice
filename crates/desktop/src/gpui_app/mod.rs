@@ -557,31 +557,38 @@ impl Render for GpuiRustyVoiceView {
             ));
         }
 
-        // Deleting a track's data cannot be undone (Plan 30)
-        if let Some(prompt) = self.ctrl.delete_prompt() {
+        // None of these deletions can be undone (Plans 30, 31 and 36)
+        for (title, prompt, (delete_id, delete), (keep_id, keep)) in [
+            (
+                "Delete This Track?",
+                self.ctrl.delete_prompt(),
+                ("delete-track", "Delete Track"),
+                ("delete-keep", "Keep Track"),
+            ),
+            (
+                "Delete This Profile?",
+                self.ctrl.delete_profile_prompt(),
+                ("delete-profile", "Delete Profile"),
+                ("profile-keep", "Keep Profile"),
+            ),
+            (
+                "Delete This Attempt?",
+                self.ctrl.delete_attempt_prompt(),
+                ("delete-attempt", "Delete Attempt"),
+                ("attempt-keep", "Keep Attempt"),
+            ),
+            (
+                "Delete This Take?",
+                self.ctrl.delete_take_prompt(),
+                ("delete-take", "Delete Take"),
+                ("take-keep", "Keep Take"),
+            ),
+        ] {
+            let Some(prompt) = prompt else { continue };
             let answers: [(_, _, Answer); 2] = [
-                (
-                    "delete-track",
-                    "Delete Track",
-                    AppController::discard_edits_and_continue,
-                ),
-                ("delete-keep", "Keep Track", AppController::keep_editing),
+                (delete_id, delete, AppController::discard_edits_and_continue),
+                (keep_id, keep, AppController::keep_editing),
             ];
-            let title = "Delete This Track?";
-            body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
-        }
-
-        // Deleting a profile cannot be undone (Plan 31)
-        if let Some(prompt) = self.ctrl.delete_profile_prompt() {
-            let answers: [(_, _, Answer); 2] = [
-                (
-                    "delete-profile",
-                    "Delete Profile",
-                    AppController::discard_edits_and_continue,
-                ),
-                ("profile-keep", "Keep Profile", AppController::keep_editing),
-            ];
-            let title = "Delete This Profile?";
             body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
         }
 

@@ -2483,7 +2483,7 @@ fn render_attempt_history_panel(
                 true,
                 cx,
                 move |this, _, _, cx| {
-                    this.ctrl.delete_attempt(&id_delete);
+                    this.ctrl.request_delete_attempt(&id_delete);
                     cx.notify();
                 },
             ));
@@ -2512,7 +2512,7 @@ fn render_attempt_history_panel(
                     true,
                     cx,
                     move |this, _, _, cx| {
-                        this.ctrl.delete_take(&id_delete_take);
+                        this.ctrl.request_delete_take(&id_delete_take);
                         cx.notify();
                     },
                 ));

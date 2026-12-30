@@ -279,34 +279,43 @@ impl RustyVoiceApp {
                 });
         }
 
-        // Deleting a track's data cannot be undone (Plan 30)
-        if let Some(prompt) = self.ctrl.delete_prompt() {
-            egui::Window::new("Delete This Track?")
+        // None of these deletions can be undone (Plans 30, 31 and 36)
+        for (title, prompt, delete, keep) in [
+            (
+                "Delete This Track?",
+                self.ctrl.delete_prompt(),
+                "Delete Track",
+                "Keep Track",
+            ),
+            (
+                "Delete This Profile?",
+                self.ctrl.delete_profile_prompt(),
+                "Delete Profile",
+                "Keep Profile",
+            ),
+            (
+                "Delete This Attempt?",
+                self.ctrl.delete_attempt_prompt(),
+                "Delete Attempt",
+                "Keep Attempt",
+            ),
+            (
+                "Delete This Take?",
+                self.ctrl.delete_take_prompt(),
+                "Delete Take",
+                "Keep Take",
+            ),
+        ] {
+            let Some(prompt) = prompt else { continue };
+            egui::Window::new(title)
                 .collapsible(false)
                 .show(&ctx, |ui| {
                     ui.label(prompt);
                     ui.horizontal(|ui| {
-                        if ui.button("Delete Track").clicked() {
+                        if ui.button(delete).clicked() {
                             self.ctrl.discard_edits_and_continue();
                         }
-                        if ui.button("Keep Track").clicked() {
-                            self.ctrl.keep_editing();
-                        }
-                    });
-                });
-        }
-
-        // Deleting a profile cannot be undone (Plan 31)
-        if let Some(prompt) = self.ctrl.delete_profile_prompt() {
-            egui::Window::new("Delete This Profile?")
-                .collapsible(false)
-                .show(&ctx, |ui| {
-                    ui.label(prompt);
-                    ui.horizontal(|ui| {
-                        if ui.button("Delete Profile").clicked() {
-                            self.ctrl.discard_edits_and_continue();
-                        }
-                        if ui.button("Keep Profile").clicked() {
+                        if ui.button(keep).clicked() {
                             self.ctrl.keep_editing();
                         }
                     });
