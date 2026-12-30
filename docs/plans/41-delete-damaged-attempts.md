@@ -1,6 +1,6 @@
 # Plan 41 — Damaged attempts and presets can be deleted
 
-Status (30 December 2026): implemented on `fix/remove-damaged-attempts`, headless-tested only. Requirements: HIS-01, PRA-04. Depends on Plans 14, 36 and 37.
+Status (30 December 2026): merged (PR #35), headless-tested only. Requirements: HIS-01, PRA-04. Depends on Plans 14, 36 and 37.
 
 **Goal:** the singer can get rid of attempts and presets that cannot be read, and so of the line about them, without losing anything else.
 
