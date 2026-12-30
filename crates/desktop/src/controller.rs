@@ -99,6 +99,10 @@ impl AfterEdits {
     }
 }
 
+/// Offered as the manual range of a singer who has saved none.
+const DEFAULT_LOW_NOTE: &str = "A2";
+const DEFAULT_HIGH_NOTE: &str = "C4";
+
 /// Shown on the Practice tab while passes are being recorded (AUD-02, Plan 14).
 pub const TAKES_NOTICE: &str = "● Recording takes: each saved pass keeps its microphone audio.";
 
@@ -504,8 +508,8 @@ impl AppController {
             monitoring_enabled_ui: false,
             monitoring_gain_ui: 0.5,
             new_profile_name: String::new(),
-            manual_low_text: "A2".into(),
-            manual_high_text: "C4".into(),
+            manual_low_text: DEFAULT_LOW_NOTE.into(),
+            manual_high_text: DEFAULT_HIGH_NOTE.into(),
             range_exercise: None,
             range_exercise_start_text: "G3".into(),
             warmup: None,
@@ -2674,6 +2678,7 @@ impl AppController {
                 self.after_edits
                     .take_if(|next| matches!(next, AfterEdits::ReopenAttempt(_)));
                 self.clear_history();
+                self.stop_singers_activity();
             }
             self.active_profile_id = profile_id;
             self.sync_manual_range_fields();
@@ -2682,6 +2687,20 @@ impl AppController {
                 self.load_history(&track.id);
             }
         }
+    }
+
+    /// Stops what the last singer left running or on screen, so that the next one does not
+    /// go on with it (Plan 38).
+    fn stop_singers_activity(&mut self) {
+        self.stop_take();
+        self.live_trace.clear();
+        // Dropped rather than stopped: what was found or matched is the last singer's.
+        self.range_exercise = None;
+        self.warmup = None;
+        self.sync_mic_lifecycle();
+        // A singer with a saved range gets that instead.
+        self.manual_low_text = DEFAULT_LOW_NOTE.into();
+        self.manual_high_text = DEFAULT_HIGH_NOTE.into();
     }
 
     /// Reads the active singer's presets and attempts for a track. What cannot be read stays

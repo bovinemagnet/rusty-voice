@@ -719,6 +719,14 @@ fn scenario_profile_and_range_all_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "Skip / Switch Direction");
     click(d, "Stop Exercise");
     wait_visible(d, "Start Guided Exercise");
+
+    // 4. Another singer is not left with the last one's exercise (Plan 38).
+    click(d, "Start Guided Exercise");
+    wait_visible(d, "Stop Exercise");
+    type_text(d, "New singer name", "Second Tester");
+    click(d, "Add Profile");
+    wait_visible(d, "Start Guided Exercise");
+    assert!(!has_visible(d, "Stop Exercise"));
 }
 
 fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
