@@ -9,7 +9,7 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisMethod, AnalysisQualityState,
-    AnalysisResult, MelodyRevision, ReanalysisReview, separate_note_ids,
+    AnalysisResult, MelodyRevision, ReanalysisReview, removed_spans, separate_note_ids,
 };
 use rusty_voice_scoring::{
     Difficulty, NoteEvent, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
@@ -920,11 +920,13 @@ impl LibraryDb {
                     let review = ReanalysisReview::prepare(
                         existing,
                         &self.get_analysis_notes(&existing.analysis_id)?,
+                        &self.removed_before(existing),
                         pending.result.notes.clone(),
                     );
-                    let notes = review.merged_preserving_user_edits;
-                    let user_modified = notes != pending.result.notes;
-                    (notes, user_modified)
+                    (
+                        review.merged_preserving_user_edits,
+                        review.merge_has_corrections,
+                    )
                 } else {
                     (pending.result.notes.clone(), false)
                 }
@@ -1019,6 +1021,35 @@ impl LibraryDb {
         )?;
         let result: AnalysisResult = serde_json::from_str(&json)?;
         Ok(result.notes)
+    }
+
+    /// What the singer had removed from the melody before the analysis that `rev` names. An
+    /// analysis that finds nothing there does not show it, so it is worked out from the
+    /// melodies that `rev` was made from, as far as they can be read (Plan 42).
+    #[must_use]
+    pub fn removed_before(&self, rev: &MelodyRevision) -> Vec<(f64, f64)> {
+        let parent_of = |rev: &MelodyRevision| {
+            let id = rev.parent_revision_id.as_deref()?;
+            self.get_melody_revision_by_id(id).ok()?
+        };
+        // The first melody made from this analysis, and the last one before it.
+        let mut first = rev.clone();
+        let last_before = loop {
+            match parent_of(&first) {
+                Some(parent) if parent.analysis_id == rev.analysis_id => first = parent,
+                Some(parent) => break parent,
+                None => return Vec::new(),
+            }
+        };
+        if !first.user_modified {
+            // The singer took the whole analysis, and with it what they had removed.
+            return Vec::new();
+        }
+        let auto_notes = self
+            .get_analysis_notes(&last_before.analysis_id)
+            .unwrap_or_default();
+        let removed_before = self.removed_before(&last_before);
+        removed_spans(&auto_notes, &removed_before, &last_before.notes)
     }
 
     pub fn save_melody_revision(

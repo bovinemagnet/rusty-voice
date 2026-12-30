@@ -2625,20 +2625,29 @@ impl AppController {
         track_id: &str,
         new_notes: &[NoteEvent],
     ) -> Result<Option<ReanalysisReview>, DbError> {
-        let (melody, old_notes) = match self.unsaved_corrections(track_id) {
-            Some(ed) => (
-                ed.commit_revision("", None, String::new()),
-                ed.automatic_notes().to_vec(),
-            ),
-            None => match self.db.get_latest_melody_revision(track_id)? {
-                Some(rev) if rev.user_modified => {
-                    let old_notes = self.db.get_analysis_notes(&rev.analysis_id)?;
-                    (rev, old_notes)
+        let (melody, removed_before, old_notes) = match self.unsaved_corrections(track_id) {
+            Some(ed) => {
+                // As it would be saved, so that what it was made from can be found.
+                let analysis_id = self.loaded_analysis_id.as_deref().unwrap_or_default();
+                let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
+                let melody = ed.commit_revision(analysis_id, parent_id, String::new());
+                let removed_before = self.db.removed_before(&melody);
+                (melody, removed_before, ed.automatic_notes().to_vec())
+            }
+            None => {
+                let Some(rev) = self.db.get_latest_melody_revision(track_id)? else {
+                    return Ok(None);
+                };
+                let removed_before = self.db.removed_before(&rev);
+                if !rev.user_modified && removed_before.is_empty() {
+                    return Ok(None);
                 }
-                _ => return Ok(None),
-            },
+                let old_notes = self.db.get_analysis_notes(&rev.analysis_id)?;
+                (rev, removed_before, old_notes)
+            }
         };
-        let review = ReanalysisReview::prepare(&melody, &old_notes, new_notes.to_vec());
+        let review =
+            ReanalysisReview::prepare(&melody, &old_notes, &removed_before, new_notes.to_vec());
         Ok(review.requires_user_confirmation.then_some(review))
     }
 
