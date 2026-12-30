@@ -9,8 +9,8 @@ use rusty_voice_analysis::{
 };
 use rusty_voice_library::{
     AttemptRecord, AttemptSettingsSnapshot, CURRENT_SCHEMA_VERSION, CalibrationRecord, LibraryDb,
-    ReanalysisPublishMode, StemCache, TrackAnalysisStatus, TrackRecord, UiPreferences,
-    scan_and_probe_paths,
+    PracticePreset, ReanalysisPublishMode, StemCache, TrackAnalysisStatus, TrackRecord,
+    UiPreferences, scan_and_probe_paths,
 };
 use rusty_voice_scoring::{
     ConfidenceClass, Difficulty, NoteEvent, OnsetDetail, OnsetSummary, OnsetVerdict, PitchFrame,
@@ -960,4 +960,131 @@ fn a_melody_saved_with_shared_note_ids_is_read_with_separate_ones() {
     assert_eq!(ids, [1, 2, 4, 3]);
     let by_id = db.get_melody_revision_by_id("merged").unwrap();
     assert_eq!(by_id, Some(latest));
+}
+
+// ---- Plan 37: damaged attempts and presets ----
+
+/// A library with three attempts and three presets, the newest being "3".
+fn three_attempts_and_presets(path: &std::path::Path) -> LibraryDb {
+    let db = LibraryDb::open(path).unwrap();
+    db.upsert_profile(&SingerProfile::new("p1", "Singer A"))
+        .unwrap();
+    db.upsert_track(&sample_track("t1", "Song 1")).unwrap();
+    for id in ["1", "2", "3"] {
+        let mut attempt = speed_attempt(id, "rev", 1.0);
+        attempt.created_at_utc = format!("2026-12-30T00:00:0{id}Z");
+        db.save_attempt(&attempt).unwrap();
+        db.save_preset(&PracticePreset {
+            id: id.into(),
+            profile_id: "p1".into(),
+            track_id: "t1".into(),
+            name: format!("Loop {id}"),
+            loop_start_frame: Some(0),
+            loop_end_frame: Some(48_000),
+            loop_sample_rate_hz: 48_000,
+            loop_enabled: true,
+            semitone_shift: 0,
+            guide_level: 1.0,
+            difficulty: Difficulty::Standard,
+            updated_at_utc: attempt.created_at_utc,
+        })
+        .unwrap();
+    }
+    db
+}
+
+/// The IDs of the attempts or presets that can be read, and how many cannot.
+fn read_ids(db: &LibraryDb, table: &str) -> (Vec<String>, usize) {
+    if table == "attempts" {
+        let (attempts, unreadable) = db.list_attempts("p1", "t1").unwrap();
+        (attempts.into_iter().map(|a| a.id).collect(), unreadable)
+    } else {
+        let (presets, unreadable) = db.list_presets("p1", "t1").unwrap();
+        (presets.into_iter().map(|p| p.id).collect(), unreadable)
+    }
+}
+
+#[test]
+fn a_damaged_row_is_left_out_and_counted() {
+    let damages: [(&str, &[&str], &str); 3] = [
+        // Not text, and not a number: no column accepts it.
+        (
+            "attempts",
+            &[
+                "id",
+                "melody_revision_id",
+                "semitone_shift",
+                "difficulty",
+                "phrase_start_sec",
+                "phrase_end_sec",
+                "calibrated",
+                "completion_status",
+                "summary_json",
+                "settings_snapshot_json",
+                "created_at_utc",
+            ],
+            "X'FF'",
+        ),
+        (
+            "practice_presets",
+            &[
+                "id",
+                "name",
+                "loop_start_frame",
+                "loop_end_frame",
+                "loop_sample_rate_hz",
+                "loop_enabled",
+                "semitone_shift",
+                "guide_level",
+                "difficulty",
+                "updated_at_utc",
+            ],
+            "X'FF'",
+        ),
+        // Text, as it should be, but cut short.
+        (
+            "attempts",
+            &["summary_json", "settings_snapshot_json"],
+            "'{\"overall'",
+        ),
+    ];
+    for (table, columns, value) in damages {
+        for column in columns {
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join("damaged.sqlite");
+            let db = three_attempts_and_presets(&path);
+            assert_eq!(read_ids(&db, table).1, 0);
+            let disk = rusqlite::Connection::open(&path).unwrap();
+            let sql = format!("UPDATE {table} SET {column} = {value} WHERE id = '2'");
+            assert_eq!(disk.execute(&sql, []).unwrap(), 1);
+            let expected = (vec!["3".to_owned(), "1".to_owned()], 1);
+            assert_eq!(read_ids(&db, table), expected, "{table}.{column}");
+
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            let kept: i64 = disk.query_row(&sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(kept, 3, "{table}.{column}: nothing is deleted");
+        }
+    }
+}
+
+/// When the library itself fails, that is an error and not a number of damaged rows.
+#[test]
+fn a_failed_query_is_not_taken_for_damaged_rows() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("failing.sqlite");
+    let db = three_attempts_and_presets(&path);
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    // The first fails before any row is read, the second at the first row.
+    for sql in [
+        "ALTER TABLE {} RENAME COLUMN semitone_shift TO hidden",
+        "ALTER TABLE {} RENAME TO gone_{}; \
+         CREATE VIEW {} AS SELECT *, abs(-9223372036854775807 - 1) AS semitone_shift \
+         FROM gone_{}",
+    ] {
+        for table in ["attempts", "practice_presets"] {
+            disk.execute_batch(&sql.replace("{}", table)).unwrap();
+        }
+        assert!(db.list_attempts("p1", "t1").is_err(), "{sql}");
+        assert!(db.list_presets("p1", "t1").is_err(), "{sql}");
+    }
 }

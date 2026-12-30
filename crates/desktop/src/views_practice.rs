@@ -352,6 +352,9 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
                     }
                 });
         }
+        if let Some(notice) = ctrl.unreadable_presets_readout() {
+            ui.label(notice);
+        }
     });
 
     ui.separator();
@@ -651,6 +654,9 @@ fn show_attempt_history_panel(ctrl: &mut AppController, ui: &mut Ui) {
     }
     if ctrl.telemetry.take_playing && ui.button("Stop Take").clicked() {
         ctrl.stop_take();
+    }
+    if let Some(notice) = ctrl.unreadable_attempts_readout() {
+        ui.label(notice);
     }
     // Progress for this phrase (Plan 10): pitch and timing over like-for-like
     // attempts, tempo over the same phrase at any speed.

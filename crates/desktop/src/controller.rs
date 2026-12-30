@@ -247,6 +247,9 @@ pub struct AppController {
     pub loop_preset_name: String,
     pub saved_presets: Vec<PracticePreset>,
     pub track_attempts: Vec<AttemptRecord>,
+    /// How many of each could not be read, and so are missing from the lists (Plan 37).
+    unreadable_presets: usize,
+    unreadable_attempts: usize,
 
     // Live pass trace & scoring
     pub current_generation_id: u64,
@@ -469,6 +472,8 @@ impl AppController {
             loop_preset_name: "Chorus Loop".into(),
             saved_presets: Vec::new(),
             track_attempts: Vec::new(),
+            unreadable_presets: 0,
+            unreadable_attempts: 0,
             current_generation_id: 1,
             last_finalized_generation_id: None,
             live_trace: Vec::new(),
@@ -1616,8 +1621,8 @@ impl AppController {
             return;
         }
         match self.db.list_presets(&self.active_profile_id, &track.id) {
-            Ok(presets) => {
-                self.saved_presets = presets;
+            Ok(read) => {
+                (self.saved_presets, self.unreadable_presets) = read;
                 self.status_banner = Some(format!("Saved preset '{}'.", preset.name));
             }
             Err(e) => self.record_error("Saved preset but failed to refresh preset list", e),
@@ -1753,7 +1758,7 @@ impl AppController {
                 self.record_error("Failed to save practice attempt", e);
             } else {
                 match self.db.list_attempts(&self.active_profile_id, &track.id) {
-                    Ok(attempts) => self.track_attempts = attempts,
+                    Ok(read) => (self.track_attempts, self.unreadable_attempts) = read,
                     Err(e) => self.record_error("Saved attempt but failed to reload history", e),
                 }
                 if let Some(take) = take {
@@ -1940,7 +1945,7 @@ impl AppController {
         self.remove_orphaned_takes();
         if let Some(track) = &self.loaded_track {
             match self.db.list_attempts(&self.active_profile_id, &track.id) {
-                Ok(attempts) => self.track_attempts = attempts,
+                Ok(read) => (self.track_attempts, self.unreadable_attempts) = read,
                 Err(e) => self.record_error("Deleted attempt but failed to reload history", e),
             }
         }
@@ -2683,19 +2688,33 @@ impl AppController {
     /// as it was, so clear it first if it may be another singer's or track's (Plan 35).
     fn load_history(&mut self, track_id: &str) {
         match self.db.list_presets(&self.active_profile_id, track_id) {
-            Ok(presets) => self.saved_presets = presets,
+            Ok(read) => (self.saved_presets, self.unreadable_presets) = read,
             Err(e) => self.record_error("Failed to load saved presets", e),
         }
         match self.db.list_attempts(&self.active_profile_id, track_id) {
-            Ok(attempts) => self.track_attempts = attempts,
+            Ok(read) => (self.track_attempts, self.unreadable_attempts) = read,
             Err(e) => self.record_error("Failed to load attempt history", e),
         }
+    }
+
+    /// Says that attempts are missing from the list, if any are (Plan 37).
+    #[must_use]
+    pub fn unreadable_attempts_readout(&self) -> Option<String> {
+        unreadable_readout(self.unreadable_attempts, "saved attempt")
+    }
+
+    /// The same for presets.
+    #[must_use]
+    pub fn unreadable_presets_readout(&self) -> Option<String> {
+        unreadable_readout(self.unreadable_presets, "saved preset")
     }
 
     /// Forgets the attempts and presets shown, and any question about deleting one of them.
     fn clear_history(&mut self) {
         self.track_attempts.clear();
         self.saved_presets.clear();
+        self.unreadable_attempts = 0;
+        self.unreadable_presets = 0;
         self.after_edits.take_if(|next| {
             matches!(
                 next,
@@ -3655,6 +3674,10 @@ fn write_midi_file(path: &Path, notes: &[NoteEvent], title: &str) -> Result<usiz
 /// `1 note`, `2 notes`.
 fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+fn unreadable_readout(count: usize, noun: &str) -> Option<String> {
+    (count > 0).then(|| format!("Could not read {} for this track.", counted(count, noun)))
 }
 
 /// Helper to parse a manual range text pair (PRO-01).

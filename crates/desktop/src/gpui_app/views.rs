@@ -1687,6 +1687,10 @@ pub fn render_practice_view(
         }
     }
 
+    if let Some(notice) = view.ctrl.unreadable_presets_readout() {
+        util_bar = util_bar.child(label(&reg, notice, theme.text, 12.0, false));
+    }
+
     root = root.child(transport_bar).child(util_bar).child(hsep(theme));
 
     // Accessible Target Notes list (Plan 4 Slice 4)
@@ -2389,6 +2393,9 @@ fn render_attempt_history_panel(
                 cx.notify();
             },
         ));
+    }
+    if let Some(notice) = view.ctrl.unreadable_attempts_readout() {
+        panel = panel.child(label(&reg, notice, theme.text, 12.0, false));
     }
 
     // Progress for this phrase (Plan 10): pitch and timing over like-for-like

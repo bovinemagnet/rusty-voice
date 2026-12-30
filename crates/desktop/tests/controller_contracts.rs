@@ -314,6 +314,7 @@ fn listen_only_mode_never_persists_scored_attempts() {
             .db
             .list_attempts(&h.ctrl.active_profile_id, &track_id)
             .unwrap()
+            .0
             .is_empty()
     );
 }
@@ -2924,7 +2925,7 @@ fn losing_the_device_saves_an_incomplete_attempt_once() {
     h.ctrl.pause();
     let id = loaded_id(&h);
     let profile = h.ctrl.active_profile().unwrap().id.clone();
-    let saved = h.ctrl.db.list_attempts(&profile, &id).unwrap();
+    let (saved, _) = h.ctrl.db.list_attempts(&profile, &id).unwrap();
     assert_eq!(saved.len(), 1, "stopping afterwards does not save it again");
 }
 
@@ -5220,20 +5221,24 @@ fn the_open_track_plays_on_unless_it_is_deleted() {
 
 // ---- Plan 35: a history that cannot be read is not replaced by another one ----
 
-/// A column that spoils a saved attempt or preset, and what is said when it cannot be read.
-const DAMAGE: [(&str, &str, &str); 2] = [
+/// A column without which attempts or presets cannot be read, and what is said then.
+const HIDDEN: [(&str, &str, &str); 2] = [
     ("attempts", "summary_json", "attempt history"),
     ("practice_presets", "loop_enabled", "saved presets"),
 ];
 
-/// Sets a column of the one row a singer has in `table`, and returns what was there.
-fn replace_value(h: &TestHarness, table: &str, column: &str, singer: &str, new: &str) -> String {
+/// Renames a column on the disk, so that nothing can be read from `table`, or back again.
+fn rename_column(h: &TestHarness, table: &str, from: &str, to: &str) {
     let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
-    let read = format!("SELECT CAST({column} AS TEXT) FROM {table} WHERE profile_id = ?1");
-    let old = disk.query_row(&read, [singer], |r| r.get(0)).unwrap();
+    let sql = format!("ALTER TABLE {table} RENAME COLUMN {from} TO {to}");
+    disk.execute(&sql, []).unwrap();
+}
+
+/// Sets a column of the one row a singer has in `table`.
+fn replace_value(h: &TestHarness, table: &str, column: &str, singer: &str, new: &str) {
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
     let write = format!("UPDATE {table} SET {column} = ?1 WHERE profile_id = ?2");
     assert_eq!(disk.execute(&write, [new, singer]).unwrap(), 1);
-    old
 }
 
 /// Whose attempts and presets are shown, and for which track.
@@ -5276,12 +5281,12 @@ fn a_singer_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
         }),
     ];
     let mut wrong = Vec::new();
-    for (table, column, says) in DAMAGE {
+    for (table, column, says) in HIDDEN {
         for (change_name, change) in changes {
             let what = format!("{table}, {change_name}");
             let (mut h, _, second) = two_singers();
             let track = loaded_id(&h);
-            replace_value(&h, table, column, &second, "damaged");
+            rename_column(&h, table, column, "hidden");
             assert_eq!(h.ctrl.last_error, None);
             change(&mut h.ctrl, second.clone());
             assert_eq!(h.ctrl.active_profile_id, second);
@@ -5299,11 +5304,11 @@ fn a_singer_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
 /// Choosing the active singer again reads the history again, and loses nothing.
 #[test]
 fn a_singers_own_history_stays_when_it_cannot_be_read_again() {
-    for (table, column, says) in DAMAGE {
+    for (table, column, says) in HIDDEN {
         let (mut h, first, second) = two_singers();
         let track = loaded_id(&h);
         let both = all_but("nothing", &first, &track);
-        let good = replace_value(&h, table, column, &first, "damaged");
+        rename_column(&h, table, column, "hidden");
         h.ctrl.switch_profile(first.clone());
         assert_eq!(history_owners(&h), both, "{table}");
         assert!(error(&h).contains(says), "{table}: {}", error(&h));
@@ -5312,7 +5317,7 @@ fn a_singers_own_history_stays_when_it_cannot_be_read_again() {
         h.ctrl.switch_profile(second);
         h.ctrl.switch_profile(first.clone());
         assert_eq!(history_owners(&h), all_but(table, &first, &track));
-        replace_value(&h, table, column, &first, &good);
+        rename_column(&h, table, "hidden", column);
         h.ctrl.clear_error();
         h.ctrl.switch_profile(first);
         assert_eq!(history_owners(&h), both, "{table}");
@@ -5323,7 +5328,7 @@ fn a_singers_own_history_stays_when_it_cannot_be_read_again() {
 #[test]
 fn a_track_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
     let mut wrong = Vec::new();
-    for (table, column, says) in DAMAGE {
+    for (table, column, says) in HIDDEN {
         // The singer may also have changed since, with no track open.
         for change_singer in [false, true] {
             let what = format!("{table}, {change_singer}");
@@ -5335,9 +5340,9 @@ fn a_track_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
             h.ctrl.switch_profile(first.clone());
             assert_eq!(h.ctrl.saved_presets[0].semitone_shift, 3);
 
-            // The next track has one attempt and preset, one of which cannot be read.
-            replace_value(&h, table, column, &second, "damaged");
-            for (table, _, _) in DAMAGE {
+            // The next track has one attempt and preset, but one of the lists cannot be read.
+            rename_column(&h, table, column, "hidden");
+            for (table, _, _) in HIDDEN {
                 replace_value(&h, table, "track_id", &second, &next);
             }
             let singer = if change_singer {
@@ -5346,7 +5351,7 @@ fn a_track_whose_history_cannot_be_read_is_not_shown_the_last_ones() {
                 second
             } else {
                 let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
-                for (table, _, _) in DAMAGE {
+                for (table, _, _) in HIDDEN {
                     let sql = format!("UPDATE {table} SET profile_id = ?1 WHERE profile_id = ?2");
                     assert_eq!(disk.execute(&sql, [&first, &second]).unwrap(), 1);
                 }
@@ -5422,7 +5427,7 @@ const SMALL_DELETIONS: [(&str, Request, Prompt); 2] = [
 /// Which attempts are stored, newest first, and whether each has a take.
 fn stored_attempts(h: &TestHarness) -> Vec<(String, bool)> {
     let singer = &h.ctrl.active_profile_id;
-    let attempts = h.ctrl.db.list_attempts(singer, &loaded_id(h)).unwrap();
+    let (attempts, _) = h.ctrl.db.list_attempts(singer, &loaded_id(h)).unwrap();
     let takes = take_store(h);
     attempts
         .into_iter()
@@ -5630,4 +5635,173 @@ fn an_attempt_that_is_not_listed_is_not_asked_about() {
             assert_eq!(prompt(&h.ctrl), None, "{what}");
         }
     }
+}
+
+// ---- Plan 37: one damaged attempt or preset does not hide the others ----
+
+/// Spoils one attempt or preset on the disk, and returns what puts it right.
+fn damage(h: &TestHarness, table: &str, column: &str, id: &str) -> impl Fn() + use<> {
+    let path = h._tmp.path().join("test.sqlite");
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    let read = format!("SELECT {column} FROM {table} WHERE id = ?1");
+    let old: rusqlite::types::Value = disk.query_row(&read, [id], |r| r.get(0)).unwrap();
+    let write = format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2");
+    assert_eq!(disk.execute(&write, ["damaged", id]).unwrap(), 1);
+    let id = id.to_owned();
+    move || {
+        let disk = rusqlite::Connection::open(&path).unwrap();
+        let changed = disk.execute(&write, rusqlite::params![old, id]).unwrap();
+        assert_eq!(changed, 1);
+    }
+}
+
+/// Three attempts with takes and three presets, the attempts' IDs being newest first.
+fn three_of_each() -> (TestHarness, Vec<String>) {
+    let mut h = take_harness();
+    for generation_id in 2..5 {
+        record_a_take(&mut h, generation_id);
+        h.ctrl.loop_preset_name = format!("Loop {generation_id}");
+        h.ctrl.save_current_preset();
+    }
+    let ids = attempt_ids(&h);
+    assert_eq!((ids.len(), h.ctrl.saved_presets.len()), (3, 3));
+    (h, ids)
+}
+
+fn attempt_ids(h: &TestHarness) -> Vec<String> {
+    h.ctrl.track_attempts.iter().map(|a| a.id.clone()).collect()
+}
+
+fn preset_ids(h: &TestHarness) -> Vec<String> {
+    h.ctrl.saved_presets.iter().map(|p| p.id.clone()).collect()
+}
+
+fn unreadable(h: &TestHarness) -> [Option<String>; 2] {
+    [
+        h.ctrl.unreadable_attempts_readout(),
+        h.ctrl.unreadable_presets_readout(),
+    ]
+}
+
+fn could_not_read(what: &str) -> Option<String> {
+    Some(format!("Could not read {what} for this track."))
+}
+
+#[test]
+fn a_damaged_attempt_or_preset_hides_only_itself() {
+    let damages = [
+        ("attempts", "summary_json"),
+        ("attempts", "settings_snapshot_json"),
+        ("attempts", "semitone_shift"),
+        ("practice_presets", "loop_enabled"),
+    ];
+    type Read = fn(&mut TestHarness);
+    let reads: [(&str, Read); 3] = [
+        ("choosing the singer", |h| {
+            h.ctrl.switch_profile(h.ctrl.active_profile_id.clone());
+        }),
+        ("changing singer and back", |h| {
+            let singer = h.ctrl.active_profile_id.clone();
+            h.ctrl.add_profile("Other");
+            assert_eq!(unreadable(h), [None, None], "not the new singer's");
+            h.ctrl.switch_profile(singer);
+        }),
+        ("opening the track", |h| {
+            let id = loaded_id(h);
+            decode_and_open(h, id);
+        }),
+    ];
+    for (table, column) in damages {
+        for (how, read) in reads {
+            let what = format!("{table}.{column}, {how}");
+            let (mut h, mut attempts) = three_of_each();
+            let mut presets = preset_ids(&h);
+            let (all_attempts, all_presets) = (attempts.clone(), presets.clone());
+            let mut says = [None, None];
+            let bad = if table == "attempts" {
+                says[0] = could_not_read("1 saved attempt");
+                attempts.remove(1)
+            } else {
+                says[1] = could_not_read("1 saved preset");
+                presets.remove(1)
+            };
+            let repair = damage(&h, table, column, &bad);
+            read(&mut h);
+            assert_eq!(attempt_ids(&h), attempts, "{what}");
+            assert_eq!(preset_ids(&h), presets, "{what}");
+            assert_eq!(unreadable(&h), says, "{what}");
+            assert_eq!(h.ctrl.last_error, None, "{what}");
+            assert_eq!(take_files(&h), 3, "{what}: nothing is deleted");
+
+            repair();
+            read(&mut h);
+            assert_eq!(attempt_ids(&h), all_attempts, "{what}: repaired");
+            assert_eq!(preset_ids(&h), all_presets, "{what}: repaired");
+            assert_eq!(unreadable(&h), [None, None], "{what}: repaired");
+        }
+    }
+}
+
+/// What the singer does next is saved and listed as usual, and is not called a failure.
+#[test]
+fn practice_goes_on_with_damaged_attempts_and_presets() {
+    let (mut h, ids) = three_of_each();
+    let presets = preset_ids(&h);
+    for id in &ids[1..] {
+        let _ = damage(&h, "attempts", "summary_json", id);
+    }
+    for id in &presets[1..] {
+        let _ = damage(&h, "practice_presets", "loop_enabled", id);
+    }
+    let both = [
+        could_not_read("2 saved attempts"),
+        could_not_read("2 saved presets"),
+    ];
+
+    let new = record_a_take(&mut h, 5);
+    assert_eq!(attempt_ids(&h), [new.clone(), ids[0].clone()]);
+    assert_eq!(unreadable(&h)[0], both[0]);
+
+    h.ctrl.loop_preset_name = "New loop".into();
+    h.ctrl.save_current_preset();
+    let names = h.ctrl.saved_presets.iter().map(|p| p.name.as_str());
+    assert!(names.clone().any(|n| n == "New loop"));
+    assert_eq!(names.count(), 2);
+    let banner = Some("Saved preset 'New loop'.");
+    assert_eq!(h.ctrl.status_banner.as_deref(), banner);
+    assert_eq!(unreadable(&h), both);
+
+    h.ctrl.request_delete_attempt(&new);
+    h.ctrl.discard_edits_and_continue();
+    assert_eq!(attempt_ids(&h), ids[..1]);
+    assert_eq!(unreadable(&h), both);
+    assert_eq!(h.ctrl.last_error, None);
+    assert_eq!(take_files(&h), 3, "the damaged attempts keep their takes");
+}
+
+#[test]
+fn the_count_of_damaged_attempts_is_not_carried_over() {
+    for (table, column, says) in HIDDEN {
+        let (mut h, first, second) = two_singers();
+        for table in ["attempts", "practice_presets"] {
+            replace_value(&h, table, "semitone_shift", &first, "damaged");
+        }
+        h.ctrl.switch_profile(first);
+        let one = [
+            could_not_read("1 saved attempt"),
+            could_not_read("1 saved preset"),
+        ];
+        assert_eq!(unreadable(&h), one);
+        rename_column(&h, table, column, "hidden");
+        h.ctrl.switch_profile(second);
+        assert!(error(&h).contains(says), "{table}: {}", error(&h));
+        assert_eq!(unreadable(&h), [None, None], "{table}");
+    }
+
+    let (mut h, first, _) = two_singers();
+    replace_value(&h, "attempts", "summary_json", &first, "damaged");
+    h.ctrl.switch_profile(first);
+    assert!(unreadable(&h)[0].is_some());
+    h.ctrl.delete_all_local_data();
+    assert_eq!(unreadable(&h), [None, None]);
 }

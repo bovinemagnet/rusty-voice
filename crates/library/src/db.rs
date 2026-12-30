@@ -1247,38 +1247,19 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// A singer's presets for a track, newest first, and how many could not be read.
     pub fn list_presets(
         &self,
         profile_id: &str,
         track_id: &str,
-    ) -> Result<Vec<PracticePreset>, DbError> {
+    ) -> Result<(Vec<PracticePreset>, usize), DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, profile_id, track_id, name, loop_start_frame, loop_end_frame, loop_sample_rate_hz, loop_enabled, semitone_shift, guide_level, difficulty, updated_at_utc FROM practice_presets WHERE profile_id = ?1 AND track_id = ?2 ORDER BY updated_at_utc DESC",
         )?;
         let rows = stmt.query_map(params![profile_id, track_id], |r| {
-            let diff_str: String = r.get(10)?;
-            let difficulty: Difficulty =
-                serde_json::from_str(&diff_str).unwrap_or(Difficulty::Standard);
-            Ok(PracticePreset {
-                id: r.get(0)?,
-                profile_id: r.get(1)?,
-                track_id: r.get(2)?,
-                name: r.get(3)?,
-                loop_start_frame: r.get(4)?,
-                loop_end_frame: r.get(5)?,
-                loop_sample_rate_hz: r.get(6)?,
-                loop_enabled: r.get::<_, i32>(7)? != 0,
-                semitone_shift: r.get::<_, i32>(8)? as i8,
-                guide_level: r.get(9)?,
-                difficulty,
-                updated_at_utc: r.get(11)?,
-            })
+            Ok(row_to_preset(r).map_err(DbError::from))
         })?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        leave_out_damaged(rows)
     }
 
     pub fn delete_preset(&self, preset_id: &str) -> Result<(), DbError> {
@@ -1350,20 +1331,21 @@ impl LibraryDb {
         Ok(ids)
     }
 
+    /// A singer's attempts at a track, newest first, and how many could not be read.
     pub fn list_attempts(
         &self,
         profile_id: &str,
         track_id: &str,
-    ) -> Result<Vec<AttemptRecord>, DbError> {
+    ) -> Result<(Vec<AttemptRecord>, usize), DbError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, profile_id, track_id, melody_revision_id, semitone_shift, difficulty, phrase_start_sec, phrase_end_sec, calibrated, completion_status, summary_json, settings_snapshot_json, created_at_utc FROM attempts WHERE profile_id = ?1 AND track_id = ?2 ORDER BY created_at_utc DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map(params![profile_id, track_id], row_to_attempt_raw)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(parse_attempt_raw(row?)?);
-        }
-        Ok(out)
+        let rows = stmt.query_map(params![profile_id, track_id], |r| {
+            Ok(row_to_attempt_raw(r)
+                .map_err(DbError::from)
+                .and_then(parse_attempt_raw))
+        })?;
+        leave_out_damaged(rows)
     }
 
     // --- Persisted UI / Accessibility Preferences (Plan 4) ---
@@ -1556,6 +1538,41 @@ type RawAttemptRow = (
     Option<String>,
     String,
 );
+
+/// The rows that could be read, and how many could not. Only a failed query, the outer error,
+/// is an error here (Plan 37).
+fn leave_out_damaged<T>(
+    rows: impl Iterator<Item = rusqlite::Result<Result<T, DbError>>>,
+) -> Result<(Vec<T>, usize), DbError> {
+    let mut readable = Vec::new();
+    let mut damaged = 0;
+    for row in rows {
+        match row? {
+            Ok(item) => readable.push(item),
+            Err(_) => damaged += 1,
+        }
+    }
+    Ok((readable, damaged))
+}
+
+fn row_to_preset(r: &rusqlite::Row<'_>) -> rusqlite::Result<PracticePreset> {
+    let diff_str: String = r.get(10)?;
+    let difficulty: Difficulty = serde_json::from_str(&diff_str).unwrap_or(Difficulty::Standard);
+    Ok(PracticePreset {
+        id: r.get(0)?,
+        profile_id: r.get(1)?,
+        track_id: r.get(2)?,
+        name: r.get(3)?,
+        loop_start_frame: r.get(4)?,
+        loop_end_frame: r.get(5)?,
+        loop_sample_rate_hz: r.get(6)?,
+        loop_enabled: r.get::<_, i32>(7)? != 0,
+        semitone_shift: r.get::<_, i32>(8)? as i8,
+        guide_level: r.get(9)?,
+        difficulty,
+        updated_at_utc: r.get(11)?,
+    })
+}
 
 fn row_to_attempt_raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawAttemptRow> {
     Ok((
