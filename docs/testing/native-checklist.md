@@ -183,7 +183,8 @@ These need a library made by an earlier version of the app, a damaged one, analy
 - the first start after updating a large real library (Plan 20);
 - the underrun count over a 30-minute wired session (Plan 15);
 - the lines, buttons and windows about attempts and presets that cannot be read, which need a damaged library (Plans 37 and 41);
-- a deleted note that one analysis misses and a later one finds again (Plan 42).
+- a deleted note that one analysis misses and a later one finds again (Plan 42);
+- the review of a new analysis when the saved melody or its analysis cannot be read, which needs a damaged library (Plan 43).
 
 ## Afterwards
 
