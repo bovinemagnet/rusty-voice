@@ -33,7 +33,7 @@ You need:
 - a microphone and speakers for the calibration, and a second output device;
 - a full song in which the app finds a melody.
 
-Repeat sections 1, 2, 5, 6 and 7 with `--gpui`. To try large labels, use your system's display scaling. To try a screen reader, use VoiceOver, Narrator or Orca.
+Repeat sections 1, 2, 5, 6, 7 and 9 with `--gpui`. To try large labels, use your system's display scaling. To try a screen reader, use VoiceOver, Narrator or Orca.
 
 Mark each line pass, fail or not tried. A step that could not be done is not a pass.
 
@@ -162,6 +162,17 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.6 | Repeat 8.5 at 70% speed, and in another key | As 8.5, after a very short silence |
 | 8.7 | Turn on `Loop A–B`, click `Restart Phrase` and sing four passes | Each pass gets its own score |
 | 8.8 | While a song plays, drag a loop over a part already heard, and sing it once | The first pass gets a score |
+
+## 9. Deleting everything (Plan 39)
+
+**Do this last, and only with the test library:** it empties the library that the app is using. On Windows, check first that your renamed folder is still there.
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 9.1 | Add a profile, save a range for it, and start the guided exercise. On the Audio & Privacy tab, click `Delete All Local Data…`, then `Cancel` | Nothing is deleted |
+| 9.2 | Click it again, then `Yes, Delete All` | The library is empty. The Profile & Range tab shows only `Default Singer`, without a range, and no exercise |
+| 9.3 | Import a song, open it, sing a pass and click `Save Loop / Key` | Both are saved, without an error |
+| 9.4 | Start the app again | There is still one `Default Singer`, with that attempt and preset |
 
 ## Not covered
 
