@@ -49,8 +49,8 @@ pub enum ActiveTab {
 /// What is asked about before a new analysis replaces a melody (ANA-04).
 #[derive(Debug, Clone)]
 pub enum MelodyReview {
-    /// Corrections that can be merged with it. If the analysis they were made to cannot be
-    /// read, neither can what was deleted from it.
+    /// Corrections that can be merged with it. What was deleted is not all known if the
+    /// analysis they were made to, or something before it, cannot be read.
     Corrected {
         review: ReanalysisReview,
         deletions_known: bool,
@@ -2454,7 +2454,8 @@ impl AppController {
         let unknown = if deletions_known {
             ""
         } else {
-            " Its earlier analysis could not be read, so merging may bring back notes you deleted."
+            " An earlier version of it could not be read, so merging may bring back notes you \
+             deleted."
         };
         let left_out = match review.left_out_count {
             0 => String::new(),
@@ -2678,16 +2679,15 @@ impl AppController {
             },
         };
         // Then its analysis, which can be long, need not be read.
-        if !melody.user_modified && self.db.removed_before(&melody).is_empty() {
+        if !melody.user_modified && self.db.removed_before(&melody) == (Vec::new(), true) {
             return None;
         }
         let (review, deletions_known) = self.db.review_melody(&melody, new_notes.to_vec());
-        review
-            .requires_user_confirmation
-            .then_some(MelodyReview::Corrected {
-                review,
-                deletions_known,
-            })
+        // What was deleted may be all there is to ask about (Plan 44).
+        (review.requires_user_confirmation || !deletions_known).then_some(MelodyReview::Corrected {
+            review,
+            deletions_known,
+        })
     }
 
     /// Asks about the next analysis waiting for the singer to choose between it and their
