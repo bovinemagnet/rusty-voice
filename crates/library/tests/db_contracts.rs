@@ -1175,3 +1175,63 @@ fn deleting_damaged_rows_is_all_or_nothing_and_spares_what_can_be_read() {
         assert_eq!(read_ids(&db, table), (vec!["3".to_owned()], 0), "{table}");
     }
 }
+
+/// Deletes the only note, then merges `misses` analyses that find nothing.
+fn deleted_and_missed(db: &LibraryDb, misses: usize) -> Vec<String> {
+    db.upsert_track(&sample_track("t1", "One")).unwrap();
+    let (stored, rev) = db
+        .save_analysis("t1", &sample_analysis(48_000), None)
+        .unwrap();
+    let mut editor = MelodyEditor::new(rev.notes.clone(), rev.notes.clone());
+    assert!(editor.delete_note(rev.notes[0].id));
+    let deleted = editor.commit_revision(&stored.id, Some(rev.id), String::new());
+    db.save_melody_revision("t1", &deleted).unwrap();
+    let mut analyses = vec![stored.id];
+    for _ in 0..misses {
+        let mut nothing = sample_analysis(48_000);
+        nothing.notes.clear();
+        db.save_pending_reanalysis("t1", &nothing, None, "")
+            .unwrap();
+        let mode = ReanalysisPublishMode::MergePreservingUserEdits;
+        let merged = db.publish_pending_reanalysis("t1", mode, "").unwrap();
+        analyses.push(merged.unwrap().0.id);
+    }
+    analyses
+}
+
+/// What cannot be read cannot be remembered, but must not stop the rest from being used
+/// (Plan 42).
+#[test]
+fn removals_are_read_from_earlier_melodies_as_far_as_possible() {
+    let removed = |db: &LibraryDb| {
+        let latest = db.get_latest_melody_revision("t1").unwrap().unwrap();
+        db.removed_before(&latest)
+    };
+    let note = &sample_analysis(48_000).notes[0];
+    let span = [(note.start_sec, note.end_sec)];
+    for (damage, expected) in [
+        ("", &span[..]),
+        ("UPDATE analyses SET result_json = '{' WHERE id = ?1", &[]),
+        (
+            "UPDATE melody_revisions SET notes_json = '{' WHERE analysis_id = ?1",
+            &[],
+        ),
+    ] {
+        // Damage to the first analysis or its melody, then to the one in between.
+        for damaged in [0, 1] {
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join("library.sqlite");
+            let db = LibraryDb::open(&path).unwrap();
+            let analyses = deleted_and_missed(&db, 2);
+            assert_eq!(removed(&db), span);
+            if !damage.is_empty() {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.execute(damage, [&analyses[damaged]]).unwrap();
+            }
+            // An analysis that found nothing is no loss.
+            let still_known = damaged == 1 && damage.contains("analyses");
+            let expected = if still_known { &span[..] } else { expected };
+            assert_eq!(removed(&db), expected, "{damage} {damaged}");
+        }
+    }
+}

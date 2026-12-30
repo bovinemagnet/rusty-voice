@@ -19,7 +19,9 @@ pub use melody::{
 };
 pub use midi::{MidiNote, MidiPart, read_midi_parts, write_midi};
 pub use queue::{AnalysisJob, AnalysisJobState, AnalysisQueue};
-pub use revision::{MelodyEditor, MelodyRevision, ReanalysisReview, separate_note_ids};
+pub use revision::{
+    MelodyEditor, MelodyRevision, ReanalysisReview, removed_spans, separate_note_ids,
+};
 pub use rusty_voice_separator::{
     SeparatedStems, SeparationError, SpectralCenterVocalSeparator, VocalSeparator,
 };

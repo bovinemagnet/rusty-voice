@@ -318,7 +318,7 @@ fn ana_01_to_04_and_his_01_full_journey_revisions_presets_cache_and_privacy() {
     );
 
     // Reanalysis review protects user edits (ANA-04).
-    let review = ReanalysisReview::prepare(&rev2, &analysis.notes, analysis.notes.clone());
+    let review = ReanalysisReview::prepare(&rev2, &analysis.notes, &[], analysis.notes.clone());
     assert!(review.requires_user_confirmation);
 
     // Save loop preset and reopen (PRA-04).

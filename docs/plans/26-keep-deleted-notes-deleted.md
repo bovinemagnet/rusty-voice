@@ -51,7 +51,7 @@ Fifteen breakages were made on purpose, and all were caught.
 
 ## Known limitations
 
-- If an analysis finds nothing where a note was deleted, the merged melody no longer shows that anything was removed there. A later analysis that finds the note again brings it back.
+- If an analysis finds nothing where a note was deleted, the merged melody no longer shows that anything was removed there. A later analysis that finds the note again brings it back. (Fixed in [Plan 42](42-missed-deletions.md).)
 - A better note found where one was deleted is left out too. The window counts it, but does not show it.
 - When one merge keeps a short corrected note instead of a longer new one, the rest of the longer note counts as removed in the next merge.
 - As before, the numbers in the window are counted when it appears, and do not follow later edits.

@@ -3952,6 +3952,132 @@ fn a_deleted_note_is_asked_about_and_stays_deleted() {
     }
 }
 
+/// An analysis may miss the note that was deleted. The next one that finds it must still
+/// ask, and leave it out of a merge (Plan 42).
+#[test]
+fn a_deleted_note_stays_deleted_after_analyses_that_miss_it() {
+    for (misses, save_again) in [(1, false), (1, true), (3, false)] {
+        let case = format!("misses: {misses}, saved again: {save_again}");
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+        let id = loaded_id(&h);
+        for _ in 0..misses {
+            finish_reanalysis_with(&mut h, &[]);
+            let prompt = h.ctrl.review_prompt().expect(&case);
+            assert!(prompt.contains("has deleted notes. Choose"), "{prompt}");
+            h.ctrl.accept_reanalysis_merge();
+            assert!(stored_revision(&h, &id).user_modified, "{case}");
+        }
+        if save_again {
+            // Nothing has changed, and saving that does not bring the note back.
+            h.ctrl.save_current_melody_revision();
+        }
+        let mut h = reopen(h);
+        decode_and_open(&mut h, id.clone());
+
+        finish_reanalysis(&mut h);
+        let prompt = h.ctrl.review_prompt().expect(&case);
+        assert!(prompt.contains("leaves out 1 new note where"), "{prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [], "{case}");
+
+        // Until the singer takes the whole analysis.
+        finish_reanalysis(&mut h);
+        h.ctrl.accept_reanalysis_replace();
+        assert_eq!(targets(&h), [REANALYSED], "{case}");
+        finish_reanalysis_with(&mut h, &[(0.6, 1.6)]);
+        assert_eq!(asked_about(&h), None, "{case}");
+        assert_eq!(targets(&h), [(55.0, 0.6, 1.6)], "{case}");
+    }
+}
+
+/// Melodies merged before Plan 42 are helped too, if they have other corrections. Those
+/// may also still be unsaved.
+#[test]
+fn a_missed_deletion_is_remembered_beside_other_corrections() {
+    for corrected_before in [true, false] {
+        let mut h = TestHarness::new();
+        open_practice_track_with_note(&mut h, 0.2, 1.0);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+        if corrected_before {
+            insert_note(&mut h);
+        }
+        finish_reanalysis_with(&mut h, &[]);
+        h.ctrl.accept_reanalysis_merge();
+        if !corrected_before {
+            insert_note(&mut h);
+        }
+        assert_eq!(targets(&h), [ADDED]);
+        assert_eq!(h.ctrl.melody_unsaved(), !corrected_before);
+
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0), (1.2, 1.5)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(
+            prompt.contains("has 1 user-edited target(s). Merging leaves out 1 new note where"),
+            "{prompt}"
+        );
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [(55.0, 1.2, 1.5), ADDED]);
+    }
+}
+
+/// Only what is still removed counts: not a note that was put back, nor what was removed
+/// before the singer took a whole new analysis.
+#[test]
+fn a_note_put_back_or_replaced_is_not_left_out_later() {
+    for replace in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track_with_note(&mut h, 0.2, 1.0);
+        insert_note(&mut h);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+        h.ctrl.save_current_melody_revision();
+        if replace {
+            finish_reanalysis_with(&mut h, &[]);
+            h.ctrl.accept_reanalysis_replace();
+            insert_note(&mut h);
+        } else {
+            assert!(h.ctrl.melody_editor.as_mut().unwrap().undo());
+        }
+        h.ctrl.save_current_melody_revision();
+        finish_reanalysis_with(&mut h, &[]);
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [ADDED], "replaced: {replace}");
+
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(!prompt.contains("leaves out"), "{prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [(55.0, 0.2, 1.0), ADDED]);
+    }
+}
+
+/// The singer's own note ends a removal only while it is there, whether or not the melody
+/// without it is saved yet.
+#[test]
+fn deleting_a_note_added_over_a_deleted_one_keeps_both_away() {
+    for save in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track_with_note(&mut h, 0.2, 1.0);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+        finish_reanalysis_with(&mut h, &[]);
+        h.ctrl.accept_reanalysis_merge();
+        insert_note(&mut h);
+        let ed = h.ctrl.melody_editor.as_mut().unwrap();
+        let own = ed.insert_note(0.2, 1.0, 44_100, 60.0).unwrap();
+        h.ctrl.save_current_melody_revision();
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(own));
+        if save {
+            h.ctrl.save_current_melody_revision();
+        }
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(prompt.contains("leaves out 1 new note where"), "{prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [ADDED], "saved: {save}");
+    }
+}
+
 /// Leaving out new notes is no reason to lose the others, or to claim that some were.
 #[test]
 fn a_merge_adds_new_notes_beside_a_deleted_one() {
