@@ -1,6 +1,6 @@
 # Plan 39 — Deleting everything leaves one new, empty singer
 
-Status (30 December 2026): implemented on `fix/fresh-singer-after-deleting-all`, headless-tested only. Requirements: PRO-01, HIS-01, and deletion of all data in section 8 of the PRD. Depends on Plans 4, 14 and 38.
+Status (30 December 2026): merged (PR #33), headless-tested only. Requirements: PRO-01, HIS-01, and deletion of all data in section 8 of the PRD. Depends on Plans 4, 14 and 38.
 
 **Goal:** after `Delete All Local Data…`, no deleted singer is left on screen, and the app can be used at once.
 
@@ -41,7 +41,7 @@ Ten breakages were made on purpose, and all were caught by the controller tests.
 
 ## Known limitations
 
-- **Deleted songs stay in the analysis queue** on the Library tab, by title and marked `Cancelled`, until the app is started again. Their `Retry` can only fail: "Track not found". Deleting a single track does the same. This is only on screen, as the stored queue is emptied. Found while working on this plan, and left for a plan of its own.
+- **Deleted songs stay in the analysis queue** on the Library tab, by title and marked `Cancelled`, until the app is started again. Their `Retry` can only fail: "Track not found". Deleting a single track does the same. This is only on screen, as the stored queue is emptied. Found while working on this plan, and left for a plan of its own. (Fixed in [Plan 40](40-deleted-songs-leave-queue.md).)
 - The saved calibration is deleted, but from reading the code the audio engine goes on using the offset it has until the app is started again or the audio route changes.
 - An exported diagnostics report stays on screen on the Audio & Privacy tab. It names no files, but lists the deleted tracks' IDs, formats, lengths and the start of each content fingerprint.
 - Text typed into `New singer name`, `Easy starting note` and the preset name stays, as do key, octave, difficulty, speed and loop.
