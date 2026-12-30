@@ -42,7 +42,7 @@ All failed first. No assertion was changed. Step 1 now answers the window, and t
 ## Known limitations
 
 - `Add Profile` has the fault of behaviour 6: with a track open, the new singer is shown the previous singer's presets until the profile is switched or the track opened again. (Fixed in [Plan 32](32-new-profile-starts-empty.md), and corrected as above.)
-- A guided range exercise that is running goes on for the next singer. From reading the code, switching profiles does the same.
+- A guided range exercise that is running goes on for the next singer. From reading the code, switching profiles does the same. (Fixed in [Plan 38](38-singer-change-stops-activity.md).)
 - Deleting one attempt or one take still does not ask. (Fixed in [Plan 36](36-ask-before-deleting-attempt.md).)
 
 ## Commands

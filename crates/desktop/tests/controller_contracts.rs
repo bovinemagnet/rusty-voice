@@ -5805,3 +5805,194 @@ fn the_count_of_damaged_attempts_is_not_carried_over() {
     h.ctrl.delete_all_local_data();
     assert_eq!(unreadable(&h), [None, None]);
 }
+
+// ---- Plan 38: a change of singer stops what the last one left running ----
+
+type ChangeSinger = fn(&mut AppController, String);
+/// Each makes another singer active. The second argument is an existing one's ID.
+const SINGER_CHANGES: [(&str, ChangeSinger); 3] = [
+    ("switch", |c, other| c.switch_profile(other)),
+    ("add", |c, _| c.add_profile("Third")),
+    ("delete", |c, _| {
+        c.request_delete_profile();
+        c.discard_edits_and_continue();
+    }),
+];
+
+/// None of these makes another singer active.
+fn keep_singer(h: &mut TestHarness, other: &str) {
+    let active = h.ctrl.active_profile_id.clone();
+    h.ctrl.switch_profile(active.clone());
+    h.ctrl.switch_profile("nobody".into());
+    h.ctrl.add_profile("  ");
+    h.ctrl.request_delete_profile();
+    h.ctrl.keep_editing();
+    assert_eq!(h.ctrl.active_profile_id, active);
+    assert!(h.ctrl.profiles.iter().any(|p| p.id == other));
+}
+
+#[test]
+fn changing_singer_stops_a_recording() {
+    let mut wrong = Vec::new();
+    for (what, change) in SINGER_CHANGES {
+        for read_first in [true, false] {
+            let (mut h, _, second) = two_singers();
+            let id = h.ctrl.track_attempts[0].id.clone();
+            h.ctrl.play_take(&id);
+            if read_first {
+                read_files(&mut h);
+            }
+            assert_eq!(sent_takes(&h).0.len(), usize::from(read_first), "{what}");
+            keep_singer(&mut h, &second);
+            assert!(!sent_takes(&h).1, "{what}: same singer");
+
+            change(&mut h.ctrl, second);
+            if !sent_takes(&h).1 {
+                wrong.push(format!("{what}, playing {read_first}: not stopped"));
+            }
+            read_files(&mut h);
+            if !sent_takes(&h).0.is_empty() {
+                wrong.push(format!("{what}: started after the change"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn mic_stopped(h: &TestHarness) -> bool {
+    let commands = h.audio.take_commands();
+    let mut commands = commands.iter();
+    commands.any(|c| matches!(c, AudioCommand::StopMicCapture))
+}
+
+/// The range found for one singer could be confirmed as the next one's (PRO-01).
+#[test]
+fn changing_singer_ends_the_range_exercise() {
+    let found = rusty_voice_scoring::VocalRange::new(50.0, 55.0).unwrap();
+    let mut wrong = Vec::new();
+    for (what, change) in SINGER_CHANGES {
+        for stopped in [false, true] {
+            let (mut h, _, second) = two_singers();
+            h.ctrl.set_active_tab(ActiveTab::Profile);
+            h.ctrl.start_range_exercise();
+            set_mic(&mut h, false);
+            h.ctrl.range_exercise.as_mut().unwrap().suggested_range = Some(found);
+            if stopped {
+                h.ctrl.stop_range_exercise();
+            }
+            h.audio.take_commands();
+            keep_singer(&mut h, &second);
+            let kept = h.ctrl.range_exercise.as_ref().unwrap();
+            assert_eq!(kept.active, !stopped, "{what}: same singer");
+            assert_eq!(kept.suggested_range, Some(found), "{what}: same singer");
+            assert!(!mic_stopped(&h), "{what}: same singer");
+
+            change(&mut h.ctrl, second);
+            if h.ctrl.range_exercise.is_some() {
+                wrong.push(format!("{what}, stopped {stopped}: goes on"));
+            }
+            if !stopped && !mic_stopped(&h) {
+                wrong.push(format!("{what}: microphone on"));
+            }
+            h.ctrl.confirm_suggested_range();
+            let mut ranges = h.ctrl.profiles.iter().map(|p| p.comfortable_range);
+            if ranges.any(|r| r.is_some()) {
+                wrong.push(format!("{what}, stopped {stopped}: another's range"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn changing_singer_ends_the_warmup() {
+    let mut wrong = Vec::new();
+    for (what, change) in SINGER_CHANGES {
+        let (mut h, _, second) = two_singers();
+        h.ctrl.set_active_tab(ActiveTab::Profile);
+        h.ctrl.save_manual_range();
+        h.ctrl.start_warmup();
+        set_mic(&mut h, false);
+        h.audio.take_commands();
+        keep_singer(&mut h, &second);
+        assert!(
+            h.ctrl.warmup.as_ref().unwrap().active,
+            "{what}: same singer"
+        );
+        assert!(!mic_stopped(&h), "{what}: same singer");
+
+        change(&mut h.ctrl, second);
+        // Not only stopped, which would leave the last singer's result on screen.
+        if h.ctrl.warmup.is_some() {
+            wrong.push(format!("{what}: goes on"));
+        }
+        if !mic_stopped(&h) {
+            wrong.push(format!("{what}: microphone on"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The song plays on, and so does the microphone that listens to it.
+#[test]
+fn changing_singer_keeps_the_microphone_on_for_practice() {
+    let (mut h, _, second) = two_singers();
+    h.ctrl.set_active_tab(ActiveTab::Practice);
+    set_mic(&mut h, false);
+    h.audio.take_commands();
+    h.ctrl.switch_profile(second);
+    assert!(!mic_stopped(&h));
+}
+
+#[test]
+fn changing_singer_clears_the_pitch_line() {
+    let mut still_shown = Vec::new();
+    for (what, change) in SINGER_CHANGES {
+        let (mut h, _, second) = two_singers();
+        sing_with_audio(&mut h, 4, &[0.5; 40]);
+        let drawn = h.ctrl.live_trace.len();
+        assert!(drawn > 0);
+        keep_singer(&mut h, &second);
+        assert_eq!(h.ctrl.live_trace.len(), drawn, "{what}: same singer");
+        change(&mut h.ctrl, second);
+        if !h.ctrl.live_trace.is_empty() {
+            still_shown.push(what);
+        }
+        push_sung_frames(&h, 4, 3.5, 0.0, 0.5);
+        h.ctrl.poll_background_events();
+        assert!(!h.ctrl.live_trace.is_empty(), "{what}: the next singer's");
+    }
+    assert!(still_shown.is_empty(), "still shown: {still_shown:?}");
+}
+
+fn range_boxes(h: &TestHarness) -> [&str; 2] {
+    [&h.ctrl.manual_low_text, &h.ctrl.manual_high_text]
+}
+
+#[test]
+fn a_singer_without_a_range_is_not_offered_the_last_ones() {
+    let fresh = TestHarness::new();
+    let mut wrong = Vec::new();
+    for (what, change) in SINGER_CHANGES {
+        for save in [true, false] {
+            let (mut h, first, second) = two_singers();
+            h.ctrl.manual_low_text = "E3".into();
+            h.ctrl.manual_high_text = "B4".into();
+            if save {
+                h.ctrl.save_manual_range();
+            }
+            keep_singer(&mut h, &second);
+            assert_eq!(range_boxes(&h), ["E3", "B4"], "{what}: same singer");
+
+            change(&mut h.ctrl, second);
+            if range_boxes(&h) != range_boxes(&fresh) {
+                wrong.push(format!("{what}, saved {save}: {:?}", range_boxes(&h)));
+            }
+            if save && what != "delete" {
+                h.ctrl.switch_profile(first);
+                assert_eq!(range_boxes(&h), ["E3", "B4"], "{what}: back again");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

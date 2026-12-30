@@ -102,7 +102,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
 | 5.10 | Delete a note, re-analyse the track and answer `Keep My Edits + Merge New Regions` | The window says how many new notes are left out, and the note stays gone |
 
-## 6. Unsaved melody edits, and deleting a track, profile, attempt or take (Plans 23, 29 to 34 and 36)
+## 6. Unsaved melody edits, and deleting a track, profile, attempt or take (Plans 23, 29 to 34, 36 and 38)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -128,6 +128,9 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.20 | Click `Delete Take 1` and answer `Delete Take` | The window says that the score is kept. The attempt stays, and can no longer be played |
 | 6.21 | Repeat 6.19 and answer `Delete Attempt` | The window no longer mentions a take. Only the older attempt goes |
 | 6.22 | Read and answer it as in 5.9 | As in 5.9 |
+| 6.23 | Click `Play Take` on a long take, then choose another profile | The recording stops. The pitch line on the Practice tab is gone |
+| 6.24 | Start the guided exercise, sing until `Confirm Suggested Range` appears, then add a profile | The exercise ends, and the system no longer shows the microphone in use. `Low note` and `High note` are A2 and C4 |
+| 6.25 | Repeat 6.24 with `Start Warm-up`, choosing a profile with a saved range | The warm-up ends without a result line, and the boxes show that profile's range |
 
 ## 7. Closing with unsaved melody edits (Plans 24 and 25)
 

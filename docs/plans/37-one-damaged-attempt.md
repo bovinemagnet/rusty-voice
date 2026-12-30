@@ -1,6 +1,6 @@
 # Plan 37 — One damaged attempt or preset does not hide the others
 
-Status (30 December 2026): implemented on `fix/one-damaged-attempt`, headless-tested only. Requirements: HIS-01, PRA-04. Depends on Plan 35.
+Status (30 December 2026): merged (PR #31), headless-tested only. Requirements: HIS-01, PRA-04. Depends on Plan 35.
 
 **Goal:** a saved attempt or preset that cannot be read is left out and mentioned, and the rest are listed.
 
