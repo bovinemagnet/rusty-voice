@@ -225,7 +225,13 @@ fn scenario_library_all_buttons(d: &mut dyn ButtonTestDriver) {
     }
 
     // 10. "Delete Track Data" asks, then removes the selected track from the catalogue
-    // (Plan 30).
+    // (Plan 30) and from the queue, which lists its title (Plan 40).
+    let listed = |d: &dyn ButtonTestDriver, name| d.elements().iter().any(|e| e.name == name);
+    if !listed(d, "Done") {
+        click_containing(d, "Analysis Queue (");
+        wait_visible(d, "Done");
+    }
+    assert!(listed(d, "folder-track"), "[{}]", d.frontend());
     click_containing(d, "folder-track —");
     click(d, "Delete Track Data");
     wait_visible(d, "Delete the data for \"folder-track\"?");
@@ -243,6 +249,8 @@ fn scenario_library_all_buttons(d: &mut dyn ButtonTestDriver) {
     d.pump_frame();
     assert!(!has_visible(d, "Keep Track"));
     assert_eq!(d.evidence().unwrap().tracks, 2);
+    assert!(listed(d, "Done"), "the other tracks' jobs stay");
+    assert!(!listed(d, "folder-track"), "[{}]", d.frontend());
 }
 
 fn is_enabled(d: &dyn ButtonTestDriver, name: &str) -> bool {
@@ -805,6 +813,8 @@ fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
     wait_visible(d, "Not set (library");
     assert!(!has_visible(d, "Delete Active Profile"));
     click(d, "Library");
+    wait_visible(d, "Tracks (0)");
+    assert!(!has_visible(d, "Analysis Queue ("), "[{}]", d.frontend());
     d.act(&Action::DropFixture).unwrap();
     wait_visible(d, "ui-guide —");
     wait_visible(d, "Analysis Queue (0 active/pending");

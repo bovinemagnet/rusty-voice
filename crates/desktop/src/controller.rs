@@ -1080,6 +1080,7 @@ impl AppController {
         }
         match self.db.delete_track_data(track_id) {
             Ok(()) => {
+                self.analysis_queue.remove(track_id);
                 self.after_edits.take_if(
                     |next| matches!(next, AfterEdits::OpenTrack { track_id: id, .. } if id == track_id),
                 );
@@ -3102,15 +3103,7 @@ impl AppController {
         }
         self.active_job_tokens.clear();
         self.deleted_analyses = self.running_analyses.clone();
-        let queued: Vec<String> = self
-            .analysis_queue
-            .jobs()
-            .iter()
-            .map(|j| j.track_id.clone())
-            .collect();
-        for track_id in queued {
-            self.analysis_queue.cancel(&track_id);
-        }
+        self.analysis_queue.clear();
         for import in self.running_imports.drain(..) {
             import.cancel_flag.store(true, Ordering::Release);
         }

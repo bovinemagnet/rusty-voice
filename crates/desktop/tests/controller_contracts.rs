@@ -6095,3 +6095,139 @@ fn a_failed_deletion_keeps_the_singers() {
     assert_eq!(h.ctrl.active_profile_id, first);
     assert!(h.ctrl.range_exercise.is_some());
 }
+
+// ---- Plan 40: deleted songs leave the analysis queue ----
+
+type Jobs = Vec<(String, AnalysisJobState)>;
+
+fn jobs(h: &TestHarness) -> Jobs {
+    let jobs = h.ctrl.analysis_queue.jobs().iter();
+    jobs.map(|j| (j.track_id.clone(), j.state.clone()))
+        .collect()
+}
+
+/// Five tracks whose jobs are done, failed, cancelled, running and pending, in this order.
+fn a_job_in_every_state() -> (TestHarness, [String; 5]) {
+    let mut h = TestHarness::new();
+    import_tracks(&mut h, 5);
+    let done = finish_next_analysis(&mut h, 57.0);
+    let failed = fail_next_analysis(&mut h);
+    let cancelled = running_track(&h);
+    h.ctrl.cancel_job(&cancelled);
+    h.worker.take_analysis_requests();
+    h.ctrl.pump_analysis_queue();
+    let running = running_track(&h);
+    let all = jobs(&h);
+    let mut pending = all.iter().filter(|(_, s)| *s == AnalysisJobState::Pending);
+    let (pending, None) = (pending.next().unwrap().0.clone(), pending.next()) else {
+        panic!("{all:?}");
+    };
+    (h, [done, failed, cancelled, running, pending])
+}
+
+#[test]
+fn a_deleted_track_leaves_the_queue_whatever_its_job_was() {
+    let mut wrong = Vec::new();
+    for n in 0..5 {
+        let (mut h, ids) = a_job_in_every_state();
+        let mut others = jobs(&h);
+        let at = others.iter().position(|(id, _)| *id == ids[n]).unwrap();
+        let (_, state) = others.remove(at);
+        delete_when_asked(&mut h, &ids[n]);
+        if jobs(&h) != others {
+            wrong.push(format!("{state:?}: {:?}", jobs(&h)));
+        }
+        // Its `Retry` could only fail.
+        h.ctrl.retry_job(&ids[n]);
+        if h.ctrl.last_error.is_some() {
+            wrong.push(format!("{state:?}, retried: {}", error(&h)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn deleting_everything_empties_the_queue() {
+    let (mut h, _) = a_job_in_every_state();
+    h.ctrl.set_queue_paused(true);
+    h.ctrl.delete_all_local_data();
+    assert_eq!(jobs(&h), []);
+    assert!(h.ctrl.analysis_queue.is_paused(), "as the singer left it");
+
+    h.ctrl.set_queue_paused(false);
+    h.worker.take_analysis_requests();
+    import_tracks(&mut h, 1);
+    assert_eq!(h.worker.take_analysis_requests().len(), 1);
+}
+
+/// The worker may report on an analysis after its track was deleted.
+#[test]
+fn late_news_of_an_analysis_does_not_bring_back_a_deleted_track() {
+    type Late = fn(u64, String) -> WorkerEvent;
+    let news: [(&str, Late); 4] = [
+        ("progress", |job_id, track_id| {
+            WorkerEvent::AnalysisProgress {
+                job_id,
+                track_id,
+                progress: 0.5,
+            }
+        }),
+        ("completed", |job_id, track_id| {
+            WorkerEvent::AnalysisCompleted {
+                job_id,
+                track_id,
+                result: Box::new(synthetic_analysis_for(Vec::new(), 44_100, 0.5)),
+                stem_cache_path: None,
+            }
+        }),
+        ("failed", |job_id, track_id| WorkerEvent::AnalysisFailed {
+            job_id,
+            track_id,
+            error: "no melody".into(),
+        }),
+        ("cancelled", |job_id, track_id| {
+            WorkerEvent::AnalysisCancelled { job_id, track_id }
+        }),
+    ];
+    for (what, late) in news {
+        for (way, delete) in WAYS_TO_DELETE_THE_OPEN_TRACK {
+            let mut h = TestHarness::new();
+            import_tracks(&mut h, 2);
+            let job = h.worker.take_analysis_requests().remove(0);
+            delete(&mut h, &job.track_id);
+            h.worker.push_event(late(job.job_id, job.track_id.clone()));
+            h.ctrl.poll_background_events();
+            let left = jobs(&h);
+            assert!(
+                left.iter().all(|(id, _)| *id != job.track_id),
+                "{what}, {way}: {left:?}"
+            );
+            assert_eq!(h.ctrl.last_error, None, "{what}, {way}");
+            // The other track's turn comes.
+            let next = h.worker.take_analysis_requests().len();
+            assert_eq!(next, usize::from(way == "track"), "{what}, {way}");
+        }
+    }
+}
+
+/// The track is still there, so its analysis can still be asked for.
+#[test]
+fn a_failed_deletion_keeps_the_job() {
+    for (way, delete) in WAYS_TO_DELETE_THE_OPEN_TRACK {
+        let (mut h, ids) = a_job_in_every_state();
+        h.ctrl.db.set_query_only(true).unwrap();
+        delete(&mut h, &ids[3]);
+        assert!(error(&h).contains("Failed to delete"), "{way}");
+        assert_eq!(jobs(&h).len(), 5, "{way}");
+        h.ctrl.db.set_query_only(false).unwrap();
+        h.ctrl.last_error = None;
+        if way == "track" {
+            // Its analysis was stopped, and must not hold up the next one.
+            h.ctrl.pump_analysis_queue();
+            assert_eq!(running_track(&h), ids[4]);
+        }
+        h.ctrl.retry_job(&ids[3]);
+        assert!(jobs(&h).contains(&(ids[3].clone(), AnalysisJobState::Pending)));
+        assert_eq!(h.ctrl.last_error, None, "{way}");
+    }
+}

@@ -187,6 +187,16 @@ impl AnalysisQueue {
         false
     }
 
+    /// Forgets a deleted track's job, which could only fail if it was tried again.
+    pub fn remove(&mut self, track_id: &str) {
+        self.jobs.retain(|j| j.track_id != track_id);
+    }
+
+    /// Forgets every job. The queue stays paused if it was.
+    pub fn clear(&mut self) {
+        self.jobs.clear();
+    }
+
     pub fn retry(&mut self, track_id: &str) -> bool {
         if let Some(job) = self.jobs.iter_mut().find(|j| j.track_id == track_id) {
             job.state = AnalysisJobState::Pending;
@@ -251,5 +261,26 @@ mod tests {
         q.mark_failed("t2", "corrupt frame");
         assert!(q.retry("t2"));
         assert_eq!(q.claim_next_pending().unwrap().track_id, "t2");
+    }
+
+    /// Unlike a cancelled job, a removed one is no longer listed and cannot be retried.
+    #[test]
+    fn removed_jobs_are_gone_and_the_others_stay() {
+        let mut q = AnalysisQueue::new(1);
+        for id in ["t1", "t2", "t3"] {
+            q.enqueue(id, "Song", AnalysisInputMode::FullMix, 1);
+        }
+        q.prioritize("t1");
+        assert_eq!(q.claim_next_pending().unwrap().track_id, "t1");
+        q.remove("t1");
+        assert!(!q.retry("t1"));
+        // The running one no longer holds up the next.
+        assert!(q.claim_next_pending().is_some());
+        assert_eq!(q.jobs().len(), 2);
+
+        q.set_paused(true);
+        q.clear();
+        assert!(q.jobs().is_empty());
+        assert!(q.is_paused());
     }
 }
