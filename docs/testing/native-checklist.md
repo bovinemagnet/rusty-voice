@@ -177,11 +177,12 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 
 ## Not covered
 
-These need a library made by an earlier version of the app, or a long measurement:
+These need a library made by an earlier version of the app, a damaged one, or a long measurement:
 
 - a calibration saved before an update is still loaded after it (Plan 19);
 - the first start after updating a large real library (Plan 20);
-- the underrun count over a 30-minute wired session (Plan 15).
+- the underrun count over a 30-minute wired session (Plan 15);
+- the lines, buttons and windows about attempts and presets that cannot be read, which need a damaged library (Plans 37 and 41).
 
 ## Afterwards
 
