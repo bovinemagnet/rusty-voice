@@ -99,6 +99,9 @@ impl AfterEdits {
     }
 }
 
+/// The singer there is before any is added, and after everything is deleted.
+const DEFAULT_SINGER: &str = "Default Singer";
+
 /// Offered as the manual range of a singer who has saved none.
 const DEFAULT_LOW_NOTE: &str = "A2";
 const DEFAULT_HIGH_NOTE: &str = "C4";
@@ -356,7 +359,7 @@ impl AppController {
             }
         };
         if profiles.is_empty() {
-            let default_profile = SingerProfile::new(clock.next_id(), "Default Singer");
+            let default_profile = SingerProfile::new(clock.next_id(), DEFAULT_SINGER);
             if let Err(e) = db.upsert_profile(&default_profile) {
                 last_error = Some(format!("Failed to persist default singer profile: {e}"));
             }
@@ -3072,13 +3075,24 @@ impl AppController {
         self.loaded_revision = None;
         self.melody_editor = None;
         self.loaded_raw_contour.clear();
-        self.clear_history();
         self.session_state = SessionState::Idle;
-        self.refresh_library();
+        self.start_with_a_new_singer();
         self.unfinished_deletion = Some(problems);
         self.status_banner =
             Some("Library data deleted. Work still being finished will be deleted next.".into());
         self.finish_deletion();
+    }
+
+    /// Replaces the singers, who have just been deleted, by an empty one as on first start.
+    /// Attempts and presets cannot be saved for a singer who is not stored (Plan 39).
+    fn start_with_a_new_singer(&mut self) {
+        let singer = SingerProfile::new(self.clock.next_id(), DEFAULT_SINGER);
+        if let Err(e) = self.db.upsert_profile(&singer) {
+            self.record_error("Failed to persist default singer profile", e);
+        }
+        let id = singer.id.clone();
+        self.profiles = vec![singer];
+        self.switch_profile(id);
     }
 
     /// Cancels imports, analyses and loading, so nothing they produce outlives the library.

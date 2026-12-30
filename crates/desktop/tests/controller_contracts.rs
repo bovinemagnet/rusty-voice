@@ -5996,3 +5996,102 @@ fn a_singer_without_a_range_is_not_offered_the_last_ones() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// ---- Plan 39: deleting everything leaves one new, empty singer ----
+
+/// ID, name and comfortable range of every singer.
+type Singers = Vec<(String, String, Option<rusty_voice_scoring::VocalRange>)>;
+
+fn singers(profiles: &[rusty_voice_scoring::SingerProfile]) -> Singers {
+    let singers = profiles.iter();
+    singers
+        .map(|p| (p.id.clone(), p.name.clone(), p.comfortable_range))
+        .collect()
+}
+
+#[test]
+fn deleting_everything_leaves_one_new_singer() {
+    let (mut h, first, second) = two_singers();
+    h.ctrl.save_manual_range();
+    h.ctrl.delete_all_local_data();
+    assert_eq!(h.ctrl.last_error, None);
+
+    let shown = singers(&h.ctrl.profiles);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let (id, name, range) = &shown[0];
+    assert!(![&first, &second].contains(&id), "a deleted singer's ID");
+    assert_eq!((name.as_str(), *range), ("Default Singer", None));
+    assert_eq!(h.ctrl.profiles[0].observed_range, None);
+    assert_eq!(&h.ctrl.active_profile_id, id);
+    assert_eq!(singers(&h.ctrl.db.list_profiles().unwrap()), shown);
+}
+
+/// Each was refused with `FOREIGN KEY constraint failed`, as its singer had been deleted.
+#[test]
+fn attempts_and_presets_can_be_saved_after_deleting_everything() {
+    let (mut h, _, _) = two_singers();
+    h.ctrl.delete_all_local_data();
+    open_practice_track(&mut h);
+    h.ctrl.save_current_preset();
+    let preset_error = error(&h);
+    h.ctrl.last_error = None;
+    sing_with_audio(&mut h, 9, &[]);
+    h.ctrl.pause();
+    assert_eq!([preset_error, error(&h)], ["", ""]);
+    let one = all_but("nothing", &h.ctrl.active_profile_id, &loaded_id(&h));
+    assert_eq!(history_owners(&h), one);
+}
+
+#[test]
+fn deleting_everything_ends_what_the_singer_was_doing() {
+    let found = rusty_voice_scoring::VocalRange::new(50.0, 55.0).unwrap();
+    let mut wrong = Vec::new();
+    for warmup in [false, true] {
+        let (mut h, _, _) = two_singers();
+        sing_with_audio(&mut h, 4, &[0.5; 40]);
+        h.ctrl.pause();
+        assert!(!h.ctrl.live_trace.is_empty() && h.ctrl.last_score_summary.is_some());
+        h.ctrl.set_active_tab(ActiveTab::Profile);
+        h.ctrl.manual_low_text = "E3".into();
+        h.ctrl.manual_high_text = "B4".into();
+        h.ctrl.save_manual_range();
+        if warmup {
+            h.ctrl.start_warmup();
+        } else {
+            h.ctrl.start_range_exercise();
+            h.ctrl.range_exercise.as_mut().unwrap().suggested_range = Some(found);
+        }
+        set_mic(&mut h, false);
+        h.audio.take_commands();
+
+        h.ctrl.delete_all_local_data();
+        let what = if warmup { "warm-up" } else { "exercise" };
+        if h.ctrl.warmup.is_some() || h.ctrl.range_exercise.is_some() {
+            wrong.push(format!("{what}: goes on"));
+        }
+        if !mic_stopped(&h) {
+            wrong.push(format!("{what}: microphone on"));
+        }
+        if !h.ctrl.live_trace.is_empty() || h.ctrl.last_score_summary.is_some() {
+            wrong.push(format!("{what}: pitch line or score shown"));
+        }
+        if range_boxes(&h) != ["A2", "C4"] {
+            wrong.push(format!("{what}: {:?}", range_boxes(&h)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_failed_deletion_keeps_the_singers() {
+    let (mut h, first, _) = two_singers();
+    h.ctrl.save_manual_range();
+    h.ctrl.start_range_exercise();
+    let before = singers(&h.ctrl.profiles);
+    h.ctrl.db.set_query_only(true).unwrap();
+    h.ctrl.delete_all_local_data();
+    assert!(error(&h).contains("Failed to delete local database records"));
+    assert_eq!(singers(&h.ctrl.profiles), before);
+    assert_eq!(h.ctrl.active_profile_id, first);
+    assert!(h.ctrl.range_exercise.is_some());
+}

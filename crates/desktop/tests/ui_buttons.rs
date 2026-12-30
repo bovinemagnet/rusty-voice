@@ -781,7 +781,15 @@ fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
     click(d, "Record Takes");
     assert_eq!(is_checked(d, "Record Takes"), Some(false));
 
-    // 8. "Delete All Local Data…" -> "Cancel" preserves data; "Yes, Delete All" deletes it.
+    // 8. "Delete All Local Data…" -> "Cancel" preserves data; "Yes, Delete All" deletes it,
+    //    and leaves one new singer who can practise and save at once (Plan 39).
+    click(d, "Profile & Range");
+    type_text(d, "New singer name", "Second Tester");
+    click(d, "Add Profile");
+    click(d, "Save Comfortable Range");
+    wait_visible(d, "Delete Active Profile");
+    assert!(!has_visible(d, "Not set (library"));
+    click(d, "Audio & Privacy");
     click(d, "Delete All Local Data…");
     wait_visible(d, "Yes, Delete All");
     click(d, "Cancel");
@@ -792,6 +800,19 @@ fn scenario_audio_and_privacy_all_buttons(d: &mut dyn ButtonTestDriver) {
     wait_visible(d, "Yes, Delete All");
     click(d, "Yes, Delete All");
     assert_eq!(d.evidence().unwrap().tracks, 0);
+
+    click(d, "Profile & Range");
+    wait_visible(d, "Not set (library");
+    assert!(!has_visible(d, "Delete Active Profile"));
+    click(d, "Library");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "ui-guide —");
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+    click(d, "Save Loop / Key");
+    assert_eq!(d.evidence().unwrap().presets, 1);
 }
 
 /// A damaged attempt and preset (Plan 37). As with a lost device, the fault comes from

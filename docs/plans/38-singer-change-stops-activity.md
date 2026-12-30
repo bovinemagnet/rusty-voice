@@ -1,6 +1,6 @@
 # Plan 38 — A change of singer stops what the last one left running
 
-Status (30 December 2026): implemented on `fix/singer-change-stops-activity`, headless-tested only. Requirements: PRO-01, PRO-02, HIS-01. Depends on Plans 12, 14, 31 and 32.
+Status (30 December 2026): merged (PR #32), headless-tested only. Requirements: PRO-01, PRO-02, HIS-01. Depends on Plans 12, 14, 31 and 32.
 
 **Goal:** the next singer does not go on with, hear or save something of the last one's.
 
@@ -43,7 +43,7 @@ Seventeen breakages were made on purpose, and all were caught. One had to be rew
 
 ## Known limitations
 
-- **After `Delete All Local Data…`** the profiles stay on screen, with their names and ranges, although they are deleted. Attempts and presets then cannot be saved (`FOREIGN KEY constraint failed`) until a range is saved, which also writes the deleted profile back, or a profile is added. From reading the code, starting the app again helps too, and a running exercise goes on after the deletion. Found while working on this plan, and left for a plan of its own.
+- **After `Delete All Local Data…`** the profiles stay on screen, with their names and ranges, although they are deleted. Attempts and presets then cannot be saved (`FOREIGN KEY constraint failed`) until a range is saved, which also writes the deleted profile back, or a profile is added. From reading the code, starting the app again helps too, and a running exercise goes on after the deletion. Found while working on this plan, and left for a plan of its own. (Fixed in [Plan 39](39-fresh-singer-after-deleting-all.md).)
 - A reference note that is sounding when the singer changes is heard to its end, at most one second.
 - `Easy starting note` keeps its text. Key, octave, difficulty, speed and loop stay as they are too.
 - Pitch frames of the last singer that are still on their way when the singer changes count towards the next one's observed range, but not the comfortable one.
