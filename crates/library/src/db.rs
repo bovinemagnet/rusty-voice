@@ -739,11 +739,13 @@ impl LibraryDb {
     /// Sets the status back to that of the analysis in use, or to unanalysed without
     /// one, after a job that published nothing (Plan 15).
     pub fn restore_track_analysis_status(&self, track_id: &str) -> Result<(), DbError> {
-        let status = self
-            .get_latest_analysis(track_id)?
-            .map_or(TrackAnalysisStatus::Unanalysed, |a| {
-                a.result.quality_state.into()
-            });
+        let status = match self.get_latest_analysis(track_id) {
+            Ok(Some(a)) => a.result.quality_state.into(),
+            Ok(None) => TrackAnalysisStatus::Unanalysed,
+            // How good it was cannot be told, but it must not look as if it were running
+            // (Plan 43).
+            Err(_) => TrackAnalysisStatus::NeedsReview,
+        };
         self.set_track_analysis_status(track_id, status)
     }
 
@@ -899,6 +901,26 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Compares a new analysis with a melody (ANA-04), and tells whether the analysis that
+    /// the melody was made from could be read. If not, the notes deleted from it are unknown,
+    /// and merging may bring them back (Plan 43).
+    #[must_use]
+    pub fn review_melody(
+        &self,
+        melody: &MelodyRevision,
+        new_notes: Vec<NoteEvent>,
+    ) -> (ReanalysisReview, bool) {
+        let old_notes = self.get_analysis_notes(&melody.analysis_id);
+        let known = old_notes.is_ok();
+        let review = ReanalysisReview::prepare(
+            melody,
+            &old_notes.unwrap_or_default(),
+            &self.removed_before(melody),
+            new_notes,
+        );
+        (review, known)
+    }
+
     /// Atomically publishes a durable pending reanalysis into `analyses`, updates
     /// track status, creates the chosen `MelodyRevision` pointing to the NEW
     /// `analysis_id`, and clears `pending_reanalyses` in one transaction (Plan 3).
@@ -911,18 +933,20 @@ impl LibraryDb {
         let Some(pending) = self.get_pending_reanalysis(track_id)? else {
             return Ok(None);
         };
-        let existing_rev = self.get_latest_melody_revision(track_id)?;
-        let parent_revision_id = existing_rev.as_ref().map(|r| r.id.clone());
+        // Read alone, so that a melody that cannot be read can still be replaced (Plan 43).
+        let parent_revision_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT id FROM melody_revisions WHERE track_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
 
         let (notes, user_modified) = match mode {
             ReanalysisPublishMode::MergePreservingUserEdits => {
-                if let Some(ref existing) = existing_rev {
-                    let review = ReanalysisReview::prepare(
-                        existing,
-                        &self.get_analysis_notes(&existing.analysis_id)?,
-                        &self.removed_before(existing),
-                        pending.result.notes.clone(),
-                    );
+                if let Some(existing) = self.get_latest_melody_revision(track_id)? {
+                    let (review, _) = self.review_melody(&existing, pending.result.notes.clone());
                     (
                         review.merged_preserving_user_edits,
                         review.merge_has_corrections,

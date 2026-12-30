@@ -529,6 +529,9 @@ impl Render for GpuiRustyVoiceView {
                     AppController::cancel_reanalysis_review,
                 ),
             ];
+            // Merging comes first, and is not always possible.
+            let can_merge = self.ctrl.review_can_merge();
+            let answers = answers.into_iter().skip(usize::from(!can_merge));
             body = body.child(modal(&reg, &theme, title, prompt, answers, cx));
         }
 
@@ -612,12 +615,12 @@ impl Render for GpuiRustyVoiceView {
 type Answer = fn(&mut AppController);
 
 /// A question over the whole window, each answer given as its button's ID, label and action.
-fn modal<const N: usize>(
+fn modal(
     reg: &SemanticRegistry,
     theme: &Theme,
     title: &str,
     prompt: String,
-    answers: [(&'static str, &'static str, Answer); N],
+    answers: impl IntoIterator<Item = (&'static str, &'static str, Answer)>,
     cx: &mut Context<GpuiRustyVoiceView>,
 ) -> impl IntoElement {
     let mut buttons = div().flex().flex_row().flex_wrap().gap(px(8.0));

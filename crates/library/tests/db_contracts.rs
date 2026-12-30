@@ -1235,3 +1235,28 @@ fn removals_are_read_from_earlier_melodies_as_far_as_possible() {
         }
     }
 }
+
+/// What was removed from a melody is found through the one it was made from, so that must
+/// not be another track's (Plan 43).
+#[test]
+fn a_published_melody_names_the_one_it_replaces() {
+    for mode in [
+        ReanalysisPublishMode::MergePreservingUserEdits,
+        ReanalysisPublishMode::ReplaceAllWithAutomatic,
+    ] {
+        let db = LibraryDb::open_in_memory().unwrap();
+        for id in ["t1", "t2"] {
+            db.upsert_track(&sample_track(id, id)).unwrap();
+        }
+        let analysis = sample_analysis(48_000);
+        let (_, replaced) = db.save_analysis("t1", &analysis, None).unwrap();
+        db.save_analysis("t2", &analysis, None).unwrap();
+        db.save_pending_reanalysis("t1", &analysis, None, "")
+            .unwrap();
+        let (_, rev) = db
+            .publish_pending_reanalysis("t1", mode, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rev.parent_revision_id, Some(replaced.id), "{mode:?}");
+    }
+}
