@@ -6635,9 +6635,9 @@ fn corrections_of_an_analysis_that_cannot_be_read_are_asked_about() {
             assert_eq!(asked_about(&h), Some(id.as_str()), "{when}");
             assert_eq!(
                 h.ctrl.review_prompt().unwrap(),
-                "\"speed_a3\" has 1 user-edited target(s). Its earlier analysis could not be \
-                 read, so merging may bring back notes you deleted. Choose how to apply the new \
-                 automatic analysis:"
+                "\"speed_a3\" has 1 user-edited target(s). An earlier version of it could \
+                 not be read, so merging may bring back notes you deleted. Choose how to apply \
+                 the new automatic analysis:"
             );
             assert!(h.ctrl.review_can_merge());
             // Not still "Analysing".
@@ -6700,8 +6700,9 @@ fn deletions_from_an_analysis_that_cannot_be_read_are_asked_about() {
     finish_reanalysis(&mut h);
     assert_eq!(
         h.ctrl.review_prompt().unwrap(),
-        "\"speed_a3\" may have deleted notes. Its earlier analysis could not be read, so merging \
-         may bring back notes you deleted. Choose how to apply the new automatic analysis:"
+        "\"speed_a3\" may have deleted notes. An earlier version of it could not be read, so \
+         merging may bring back notes you deleted. Choose how to apply the new automatic \
+         analysis:"
     );
 }
 
@@ -6768,4 +6769,107 @@ fn a_covered_deletion_is_not_asked_about() {
     finish_reanalysis(&mut h);
     assert_eq!(asked_about(&h), None);
     assert_eq!(targets(&h), [REANALYSED]);
+}
+
+/// An open track whose deleted note at 0.5 s was then missed by a second analysis, with
+/// either the first analysis or the melody that lacks the note damaged on the disk. The
+/// second analysis and its melody are whole.
+fn damaged_history(table: &str, corrected: bool) -> (TestHarness, String) {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    assert!(h.ctrl.melody_editor.as_mut().unwrap().delete_note(1));
+    if corrected {
+        insert_note(&mut h);
+    }
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, &[]);
+    h.ctrl.accept_reanalysis_merge();
+    if !corrected {
+        // Then nothing but the removal is left to ask about.
+        h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+        h.ctrl.save_current_melody_revision();
+    }
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let damage = match table {
+        "melody_revisions" => "UPDATE melody_revisions SET notes_json = 'damaged' WHERE rowid = 2",
+        _ => "UPDATE analyses SET result_json = 'damaged' WHERE rowid = 1",
+    };
+    assert_eq!(disk.execute(damage, []).unwrap(), 1);
+    let id = loaded_id(&h);
+    assert_eq!(stored_revision(&h, &id).user_modified, corrected);
+    (h, id)
+}
+
+/// ANA-04: a deleted note may be all there was to ask about, so not being able to tell is
+/// asked about too (Plan 44).
+#[test]
+fn deletions_before_what_cannot_be_read_are_asked_about() {
+    for table in ["analyses", "melody_revisions"] {
+        let (mut h, id) = damaged_history(table, false);
+        finish_reanalysis(&mut h);
+        let question = "\"speed_a3\" may have deleted notes. An earlier version of it could not \
+             be read, so merging may bring back notes you deleted. Choose how to apply the new \
+             automatic analysis:";
+        assert_eq!(h.ctrl.review_prompt().as_deref(), Some(question), "{table}");
+        assert_eq!(targets(&h), [], "{table}");
+        assert!(h.ctrl.review_can_merge());
+
+        // Nothing changes until the singer chooses, not even by a restart.
+        h.ctrl.cancel_reanalysis_review();
+        assert_eq!(stored_revision(&h, &id).notes, [], "{table}");
+        finish_reanalysis(&mut h);
+        let mut h = reopen(h);
+        assert_eq!(h.ctrl.review_prompt().as_deref(), Some(question), "{table}");
+        decode_and_open(&mut h, id.clone());
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [REANALYSED], "{table}");
+
+        // The singer was told, and has the whole analysis now.
+        finish_reanalysis_with(&mut h, &[(0.6, 1.6)]);
+        assert_eq!(asked_about(&h), None, "{table}");
+        assert_eq!(targets(&h), [(55.0, 0.6, 1.6)], "{table}");
+    }
+}
+
+/// The merge brings the deleted note back, so the question must say that it may.
+#[test]
+fn a_merge_warns_of_deletions_before_what_cannot_be_read() {
+    for table in ["analyses", "melody_revisions"] {
+        let (mut h, _) = damaged_history(table, true);
+        finish_reanalysis(&mut h);
+        assert_eq!(
+            h.ctrl.review_prompt().unwrap(),
+            "\"speed_a3\" has 1 user-edited target(s). An earlier version of it could not be \
+             read, so merging may bring back notes you deleted. Choose how to apply the new \
+             automatic analysis:",
+            "{table}"
+        );
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [REANALYSED, ADDED], "{table}");
+
+        // What else was deleted there is still not known.
+        finish_reanalysis(&mut h);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(prompt.contains("could not be read"), "{prompt}");
+    }
+}
+
+/// `Replace All` forgets what was removed before it, so damage there no longer matters.
+#[test]
+fn damage_before_a_whole_analysis_is_not_asked_about() {
+    for table in ["analyses", "melody_revisions"] {
+        let (mut h, id) = damaged_history(table, true);
+        finish_reanalysis(&mut h);
+        h.ctrl.accept_reanalysis_replace();
+        finish_reanalysis_with(&mut h, &[(0.6, 1.6)]);
+        assert_eq!(asked_about(&h), None, "{table}");
+        assert_eq!(targets(&h), [(55.0, 0.6, 1.6)], "{table}");
+
+        // Nor does it add a warning to a question about later corrections.
+        insert_note(&mut h);
+        finish_reanalysis(&mut h);
+        assert_eq!(asked_about(&h), Some(id.as_str()), "{table}");
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(!prompt.contains("could not be read"), "{prompt}");
+    }
 }

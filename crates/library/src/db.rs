@@ -902,8 +902,8 @@ impl LibraryDb {
     }
 
     /// Compares a new analysis with a melody (ANA-04), and tells whether the analysis that
-    /// the melody was made from could be read. If not, the notes deleted from it are unknown,
-    /// and merging may bring them back (Plan 43).
+    /// the melody was made from, and what came before it, could be read. If not, some of the
+    /// notes deleted are unknown, and merging may bring them back (Plans 43 and 44).
     #[must_use]
     pub fn review_melody(
         &self,
@@ -911,11 +911,12 @@ impl LibraryDb {
         new_notes: Vec<NoteEvent>,
     ) -> (ReanalysisReview, bool) {
         let old_notes = self.get_analysis_notes(&melody.analysis_id);
-        let known = old_notes.is_ok();
+        let (removed_before, known) = self.removed_before(melody);
+        let known = known && old_notes.is_ok();
         let review = ReanalysisReview::prepare(
             melody,
             &old_notes.unwrap_or_default(),
-            &self.removed_before(melody),
+            &removed_before,
             new_notes,
         );
         (review, known)
@@ -1049,31 +1050,45 @@ impl LibraryDb {
 
     /// What the singer had removed from the melody before the analysis that `rev` names. An
     /// analysis that finds nothing there does not show it, so it is worked out from the
-    /// melodies that `rev` was made from, as far as they can be read (Plan 42).
+    /// melodies that `rev` was made from (Plan 42). Also tells whether all that is needed for
+    /// this could be read. If not, more may have been removed (Plan 44).
     #[must_use]
-    pub fn removed_before(&self, rev: &MelodyRevision) -> Vec<(f64, f64)> {
-        let parent_of = |rev: &MelodyRevision| {
-            let id = rev.parent_revision_id.as_deref()?;
-            self.get_melody_revision_by_id(id).ok()?
-        };
-        // The first melody made from this analysis, and the last one before it.
-        let mut first = rev.clone();
+    pub fn removed_before(&self, rev: &MelodyRevision) -> (Vec<(f64, f64)>, bool) {
+        // Back to the first melody made from this analysis, and the last one before it. The
+        // notes of those in between are not needed, so they are not read.
+        let mut first_modified = rev.user_modified;
+        let mut parent_id = rev.parent_revision_id.clone();
         let last_before = loop {
-            match parent_of(&first) {
-                Some(parent) if parent.analysis_id == rev.analysis_id => first = parent,
-                Some(parent) => break parent,
-                None => return Vec::new(),
+            let Some(id) = parent_id else {
+                return (Vec::new(), true);
+            };
+            let parent: rusqlite::Result<(String, Option<String>, bool)> = self.conn.query_row(
+                "SELECT analysis_id, parent_revision_id, user_modified FROM melody_revisions WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            );
+            let Ok((analysis_id, next_id, user_modified)) = parent else {
+                return (Vec::new(), false);
+            };
+            if analysis_id != rev.analysis_id {
+                break id;
             }
+            first_modified = user_modified;
+            parent_id = next_id;
         };
-        if !first.user_modified {
+        if !first_modified {
             // The singer took the whole analysis, and with it what they had removed.
-            return Vec::new();
+            return (Vec::new(), true);
         }
-        let auto_notes = self
-            .get_analysis_notes(&last_before.analysis_id)
-            .unwrap_or_default();
-        let removed_before = self.removed_before(&last_before);
-        removed_spans(&auto_notes, &removed_before, &last_before.notes)
+        let Ok(Some(last_before)) = self.get_melody_revision_by_id(&last_before) else {
+            return (Vec::new(), false);
+        };
+        let auto_notes = self.get_analysis_notes(&last_before.analysis_id);
+        let (removed_before, known) = self.removed_before(&last_before);
+        let known = known && auto_notes.is_ok();
+        let auto_notes = auto_notes.unwrap_or_default();
+        let removed = removed_spans(&auto_notes, &removed_before, &last_before.notes);
+        (removed, known)
     }
 
     pub fn save_melody_revision(
