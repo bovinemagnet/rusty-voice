@@ -1,6 +1,6 @@
 # Plan 36 — Ask before deleting an attempt or its take
 
-Status (30 December 2026): implemented on `feature/ask-before-deleting-attempt`, headless-tested only. Requirement: HIS-01. Depends on Plans 14, 30 and 31.
+Status (30 December 2026): merged (PR #30), headless-tested only. Requirement: HIS-01. Depends on Plans 14, 30 and 31.
 
 **Goal:** no single click deletes an attempt or a recorded take.
 
