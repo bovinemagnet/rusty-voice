@@ -1,6 +1,6 @@
 # Plan 42 — Deleted notes stay deleted after an analysis that misses them
 
-Status (30 December 2026): implemented on `fix/deleted-notes-stay-deleted`, headless-tested only. Requirement: ANA-04. Depends on Plans 21 and 26.
+Status (30 December 2026): merged (PR #36), headless-tested only. Requirement: ANA-04. Depends on Plans 21 and 26.
 
 **Goal:** a melody note that the singer deleted does not come back because one analysis found nothing there and a later one found the note again.
 
@@ -63,7 +63,7 @@ No UI journey was added. The controls are unchanged, and the journeys use the re
 - A note kept by a merge and deleted afterwards is not remembered if the analysis then in use has nothing there. A later analysis that finds it brings it back.
 - The other limitations of Plan 26 remain, and what they remove by mistake is now remembered for longer.
 - Each earlier analysis merged since the last whole one is read again for every review, on the UI thread. This has not been measured with a real song.
-- Found while reading the code, and not changed here: if the latest saved melody or its analysis cannot be read when a new analysis finishes, that analysis is used without asking, and the corrections are no longer in use.
+- Found while reading the code, and not changed here: if the latest saved melody or its analysis cannot be read when a new analysis finishes, that analysis is used without asking, and the corrections are no longer in use. (Fixed in [Plan 43](43-unreadable-melodies.md).)
 
 ## Commands
 

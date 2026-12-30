@@ -246,7 +246,9 @@ impl RustyVoiceApp {
                 .show(&ctx, |ui| {
                     ui.label(prompt);
                     ui.horizontal(|ui| {
-                        if ui.button("Keep My Edits + Merge New Regions").clicked() {
+                        if self.ctrl.review_can_merge()
+                            && ui.button("Keep My Edits + Merge New Regions").clicked()
+                        {
                             self.ctrl.accept_reanalysis_merge();
                         }
                         if ui.button("Replace All with New Automatic").clicked() {

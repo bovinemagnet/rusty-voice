@@ -906,6 +906,44 @@ fn scenario_damaged_attempt_and_preset(d: &mut dyn ButtonTestDriver) {
     wait_visible(d, "#1: Overall ");
 }
 
+/// A saved melody that cannot be read (Plan 43), damaged as in
+/// [`scenario_damaged_attempt_and_preset`].
+fn scenario_unreadable_melody(d: &mut dyn ButtonTestDriver) {
+    click(d, "Isolated Vocal");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+    click_containing(d, "Note #1 ");
+    click(d, "Edit Melody (ANA-04)");
+    click(d, "Approve Reliable");
+    click(d, "Save Revision");
+
+    let disk = rusqlite::Connection::open(d.root_dir().join("library.sqlite")).unwrap();
+    let sql = "UPDATE melody_revisions SET notes_json = 'damaged' WHERE user_modified = 1";
+    assert_eq!(disk.execute(sql, []).unwrap(), 1);
+    drop(disk);
+    d.act(&Action::Restart).unwrap();
+    wait_visible(d, "ui-guide —");
+    click_containing(d, "ui-guide —");
+
+    let question = "The saved melody of \"ui-guide\" could not be read";
+    for answer in ["Cancel (Keep Existing)", "Replace All with New Automatic"] {
+        click(d, "Re-analyse (Isolated)");
+        wait_visible(d, question);
+        d.pump_frame();
+        assert!(!has_visible(d, "Keep My Edits + Merge New Regions"));
+        click(d, answer);
+        d.pump_frame();
+        assert!(!has_visible(d, question), "[{}] {answer}", d.frontend());
+    }
+    assert_eq!(d.evidence().unwrap().pending_reviews, 0);
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+    click_containing(d, "Note #1 ");
+}
+
 fn with_egui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = EguiDriver::new(dir.path()).unwrap();
@@ -950,6 +988,11 @@ fn egui_closing_with_unsaved_edits() {
 #[test]
 fn egui_damaged_attempt_and_preset() {
     with_egui(scenario_damaged_attempt_and_preset);
+}
+
+#[test]
+fn egui_unreadable_melody() {
+    with_egui(scenario_unreadable_melody);
 }
 
 #[test]
@@ -1010,6 +1053,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_damaged_attempt_and_preset() {
         with_gpui(scenario_damaged_attempt_and_preset);
+    }
+
+    #[test]
+    fn gpui_unreadable_melody() {
+        with_gpui(scenario_unreadable_melody);
     }
 
     #[test]

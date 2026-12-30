@@ -46,6 +46,19 @@ pub enum ActiveTab {
     Audio,
 }
 
+/// What is asked about before a new analysis replaces a melody (ANA-04).
+#[derive(Debug, Clone)]
+pub enum MelodyReview {
+    /// Corrections that can be merged with it. If the analysis they were made to cannot be
+    /// read, neither can what was deleted from it.
+    Corrected {
+        review: ReanalysisReview,
+        deletions_known: bool,
+    },
+    /// The saved melody cannot be read, so there is nothing to merge (Plan 43).
+    Unreadable,
+}
+
 /// Explicit practice session lifecycle state (AUD-02/04, PRA-01..04, SCO-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
@@ -235,7 +248,7 @@ pub struct AppController {
     pub loaded_has_stems: bool,
     /// Length of the decoded song, which bounds the melody saved for it (Plan 13).
     pub loaded_duration_sec: f64,
-    pub reanalysis_review: Option<(String, ReanalysisReview)>,
+    pub reanalysis_review: Option<(String, MelodyReview)>,
     /// Waits for the singer's answer (Plans 23 and 30).
     after_edits: Option<AfterEdits>,
     /// The singer has settled their edits and the app is to close, which the frontend does.
@@ -1326,6 +1339,8 @@ impl AppController {
                 None
             }
         };
+        // Without its analysis the melody can still be corrected and saved (Plan 43).
+        let analysis_id = analysis_id.or_else(|| revision.as_ref().map(|r| r.analysis_id.clone()));
         let editor = revision
             .as_ref()
             .map(|r| MelodyEditor::new(auto_notes, r.notes.clone()));
@@ -2418,9 +2433,28 @@ impl AppController {
         let (id, review) = self.reanalysis_review.as_ref()?;
         let item = self.track_items.iter().find(|i| i.track.id == *id);
         let track = item.map_or("This track".into(), |i| format!("\"{}\"", i.track.title));
+        let (review, deletions_known) = match review {
+            MelodyReview::Corrected {
+                review,
+                deletions_known,
+            } => (review, *deletions_known),
+            MelodyReview::Unreadable => {
+                return Some(format!(
+                    "The saved melody of {track} could not be read, so it cannot be merged. \
+                     Replacing it stops using any corrections in it. Choose how to apply the \
+                     new automatic analysis:"
+                ));
+            }
+        };
         let edits = match review.existing_user_edited_count {
-            0 => format!("{track} has deleted notes."),
+            0 if deletions_known => format!("{track} has deleted notes."),
+            0 => format!("{track} may have deleted notes."),
             count => format!("{track} has {count} user-edited target(s)."),
+        };
+        let unknown = if deletions_known {
+            ""
+        } else {
+            " Its earlier analysis could not be read, so merging may bring back notes you deleted."
         };
         let left_out = match review.left_out_count {
             0 => String::new(),
@@ -2430,8 +2464,17 @@ impl AppController {
             ),
         };
         Some(format!(
-            "{edits}{left_out} Choose how to apply the new automatic analysis:"
+            "{edits}{unknown}{left_out} Choose how to apply the new automatic analysis:"
         ))
+    }
+
+    /// Whether the review can offer to merge: not if the saved melody cannot be read.
+    #[must_use]
+    pub fn review_can_merge(&self) -> bool {
+        matches!(
+            self.reanalysis_review,
+            Some((_, MelodyReview::Corrected { .. }))
+        )
     }
 
     /// What the window about unsaved edits asks, or `None` when nothing waits for an answer.
@@ -2619,36 +2662,32 @@ impl AppController {
     }
 
     /// What to ask before these notes replace the track's melody, or `None` when it has no
-    /// corrections, on screen or saved (ANA-04).
-    fn review_of(
-        &self,
-        track_id: &str,
-        new_notes: &[NoteEvent],
-    ) -> Result<Option<ReanalysisReview>, DbError> {
-        let (melody, removed_before, old_notes) = match self.unsaved_corrections(track_id) {
+    /// corrections, on screen or saved (ANA-04). A melody that cannot be read may have some
+    /// (Plan 43).
+    fn review_of(&self, track_id: &str, new_notes: &[NoteEvent]) -> Option<MelodyReview> {
+        let melody = match self.unsaved_corrections(track_id) {
             Some(ed) => {
                 // As it would be saved, so that what it was made from can be found.
                 let analysis_id = self.loaded_analysis_id.as_deref().unwrap_or_default();
                 let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
-                let melody = ed.commit_revision(analysis_id, parent_id, String::new());
-                let removed_before = self.db.removed_before(&melody);
-                (melody, removed_before, ed.automatic_notes().to_vec())
+                ed.commit_revision(analysis_id, parent_id, String::new())
             }
-            None => {
-                let Some(rev) = self.db.get_latest_melody_revision(track_id)? else {
-                    return Ok(None);
-                };
-                let removed_before = self.db.removed_before(&rev);
-                if !rev.user_modified && removed_before.is_empty() {
-                    return Ok(None);
-                }
-                let old_notes = self.db.get_analysis_notes(&rev.analysis_id)?;
-                (rev, removed_before, old_notes)
-            }
+            None => match self.db.get_latest_melody_revision(track_id) {
+                Ok(rev) => rev?,
+                Err(_) => return Some(MelodyReview::Unreadable),
+            },
         };
-        let review =
-            ReanalysisReview::prepare(&melody, &old_notes, &removed_before, new_notes.to_vec());
-        Ok(review.requires_user_confirmation.then_some(review))
+        // Then its analysis, which can be long, need not be read.
+        if !melody.user_modified && self.db.removed_before(&melody).is_empty() {
+            return None;
+        }
+        let (review, deletions_known) = self.db.review_melody(&melody, new_notes.to_vec());
+        review
+            .requires_user_confirmation
+            .then_some(MelodyReview::Corrected {
+                review,
+                deletions_known,
+            })
     }
 
     /// Asks about the next analysis waiting for the singer to choose between it and their
@@ -2661,14 +2700,13 @@ impl AppController {
                 continue;
             };
             match self.review_of(&id, &pending.result.notes) {
-                Ok(Some(review)) => {
+                Some(review) => {
                     self.reanalysis_review = Some((id, review));
                     return;
                 }
-                Ok(None) => {
+                None => {
                     self.publish_reanalysis(&id, ReanalysisPublishMode::ReplaceAllWithAutomatic);
                 }
-                Err(_) => {}
             }
         }
     }
@@ -2676,12 +2714,11 @@ impl AppController {
     /// Moves on from the review on screen if opening a track discarded the unsaved
     /// corrections it was about.
     fn recheck_review(&mut self) {
-        let settled = self.reanalysis_review.as_ref().is_some_and(|(id, review)| {
-            matches!(
-                self.review_of(id, &review.proposed_automatic_notes),
-                Ok(None)
-            )
-        });
+        // Whether to ask does not depend on the new notes.
+        let settled = self
+            .reanalysis_review
+            .as_ref()
+            .is_some_and(|(id, _)| self.review_of(id, &[]).is_none());
         if settled {
             self.show_next_review();
         }
@@ -3288,7 +3325,7 @@ impl AppController {
                     let result = *result;
                     // Check if user corrections, saved or not, require review before replacing
                     // (ANA-04, Plans 3 and 21).
-                    if let Ok(Some(review)) = self.review_of(&track_id, &result.notes) {
+                    if let Some(review) = self.review_of(&track_id, &result.notes) {
                         // Persist pending reanalysis durably so restart preserves contour/stems/metadata!
                         let now = self.clock.now_utc_rfc3339();
                         if let Err(e) = self.db.save_pending_reanalysis(
