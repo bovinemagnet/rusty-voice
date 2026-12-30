@@ -102,7 +102,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 5.9 | Read and answer it with large labels, the keyboard and a screen reader | The text fits, and each button is announced by name |
 | 5.10 | Delete a note, re-analyse the track and answer `Keep My Edits + Merge New Regions` | The window says how many new notes are left out, and the note stays gone |
 
-## 6. Unsaved melody edits, and deleting a track, profile, attempt or take (Plans 23, 29 to 34, 36 and 38)
+## 6. Unsaved melody edits, and deleting a track, profile, attempt or take (Plans 23, 29 to 34, 36, 38 and 40)
 
 | # | Do | Expect |
 | --- | --- | --- |
@@ -131,6 +131,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 6.23 | Click `Play Take` on a long take, then choose another profile | The recording stops. The pitch line on the Practice tab is gone |
 | 6.24 | Start the guided exercise, sing until `Confirm Suggested Range` appears, then add a profile | The exercise ends, and the system no longer shows the microphone in use. `Low note` and `High note` are A2 and C4 |
 | 6.25 | Repeat 6.24 with `Start Warm-up`, choosing a profile with a saved range | The warm-up ends without a result line, and the boxes show that profile's range |
+| 6.26 | Import several songs, open `Analysis Queue` on the Library tab, and delete one song while another is analysed | The deleted song is no longer in the queue. The others stay and are analysed |
 
 ## 7. Closing with unsaved melody edits (Plans 24 and 25)
 
@@ -163,14 +164,14 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.7 | Turn on `Loop A–B`, click `Restart Phrase` and sing four passes | Each pass gets its own score |
 | 8.8 | While a song plays, drag a loop over a part already heard, and sing it once | The first pass gets a score |
 
-## 9. Deleting everything (Plan 39)
+## 9. Deleting everything (Plans 39 and 40)
 
 **Do this last, and only with the test library:** it empties the library that the app is using. On Windows, check first that your renamed folder is still there.
 
 | # | Do | Expect |
 | --- | --- | --- |
 | 9.1 | Add a profile, save a range for it, and start the guided exercise. On the Audio & Privacy tab, click `Delete All Local Data…`, then `Cancel` | Nothing is deleted |
-| 9.2 | Click it again, then `Yes, Delete All` | The library is empty. The Profile & Range tab shows only `Default Singer`, without a range, and no exercise |
+| 9.2 | Click it again, then `Yes, Delete All` | The library is empty, and `Analysis Queue` is gone. The Profile & Range tab shows only `Default Singer`, without a range, and no exercise |
 | 9.3 | Import a song, open it, sing a pass and click `Save Loop / Key` | Both are saved, without an error |
 | 9.4 | Start the app again | There is still one `Default Singer`, with that attempt and preset |
 
