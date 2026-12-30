@@ -1,6 +1,6 @@
 # Plan 44 — The app says when deleted notes can no longer be told
 
-Status (31 December 2026): implemented on `fix/unreadable-earlier-analyses`, headless-tested only. Requirement: ANA-04. Depends on Plans 42 and 43.
+Status (31 December 2026): merged (PR #38), headless-tested only. Requirement: ANA-04. Depends on Plans 42 and 43.
 
 **Goal:** if part of a melody's history is damaged, so that the notes deleted there are no longer known, the app asks before it uses a new analysis, and warns that merging may bring those notes back.
 
