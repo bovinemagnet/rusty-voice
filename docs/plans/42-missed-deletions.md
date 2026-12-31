@@ -16,7 +16,7 @@ Analysing a song again in the same way gives the same notes, so this needs a cha
 1. What was removed stays removed through any number of analyses that find nothing there.
 2. The next analysis of such a track asks first, even if deletions are the only corrections. The window counts the new notes that merging leaves out, as before.
 3. A note that is there now, the singer's own or one that a merge added, ends the removal for the time it covers.
-4. `Replace All with New Automatic` forgets what was removed. `Save Revision` without a change does not, and neither does saving after `Reset to Auto`, which only goes back to the latest analysis.
+4. `Replace All with New Automatic` forgets what was removed. `Save Revision` without a change does not, and neither does saving after `Reset to Auto`, which only goes back to the latest analysis. (The reset was changed in [Plan 46](46-saved-reset-forgets.md).)
 
 So a track with a remembered removal asks after every new analysis until the singer takes a whole one.
 

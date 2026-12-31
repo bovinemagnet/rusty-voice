@@ -6764,7 +6764,7 @@ fn a_covered_deletion_is_not_asked_about() {
     finish_reanalysis_with(&mut h, &[(0.1, 1.5)]);
     h.ctrl.accept_reanalysis_merge();
     assert_eq!(targets(&h), [(55.0, 0.1, 1.5), ADDED]);
-    h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+    delete_nth_note(&mut h, 1);
     h.ctrl.save_current_melody_revision();
 
     finish_reanalysis(&mut h);
@@ -6989,15 +6989,139 @@ fn corrections_dropped_on_screen_are_not_lost_unasked() {
     assert!(prompt.contains("1 user-edited target(s)"), "{prompt}");
 }
 
-/// A saved melody without the kept note looks the same however it was cleared, so a reset
-/// counts as deleting it.
-#[test]
-fn a_saved_reset_after_a_merge_is_asked_about() {
-    let mut h = kept_note(false);
+// ---- Plan 46: a saved reset forgets what was removed ----
+
+fn reset(h: &mut TestHarness) {
     h.ctrl.melody_editor.as_mut().unwrap().reset_to_automatic();
+}
+
+/// A track whose only note was corrected or deleted, after merging an analysis that found
+/// notes at these times.
+fn merged(corrected: bool, found: &[(f64, f64)]) -> TestHarness {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, KEPT.1, KEPT.2);
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    if corrected {
+        assert!(ed.move_note_pitch(1, KEPT.0));
+    } else {
+        assert!(ed.delete_note(1));
+    }
     h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, found);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), if corrected { vec![KEPT] } else { vec![] });
+    h
+}
+
+/// ANA-04: the singer took the whole analysis, so there is nothing to ask about, whether it
+/// had missed the note or found it at slightly other times.
+#[test]
+fn a_saved_reset_after_a_merge_is_not_asked_about() {
+    let shifted = &[(0.25, 0.95)][..];
+    for (corrected, found) in [(true, &[][..]), (true, shifted), (false, shifted)] {
+        let case = format!("corrected: {corrected}, found: {found:?}");
+        let mut h = merged(corrected, found);
+        reset(&mut h);
+        h.ctrl.save_current_melody_revision();
+        let id = loaded_id(&h);
+        let mut h = reopen(h);
+        decode_and_open(&mut h, id);
+        for times in [(0.24, 0.96), (0.2, 1.0), (0.26, 0.9)] {
+            finish_reanalysis_with(&mut h, &[times]);
+            assert_eq!(h.ctrl.review_prompt(), None, "{case}");
+            assert_eq!(targets(&h), [(55.0, times.0, times.1)], "{case}");
+        }
+    }
+}
+
+/// Such a reset shows nothing and cannot be undone, so it must not forget the deletion,
+/// now or with a later save.
+#[test]
+fn a_reset_that_changes_nothing_forgets_nothing() {
+    for with_another in [false, true] {
+        let mut h = merged(false, &[]);
+        reset(&mut h);
+        let mut expected = vec![];
+        if with_another {
+            insert_note(&mut h);
+            expected.push(ADDED);
+        }
+        h.ctrl.save_current_melody_revision();
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(prompt.contains("leaves out 1 new note"), "{prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), expected);
+    }
+}
+
+/// What cannot be read no longer matters once the singer took the whole analysis.
+#[test]
+fn damage_before_a_saved_reset_is_not_asked_about() {
+    for table in ["analyses", "melody_revisions"] {
+        let (mut h, _) = damaged_history(table, true);
+        reset(&mut h);
+        h.ctrl.save_current_melody_revision();
+        finish_reanalysis(&mut h);
+        assert_eq!(asked_about(&h), None, "{table}");
+        assert_eq!(targets(&h), [REANALYSED], "{table}");
+    }
+}
+
+/// Corrections made after the reset are asked about, but nothing from before it.
+#[test]
+fn only_corrections_after_a_reset_are_asked_about() {
+    for save_between in [true, false] {
+        for save in [true, false] {
+            let case = format!("reset saved: {save_between}, note saved: {save}");
+            let mut h = merged(true, &[]);
+            reset(&mut h);
+            if save_between {
+                h.ctrl.save_current_melody_revision();
+            }
+            insert_note(&mut h);
+            if save {
+                h.ctrl.save_current_melody_revision();
+            }
+            finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+            let prompt = h.ctrl.review_prompt().unwrap();
+            assert!(
+                prompt.contains("1 user-edited target(s). Choose"),
+                "{case}: {prompt}"
+            );
+            h.ctrl.accept_reanalysis_merge();
+            assert_eq!(targets(&h), [(55.0, 0.2, 1.0), ADDED], "{case}");
+        }
+    }
+}
+
+/// Undoing the reset brings back the corrections, and what is known of those before.
+#[test]
+fn an_undone_reset_forgets_nothing() {
+    for save in [true, false] {
+        let mut h = merged(true, &[]);
+        reset(&mut h);
+        assert!(h.ctrl.melody_editor.as_mut().unwrap().undo());
+        delete_nth_note(&mut h, 0);
+        if save {
+            h.ctrl.save_current_melody_revision();
+        }
+        finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
+        let prompt = h.ctrl.review_prompt().unwrap();
+        assert!(prompt.contains("leaves out 1 new note"), "{save}: {prompt}");
+        h.ctrl.accept_reanalysis_merge();
+        assert_eq!(targets(&h), [], "{save}");
+    }
+}
+
+/// Deleting the only kept note again with `Redo` is not a reset.
+#[test]
+fn a_redone_deletion_is_not_taken_for_a_reset() {
+    let mut h = merged(true, &[]);
+    delete_nth_note(&mut h, 0);
+    let ed = h.ctrl.melody_editor.as_mut().unwrap();
+    assert!(ed.undo() && ed.redo());
     finish_reanalysis_with(&mut h, &[(0.2, 1.0)]);
-    let prompt = h.ctrl.review_prompt().unwrap_or_default();
-    assert!(prompt.contains("has deleted notes."), "{prompt}");
-    assert_eq!(targets(&h), []);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(prompt.contains("leaves out 1 new note"), "{prompt}");
 }

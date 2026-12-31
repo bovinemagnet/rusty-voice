@@ -1,6 +1,6 @@
 # Plan 45 — A note deleted after a merge stays deleted
 
-Status (31 December 2026): implemented on `fix/deleted-merged-notes-stay-deleted`, headless-tested only. Requirement: ANA-04. Depends on Plans 21, 26, 42 and 44.
+Status (31 December 2026): merged (PR #39), headless-tested only. Requirement: ANA-04. Depends on Plans 21, 26, 42 and 44.
 
 **Goal:** a melody note that the singer corrected, kept in a merge and then deleted does not come back with a later analysis.
 
@@ -18,7 +18,7 @@ Status (31 December 2026): implemented on `fix/deleted-merged-notes-stay-deleted
 4. A note that the singer added where no analysis had found one is not remembered when it is deleted. This was already so before a merge, and now stays so after one.
 5. `Replace All with New Automatic` still forgets everything removed before it.
 
-`Reset to Auto` followed by `Save Revision` now counts as deleting the corrected notes that a merge kept, as it leaves the same melody behind. So the next analysis is asked about, where it used to be used at once. An unsaved reset changes nothing: the app still asks about the saved corrections (Plan 21).
+`Reset to Auto` followed by `Save Revision` now counts as deleting the corrected notes that a merge kept, as it leaves the same melody behind. So the next analysis is asked about, where it used to be used at once. An unsaved reset changes nothing: the app still asks about the saved corrections (Plan 21). (The saved one was changed in [Plan 46](46-saved-reset-forgets.md).)
 
 ## Design
 
@@ -58,8 +58,8 @@ No UI journey was added. The controls are unchanged, and the journeys use the re
 ## Known limitations
 
 - A corrected note that was moved to a time where no analysis had found one is not remembered there when it is deleted. Its old place is.
-- If an unsaved deletion of the only corrected note is undone and then redone, the app takes it for a reset, and asks about the saved melody.
-- The app cannot tell a saved reset from deleting each corrected note, so it asks after both. After a reset, it asks at every later analysis until `Replace All with New Automatic`, saying that the track has deleted notes, even if each analysis finds the note again at slightly different times. Nothing is lost by either answer then. This was tried once, and has no test.
+- If an unsaved deletion of the only corrected note is undone and then redone, the app takes it for a reset, and asks about the saved melody. (Fixed in [Plan 46](46-saved-reset-forgets.md).)
+- The app cannot tell a saved reset from deleting each corrected note, so it asks after both. After a reset, it asks at every later analysis until `Replace All with New Automatic`, saying that the track has deleted notes, even if each analysis finds the note again at slightly different times. Nothing is lost by either answer then. This was tried once, and has no test. (Fixed in [Plan 46](46-saved-reset-forgets.md).)
 - The other limitations of Plans 26, 42 and 44 remain, apart from the one about notes kept by a merge.
 
 ## Commands

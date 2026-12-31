@@ -2665,10 +2665,10 @@ impl AppController {
         let parent_id = self.loaded_revision.as_ref().map(|r| r.id.clone());
         let melody = ed.commit_revision(analysis_id, parent_id, String::new());
         // Deleting a note that a merge kept can leave just what the analysis found. So does
-        // a reset, but that is not a correction until it is saved (Plan 45).
+        // a reset, but that is not a correction (Plan 45), and has nothing removed before it.
         let kept_note_deleted = || {
             let (removed_before, _) = self.db.removed_before(&melody);
-            ed.is_dirty() && !removed_spans(&[], &removed_before, &melody.notes).is_empty()
+            !removed_spans(&[], &removed_before, &melody.notes).is_empty()
         };
         (melody.user_modified || kept_note_deleted()).then_some(melody)
     }
