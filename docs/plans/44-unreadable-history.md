@@ -6,7 +6,7 @@ Status (31 December 2026): merged (PR #38), headless-tested only. Requirement: A
 
 **Before this plan:** Plan 42 finds what was deleted before the latest analysis by going back through earlier melodies and analyses. One that could not be read counted as having no deletions, and nothing told the singer. There were two faults:
 
-- If deletions were the only corrections left, after `Reset to Auto` and `Save Revision`, the new analysis was used without asking.
+- If deletions were the only corrections left, after `Reset to Auto` and `Save Revision`, the new analysis was used without asking. (Changed in [Plan 46](46-saved-reset-forgets.md), if the reset changed the melody.)
 - If other corrections made the app ask, merging brought the deleted note back without a warning.
 
 This plan does not bring the lost knowledge back. Merging can still return a deleted note, but no longer without saying so.
