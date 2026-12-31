@@ -58,13 +58,18 @@ Corrected contracts:
 - `a_song_stopped_just_before_its_end_still_plays_the_rest` expected the song to be reported as stopped once all of it was queued, which was the fault. It now expects it to play until it is paused, and to stop at once then. What is heard after that is checked as before.
 - `a_song_played_to_its_end_can_be_looped` runs for 1 s longer, as its microphone delivers nothing.
 
-The code was then broken on purpose in 19 ways. The tests caught 17 at first. `a_song_ends_when_no_more_singing_can_arrive` now also checks that the wait of 1 s starts when the end is heard, and that changing the microphone just before then does not cut the song short. All 19 are caught.
+The code was then broken on purpose in 21 ways, over several rounds. `a_song_ends_when_no_more_singing_can_arrive` now also checks that the wait of 1 s starts when the end is heard, and that changing the microphone just before then does not cut the song short, as two breakages were missed at first. It also covers an output that is lost or changed after the end was queued, when the end is never heard: the song stops at once. All 21 are caught.
 
 ## Known limitations
 
 - Changing the speed while the last 0.2 s is heard stops the song, as before, and that pass is not scored.
 - With the key or the speed changed, the pitch shifter holds back the last 0.03 s or so of a song, which is never heard. This was so before.
+- In `Listen` mode, nobody sings, but a song still waits for an open microphone: for the delay, or for 1 s if it delivers nothing.
 - Songs that were sung to their end before this plan, and not saved, cannot be recovered. Passes that were saved keep their scores.
+
+## Found on the way
+
+- **A test can open the real app on the real library.** `gpui_flag_without_gpui_feature_fails_fast_with_clear_message` in `cli_dispatch.rs` starts `target/debug/rusty-voice`. If a build with the `gpui` feature replaces that program while the workspace tests run, the app opens and the test waits for ever. This happened while this plan was checked. Until it is fixed, give builds with other features their own `CARGO_TARGET_DIR`.
 
 ## Commands
 
