@@ -2317,31 +2317,37 @@ fn a_song_ends_when_no_more_singing_can_arrive() {
         device_id: Some("Other Mic".into()),
         channel: 0,
     };
-    // Seconds from the end of the song to the change, and by when it must have stopped.
+    // Seconds from the end of the song to the change, and when it must stop.
     let cases = [
         (
             "no microphone",
             -2.0,
             Some(AudioCommand::StopMicCapture),
-            0.02,
+            0.0..=0.02,
         ),
-        ("closed", 0.1, Some(AudioCommand::StopMicCapture), 0.12),
-        ("changed", 0.1, Some(other_mic()), 0.12),
-        ("silent", -0.1, None, 1.05),
-        ("silent late", 0.1, None, 1.05),
+        (
+            "closed",
+            0.1,
+            Some(AudioCommand::StopMicCapture),
+            0.1..=0.12,
+        ),
+        ("changed", 0.1, Some(other_mic()), 0.1..=0.12),
+        ("silent", -0.1, None, 0.99..=1.05),
+        ("silent late", 0.1, None, 0.99..=1.05),
+        ("changed early", -0.1, Some(other_mic()), 0.99..=1.05),
     ];
-    for (name, change_sec, command, stops_by_sec) in cases {
+    for (name, change_sec, command, stops) in cases {
         let mut song = SongReplay::new(0.5, 1.0, 256);
         song.play_until(change_sec, true);
         assert_eq!(song.stopped, None, "{name}: stopped early");
-        let changed = matches!(command, Some(AudioCommand::SelectInputDevice { .. }));
         if let Some(command) = command {
             song.core.handle_command(command, &mut Vec::new());
         }
         let scored = song.scored.len();
-        song.play_until(1.5, changed);
+        // Only here does the new microphone deliver, which must not make the song go on.
+        song.play_until(1.5, name == "changed");
         let after = song.stopped_after_sec();
-        assert!((0.0..=stops_by_sec).contains(&after), "{name}: {after}");
+        assert!(stops.contains(&after), "{name}: {after}");
         assert_eq!(song.scored.len(), scored, "{name}");
     }
 }
