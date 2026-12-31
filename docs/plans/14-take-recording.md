@@ -66,7 +66,7 @@ Status (23 December 2026): merged to `main` in PR #8, headless-tested only; no r
 - `AudioEvent::TakeAudio { generation_id: u64, sample_rate_hz: u32, start_frame: i64, samples: Vec<f32> }`, sent only while playing, after the count-in and not in listen-only mode.
 - `AudioWorkerCore::set_event_backlog(&mut self, events: usize)`; `run_audio_worker` sets it from the event channel before each step. Above `MAX_TAKE_EVENT_BACKLOG` no take audio is sent.
 
-- [x] Red: `no_microphone_audio_leaves_the_worker_unless_recording`; `recorded_audio_matches_the_microphone_and_skips_the_count_in`; `each_loop_pass_records_only_its_own_samples`; `take_audio_is_dropped_when_events_are_not_read`.
+- [x] Red: `no_microphone_audio_leaves_the_worker_unless_recording`; `recorded_audio_matches_the_microphone_and_skips_the_count_in`; `each_loop_pass_records_only_its_own_samples` (replaced in [Plan 50](50-score-the-end-of-each-pass.md)); `take_audio_is_dropped_when_events_are_not_read`.
 - [x] Green. Commit "Send take audio from the audio worker (Plan 14 Task 2)".
 
 ### Task 3: Record and delete in the controller

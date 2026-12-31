@@ -164,6 +164,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.7 | Turn on `Loop A–B`, click `Restart Phrase` and sing four passes | Each pass gets its own score |
 | 8.8 | While a song plays, drag a loop over a part already heard, and sing it once | The first pass gets a score |
 | 8.9 | Let a song play to its end, then turn on `Loop A–B` and click `Play` | The last 8 s are looped |
+| 8.10 | With takes recorded, sing a loop whose last note is held to its end, twice round. Play the takes | The last note counts in both scores, and is heard to its end in both takes |
 
 ## 9. Deleting everything (Plans 39 and 40)
 
