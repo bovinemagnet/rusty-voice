@@ -2335,6 +2335,19 @@ fn a_song_ends_when_no_more_singing_can_arrive() {
         ("silent", -0.1, None, 0.99..=1.05),
         ("silent late", 0.1, None, 0.99..=1.05),
         ("changed early", -0.1, Some(other_mic()), 0.99..=1.05),
+        // Its end was queued, and is never heard.
+        (
+            "output lost",
+            -0.1,
+            Some(AudioCommand::SimulateDeviceLoss("unplugged".into())),
+            -0.1..=-0.08,
+        ),
+        (
+            "output changed",
+            -0.1,
+            Some(AudioCommand::SelectOutputDevice { device_id: None }),
+            -0.1..=-0.08,
+        ),
     ];
     for (name, change_sec, command, stops) in cases {
         let mut song = SongReplay::new(0.5, 1.0, 256);
