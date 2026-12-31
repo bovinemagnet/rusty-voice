@@ -431,6 +431,18 @@ struct PendingLoopCompletion {
     next_take: Vec<AudioEvent>,
 }
 
+/// A song that was rendered to its end, but not yet heard and sung to its end (Plan 51).
+#[derive(Default)]
+struct SongEnd {
+    heard: bool,
+    /// Output frames heard since the end.
+    frames_since: u64,
+}
+
+/// How long to wait for the last singing of a song when the microphone delivers nothing.
+/// More than the largest offset that can be measured and set.
+const MAX_WAIT_FOR_SINGING_SEC: f64 = 1.0;
+
 fn rebuild_timing_model<O, I>(
     out: &Option<ActiveOutputStream<O>>,
     inp: &Option<ActiveInputStream<I>>,
@@ -521,6 +533,7 @@ pub struct AudioWorkerCore<B: AudioBackend> {
     input_clipped: bool,
     calibration_session: Option<CalibrationSession>,
     pending_loop_completion: Option<PendingLoopCompletion>,
+    song_end: Option<SongEnd>,
 
     render_buf: Vec<f32>,
     capture_scratch: Vec<f32>,
@@ -578,6 +591,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             input_clipped: false,
             calibration_session: None,
             pending_loop_completion: None,
+            song_end: None,
             render_buf: vec![0.0_f32; 512 * 2],
             capture_scratch: vec![0.0_f32; 2048],
             tick_counter: 0,
@@ -844,7 +858,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         let overruns = self.shared.overrun_count.load(Ordering::Relaxed);
         if overruns > self.last_overrun_count {
             self.last_overrun_count = overruns;
-            if self.transport.is_playing() && self.transport.mode() != PracticeMode::ListenOnly {
+            if self.is_song_playing() && self.transport.mode() != PracticeMode::ListenOnly {
                 let gen_id = self.presented_generation_id;
                 self.stop_where_heard();
                 self.shared
@@ -867,6 +881,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         //    authoritative presentation timing, drift estimation, calibration probe
         //    alignment, and loop-end completion scheduling.
         self.process_presentation_events();
+        self.end_song_without_singing();
 
         // 5. Render new output blocks into the bounded output ring buffer.
         self.fill_output_ring();
@@ -876,6 +891,24 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         if force_telemetry || self.tick_counter.is_multiple_of(3) {
             events.push(AudioEvent::Telemetry(Box::new(self.snapshot_telemetry())));
         }
+    }
+
+    /// Whether the song is still heard, or sung to: the transport stops when it has rendered
+    /// the end, up to a full queue before that is heard.
+    fn is_song_playing(&self) -> bool {
+        self.transport.is_playing() || self.song_end.is_some()
+    }
+
+    /// Ends a song that was heard to its end when no more singing can be expected.
+    fn end_song_without_singing(&mut self) {
+        let out_sr = self
+            .active_output
+            .as_ref()
+            .map_or(48_000, |o| o.sample_rate_hz);
+        let max_frames = MAX_WAIT_FOR_SINGING_SEC * f64::from(out_sr);
+        self.song_end.take_if(|end| {
+            end.heard && (self.active_input.is_none() || end.frames_since as f64 >= max_frames)
+        });
     }
 
     /// Stops the song and moves it back to what was heard, as up to a full queue of it was
@@ -917,6 +950,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         self.presented_generation_id = new_gen;
         self.anchored_generation_id = None;
         self.pending_loop_completion = None;
+        self.song_end = None;
         self.shared.set_discontinuity_generation(new_gen);
         // Drain any stale captured samples currently sitting in the input ring.
         if let Some(inp) = self.active_input.as_mut() {
@@ -990,6 +1024,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         if let Some(pending) = self.pending_loop_completion.as_mut() {
             pending.end_song_sec = f64::NEG_INFINITY;
         }
+        self.song_end.take_if(|end| end.heard);
     }
 
     fn process_presentation_events(&mut self) {
@@ -1059,6 +1094,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 self.presented_generation_id = ev.generation_id;
             }
 
+            if let Some(end) = self.song_end.as_mut() {
+                if end.heard {
+                    end.frames_since += u64::from(ev.block_frames);
+                }
+                end.heard |= (ev.flags & OUTPUT_FLAG_REACHED_END) != 0;
+            }
+
             // Defer loop completion until the singing at the end of this loop has arrived.
             if (ev.flags & OUTPUT_FLAG_LOOP_END) != 0 && self.pending_loop_completion.is_none() {
                 self.pending_loop_completion = Some(PendingLoopCompletion {
@@ -1099,6 +1141,10 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 }
             } else {
                 let meta = self.transport.render_block(&mut self.render_buf, out_sr);
+                // Not if it was started at its end, as then nothing of it is heard.
+                if meta.reached_end && self.started_from_sec < self.transport.duration_sec() {
+                    self.song_end = Some(SongEnd::default());
+                }
                 let playing_flag = if self.transport.is_playing() || meta.reached_end {
                     OUTPUT_FLAG_PLAYING
                 } else {
@@ -1268,7 +1314,12 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             self.tracker.reset(slice_start_frame);
         }
 
-        let singing = self.transport.is_playing()
+        // Nothing sung from here on belongs to the song.
+        let song_end_sec = self
+            .song_end
+            .is_some()
+            .then(|| self.transport.duration_sec());
+        let singing = self.is_song_playing()
             && !self.transport.is_count_in_active()
             && self.transport.mode() != PracticeMode::ListenOnly;
         let scorable = singing && !self.transport.is_reference_tone_active();
@@ -1280,6 +1331,13 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 samples: samples.to_vec(),
             };
             let mut split = slice.len();
+            if let Some(end_sec) = song_end_sec
+                && let Some(m) = self.timing_model.as_ref()
+            {
+                split = (0..slice.len())
+                    .find(|&i| m.capture_frame_to_song_sec(slice_start_frame + i as i64) >= end_sec)
+                    .unwrap_or(split);
+            }
             if let Some(pending) = self.pending_loop_completion.as_mut()
                 && let Some(m) = self.timing_model.as_ref()
             {
@@ -1304,6 +1362,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         let song_duration_sec = 0.010 * self.transport.playback_speed();
         let timing = &mut self.timing_model;
         let pending = &mut self.pending_loop_completion;
+        let song_end = &mut self.song_end;
         self.tracker.push_samples(slice, |frame| {
             latest = Some(frame.estimate);
             let mut song_sec = timing.as_ref().map_or(song_pos_fallback, |m| {
@@ -1324,13 +1383,17 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     song_sec = m.capture_frame_to_song_sec(frame.center_frame);
                 }
             }
+            let past_end = song_end_sec.is_some_and(|end_sec| song_sec >= end_sec);
+            if past_end {
+                song_end.take_if(|end| end.heard);
+            }
             events.push(AudioEvent::PitchFrame(LivePitchPoint {
                 generation_id,
                 song_sec,
                 duration_sec: 0.010,
                 song_duration_sec,
                 estimate: frame.estimate,
-                scorable,
+                scorable: scorable && !past_end,
             }));
         });
         self.latest_pitch = latest;
@@ -1352,7 +1415,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             None => (None, false, 0.0, self.manual_offset_sec * 1_000.0),
         };
         AudioTelemetry {
-            playing: self.transport.is_playing(),
+            playing: self.is_song_playing(),
             position_sec: self.presented_position_sec,
             duration_sec: self.transport.duration_sec(),
             generation_id: self.presented_generation_id,

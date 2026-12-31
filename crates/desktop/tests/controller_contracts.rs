@@ -7532,3 +7532,24 @@ fn an_attempt_sung_in_a_loop_past_the_end_of_the_song_reopens_inside_it() {
     h.ctrl.reopen_attempt(&attempt.id);
     assert_eq!(loop_sent(&h), (0.0, 3.0));
 }
+
+// ---- Plan 51: a song is scored to its end ----
+
+/// The worker says that a song stopped once its last singing has arrived.
+#[test]
+fn a_song_sung_to_its_end_is_added_to_the_history() {
+    let mut h = TestHarness::new();
+    open_practice_track_with_note(&mut h, 0.2, 3.0);
+    push_playing_telemetry(&h, 5, 1.0);
+    h.ctrl.poll_background_events();
+    push_sung_frames(&h, 5, 1.0, 0.0, 3.0);
+    let mut stopped = h.base_telemetry();
+    stopped.playing = false;
+    stopped.position_sec = 3.008;
+    h.audio.push_event(AudioEvent::Telemetry(Box::new(stopped)));
+    h.ctrl.poll_background_events();
+
+    assert_eq!(h.ctrl.track_attempts.len(), 1);
+    let summary = &h.ctrl.track_attempts[0].summary;
+    assert!(summary.coverage.unwrap() > 0.99, "{summary:?}");
+}

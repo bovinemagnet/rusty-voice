@@ -1516,8 +1516,13 @@ fn a_song_stopped_just_before_its_end_still_plays_the_rest() {
     let (mut core, before) = playing_for(&ctrl, vec![], source, 80);
     let mut events = Vec::new();
     core.step(&mut events, true);
-    assert!(!latest_telemetry(&events).unwrap().playing, "all is queued");
+    let queued = 80 * 256 + 9600;
+    assert!(queued > 24_000, "all is queued");
+    let playing = |events: &[AudioEvent]| latest_telemetry(events).unwrap().playing;
+    assert!(playing(&events), "the end is still to be heard");
     core.handle_command(AudioCommand::Pause, &mut events);
+    core.step(&mut events, true);
+    assert!(!playing(&events), "stopped at once");
     let after = play_on(&ctrl, &mut core, 40);
     assert_goes_on("near the end", &before, &after, 1.0);
     assert_eq!(after.last().unwrap().round(), 23_999.0);
@@ -1816,7 +1821,8 @@ fn a_loop_that_ends_with_the_song_goes_round() {
 fn a_song_played_to_its_end_can_be_looped() {
     let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
     let source = AudioSource::from_mono(48_000, &vec![0.1; 48_000]);
-    let (mut core, _) = playing_for(&ctrl, vec![], source, 48_000 / 256 + 40);
+    // The microphone delivers nothing, so the wait for the last singing runs out.
+    let (mut core, _) = playing_for(&ctrl, vec![], source, 2 * 48_000 / 256 + 40);
     let mut events = Vec::new();
     core.step(&mut events, true);
     let ended = latest_telemetry(&events).unwrap();
@@ -2179,4 +2185,204 @@ fn samples_from_before_a_seek_that_arrive_after_it_are_dropped() {
         assert!((b.1 - 220.0).abs() < 3.0, "{late:?}");
         assert!((a.0 - b.0).abs() < 0.001, "{clean:?} {late:?}");
     }
+}
+
+// ---- Plan 51: a song is scored to its end ----
+
+/// A song of 3 s that is sung to its end, as the app is told of it.
+struct SongReplay {
+    ctrl: FakeBackendControl,
+    core: AudioWorkerCore<FakeAudioBackend>,
+    block: usize,
+    clock_frames: i64,
+    /// Output frame at which the end of the song is heard.
+    end_frame: i64,
+    /// Song times of the frames that count, for as long as the song is reported to play.
+    scored: Vec<f64>,
+    take_frames: usize,
+    /// Output frame and song time at which the app learns that the song stopped.
+    stopped: Option<(i64, f64)>,
+    interrupted: bool,
+}
+
+impl SongReplay {
+    fn new(delay_sec: f64, speed: f64, block: usize) -> Self {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let setup = vec![
+            AudioCommand::SetPlaybackSpeed(speed),
+            AudioCommand::SetManualOffsetMs(delay_sec * 1_000.0),
+            AudioCommand::SetTakeRecording(true),
+        ];
+        let (mut core, _) = playing_for(&ctrl, setup, level_source(48_000, 0.1), 0);
+        core.step(&mut Vec::new(), true);
+        Self {
+            ctrl,
+            core,
+            block,
+            clock_frames: 0,
+            end_frame: (3.0 / speed * 48_000.0) as i64,
+            scored: Vec::new(),
+            take_frames: 0,
+            stopped: None,
+            interrupted: false,
+        }
+    }
+
+    /// Plays on until `sec` after the end of the song is heard, or before it if negative.
+    fn play_until(&mut self, sec: f64, microphone: bool) {
+        while self.clock_frames < self.end_frame + (sec * 48_000.0) as i64 {
+            let ns = Some(self.clock_frames * 1_000_000_000 / 48_000);
+            let _ = self.ctrl.run_output_callback(self.block, ns, ns);
+            if microphone {
+                let voice = sine(220.0, 48_000, self.clock_frames as usize, self.block);
+                self.ctrl.run_input_callback(&voice, ns);
+            }
+            self.clock_frames += self.block as i64;
+            for _ in 0..self.block.div_ceil(256) {
+                self.step();
+            }
+        }
+    }
+
+    fn step(&mut self) {
+        let mut events = Vec::new();
+        self.core.step(&mut events, true);
+        for event in events {
+            match event {
+                AudioEvent::PitchFrame(p) if p.scorable => {
+                    assert!(self.stopped.is_none(), "counted after the song stopped");
+                    self.scored.push(p.song_sec);
+                }
+                AudioEvent::TakeAudio { samples, .. } => self.take_frames += samples.len(),
+                AudioEvent::Telemetry(t) if t.playing => {
+                    assert!(self.stopped.is_none(), "played again");
+                }
+                AudioEvent::Telemetry(t) => {
+                    self.stopped
+                        .get_or_insert((self.clock_frames, t.position_sec));
+                }
+                AudioEvent::StreamDiscontinuity { .. } => self.interrupted = true,
+                _ => {}
+            }
+        }
+    }
+
+    /// Seconds from when the end was heard to when the app learned that the song stopped.
+    fn stopped_after_sec(&self) -> f64 {
+        let (frame, _) = self.stopped.expect("the song never stopped");
+        (frame - self.end_frame) as f64 / 48_000.0
+    }
+}
+
+#[test]
+fn a_song_is_scored_to_its_end_however_late_the_singing_arrives() {
+    // At 0.75 the song ends exactly with a rendered block.
+    for speed in [1.0, 0.7, 0.75] {
+        for (delay_sec, block) in [
+            (0.0, 256),
+            (0.1, 256),
+            (0.2, 1_024),
+            (0.5, 256),
+            (0.0, 2_048),
+            (-0.1, 256),
+        ] {
+            let name = format!("{delay_sec} s late, speed {speed}, blocks of {block}");
+            let mut song = SongReplay::new(delay_sec, speed, block);
+            song.play_until(1.0, true);
+
+            // The app finishes a pass only if the song stops within 0.15 s of its end.
+            let (_, position_sec) = song.stopped.expect(&name);
+            assert!((position_sec - 3.0).abs() < 0.05, "{name}: {position_sec}");
+            let last = song.scored.iter().copied().fold(0.0, f64::max);
+            assert!((2.98..3.0).contains(&last), "{name}: scored to {last}");
+            // The delays, then half a window and the blocks that fill it.
+            let shifter = &song.core.timing_model().unwrap().components;
+            let late_sec = delay_sec + shifter.pitch_shifter_delay_sec;
+            let after = song.stopped_after_sec();
+            let expected = late_sec.max(0.0) + 0.06 + 2.0 * block as f64 / 48_000.0;
+            assert!((0.0..=expected).contains(&after), "{name}: after {after}");
+
+            // The recording ends with the singing too, and not later.
+            let sung = song.end_frame + (late_sec * 48_000.0) as i64;
+            let missing = sung - song.take_frames as i64;
+            assert!(missing.abs() < 2_100, "{name}: {missing} samples missing");
+        }
+    }
+}
+
+/// Otherwise the song would seem to play for ever.
+#[test]
+fn a_song_ends_when_no_more_singing_can_arrive() {
+    let other_mic = || AudioCommand::SelectInputDevice {
+        device_id: Some("Other Mic".into()),
+        channel: 0,
+    };
+    // Seconds from the end of the song to the change, and when it must stop.
+    let cases = [
+        (
+            "no microphone",
+            -2.0,
+            Some(AudioCommand::StopMicCapture),
+            0.0..=0.02,
+        ),
+        (
+            "closed",
+            0.1,
+            Some(AudioCommand::StopMicCapture),
+            0.1..=0.12,
+        ),
+        ("changed", 0.1, Some(other_mic()), 0.1..=0.12),
+        ("silent", -0.1, None, 0.99..=1.05),
+        ("silent late", 0.1, None, 0.99..=1.05),
+        ("changed early", -0.1, Some(other_mic()), 0.99..=1.05),
+        // Its end was queued, and is never heard.
+        (
+            "output lost",
+            -0.1,
+            Some(AudioCommand::SimulateDeviceLoss("unplugged".into())),
+            -0.1..=-0.08,
+        ),
+        (
+            "output changed",
+            -0.1,
+            Some(AudioCommand::SelectOutputDevice { device_id: None }),
+            -0.1..=-0.08,
+        ),
+    ];
+    for (name, change_sec, command, stops) in cases {
+        let mut song = SongReplay::new(0.5, 1.0, 256);
+        song.play_until(change_sec, true);
+        assert_eq!(song.stopped, None, "{name}: stopped early");
+        if let Some(command) = command {
+            song.core.handle_command(command, &mut Vec::new());
+        }
+        let scored = song.scored.len();
+        // Only here does the new microphone deliver, which must not make the song go on.
+        song.play_until(1.5, name == "changed");
+        let after = song.stopped_after_sec();
+        assert!(stops.contains(&after), "{name}: {after}");
+        assert_eq!(song.scored.len(), scored, "{name}");
+    }
+}
+
+/// There is nothing left to sing, so nothing may count.
+#[test]
+fn playing_a_song_that_is_at_its_end_does_nothing() {
+    let mut song = SongReplay::new(0.5, 1.0, 256);
+    song.play_until(1.0, true);
+    song.core
+        .handle_command(AudioCommand::Play, &mut Vec::new());
+    // Fails if the song is reported to play, or a frame counts.
+    song.play_until(2.0, true);
+}
+
+/// Singing that was lost must not be scored as if it had been missed.
+#[test]
+fn losing_singing_after_a_song_was_heard_interrupts_it() {
+    let mut song = SongReplay::new(0.5, 1.0, 256);
+    song.play_until(0.1, true);
+    song.ctrl.run_input_callback(&vec![0.0; 96_000], None);
+    song.step();
+    assert!(song.interrupted);
+    assert!(song.stopped.is_some());
 }
