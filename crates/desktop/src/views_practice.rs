@@ -407,6 +407,7 @@ pub fn show_practice_view(ctrl: &mut AppController, ui: &mut Ui) {
 
 fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
     ui.heading("Melody Editor (ANA-04)");
+    let no_reset = ctrl.reset_unavailable_reason();
     ui.horizontal_wrapped(|ui| {
         if ctrl.loaded_has_stems {
             let mut audition = ctrl.audition_vocal_only;
@@ -431,7 +432,10 @@ fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
             {
                 ed.redo();
             }
-            if ui.button("Reset to Auto").clicked() {
+            if ui
+                .add_enabled(no_reset.is_none(), egui::Button::new("Reset to Auto"))
+                .clicked()
+            {
                 ed.reset_to_automatic();
             }
         }
@@ -439,6 +443,9 @@ fn show_melody_editor_panel(ctrl: &mut AppController, ui: &mut Ui, sr: u32) {
             ctrl.save_current_melody_revision();
         }
     });
+    if let Some(reason) = no_reset {
+        ui.weak(reason);
+    }
     show_midi_controls(ctrl, ui);
 
     if let Some(note_id) = ctrl.piano_roll.selected_note_id {

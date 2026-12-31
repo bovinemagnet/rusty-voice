@@ -1310,13 +1310,13 @@ impl AppController {
         let mut has_stems = false;
         let mut raw_contour = Vec::new();
         let mut analysis_id = None;
-        let mut auto_notes = Vec::new();
+        let mut auto_notes = None;
 
         match self.db.get_latest_analysis(&track.id) {
             Ok(Some(stored)) => {
                 analysis_id = Some(stored.id.clone());
                 raw_contour = stored.result.contour.clone();
-                auto_notes = stored.result.notes.clone();
+                auto_notes = Some(stored.result.notes.clone());
                 if let Some(stem_path) = stored.stem_cache_path.as_deref()
                     && let Ok(stems) = self
                         .stem_cache
@@ -1343,7 +1343,7 @@ impl AppController {
         let analysis_id = analysis_id.or_else(|| revision.as_ref().map(|r| r.analysis_id.clone()));
         let editor = revision
             .as_ref()
-            .map(|r| MelodyEditor::new(auto_notes, r.notes.clone()));
+            .map(|r| melody_editor(auto_notes, r, analysis_id.as_deref()));
 
         self.loaded_duration_sec = src.duration_sec();
         self.audio.send(AudioCommand::LoadSource(src));
@@ -1906,9 +1906,9 @@ impl AppController {
                     .get_latest_analysis(&track.id)
                     .ok()
                     .flatten()
-                    .map(|a| a.result.notes)
-                    .unwrap_or_else(|| rev.notes.clone());
-                self.melody_editor = Some(MelodyEditor::new(auto_notes, rev.notes.clone()));
+                    .map(|a| a.result.notes);
+                let analysis_id = self.loaded_analysis_id.as_deref();
+                self.melody_editor = Some(melody_editor(auto_notes, &rev, analysis_id));
                 self.loaded_revision = Some(rev);
                 self.piano_roll.selected_note_id = None;
             }
@@ -2283,6 +2283,18 @@ impl AppController {
                 self.record_error("Failed to save melody revision", e);
             }
         }
+    }
+
+    /// Why the melody cannot be reset, or `None` when it can (Plan 47).
+    #[must_use]
+    pub fn reset_unavailable_reason(&self) -> Option<&'static str> {
+        self.melody_editor
+            .as_ref()
+            .is_some_and(|ed| !ed.can_reset())
+            .then_some(
+                "This melody cannot be reset, as its analysis could not be read. Analyse the \
+                 track again to get automatic notes.",
+            )
     }
 
     // --- MIDI melody import & export (Plan 13) ---
@@ -3800,6 +3812,20 @@ pub fn open_storage(data_dir: &Path) -> (LibraryDb, Option<TakeStore>, Option<St
                 db_path.display()
             )),
         ),
+    }
+}
+
+/// Edits a melody made from the analysis with this ID, whose notes are `None` if they could
+/// not be read. An uncorrected melody has just what its analysis found (Plan 47).
+fn melody_editor(
+    auto_notes: Option<Vec<NoteEvent>>,
+    rev: &MelodyRevision,
+    analysis_id: Option<&str>,
+) -> MelodyEditor {
+    let uncorrected = !rev.user_modified && analysis_id == Some(rev.analysis_id.as_str());
+    match auto_notes.or_else(|| uncorrected.then(|| rev.notes.clone())) {
+        Some(auto_notes) => MelodyEditor::new(auto_notes, rev.notes.clone()),
+        None => MelodyEditor::without_analysis(rev.notes.clone()),
     }
 }
 

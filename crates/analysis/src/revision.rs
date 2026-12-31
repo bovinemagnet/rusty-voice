@@ -36,7 +36,8 @@ impl MelodyRevision {
 /// Interactive melody editor with full undo/redo and reset to automatic targets (ANA-04).
 #[derive(Debug, Clone)]
 pub struct MelodyEditor {
-    automatic_notes: Vec<NoteEvent>,
+    /// What the analysis found, if it could be read.
+    automatic_notes: Option<Vec<NoteEvent>>,
     current_notes: Vec<NoteEvent>,
     undo_stack: Vec<Vec<NoteEvent>>,
     redo_stack: Vec<Vec<NoteEvent>>,
@@ -59,13 +60,24 @@ impl MelodyEditor {
             .unwrap_or(0);
         let dirty = automatic_notes != current_notes;
         Self {
-            automatic_notes,
+            automatic_notes: Some(automatic_notes),
             current_notes,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             next_note_id: max_id + 1,
             dirty,
             reset_at: None,
+        }
+    }
+
+    /// Creates an editor for a melody whose analysis could not be read. It cannot be reset,
+    /// and counts as corrected, as nothing tells that it is not (Plan 47).
+    #[must_use]
+    pub fn without_analysis(current_notes: Vec<NoteEvent>) -> Self {
+        Self {
+            automatic_notes: None,
+            dirty: true,
+            ..Self::new(Vec::new(), current_notes)
         }
     }
 
@@ -76,7 +88,17 @@ impl MelodyEditor {
 
     #[must_use]
     pub fn automatic_notes(&self) -> &[NoteEvent] {
-        &self.automatic_notes
+        self.automatic_notes.as_deref().unwrap_or_default()
+    }
+
+    /// Whether there are automatic notes to go back to, even if the analysis found none.
+    #[must_use]
+    pub const fn can_reset(&self) -> bool {
+        self.automatic_notes.is_some()
+    }
+
+    fn is_corrected(&self) -> bool {
+        self.automatic_notes.as_ref() != Some(&self.current_notes)
     }
 
     #[must_use]
@@ -219,7 +241,7 @@ impl MelodyEditor {
         };
         self.redo_stack.push(self.current_notes.clone());
         self.current_notes = prev;
-        self.dirty = self.current_notes != self.automatic_notes;
+        self.dirty = self.is_corrected();
         true
     }
 
@@ -230,17 +252,21 @@ impl MelodyEditor {
         };
         self.undo_stack.push(self.current_notes.clone());
         self.current_notes = next;
-        self.dirty = self.current_notes != self.automatic_notes;
+        self.dirty = self.is_corrected();
         true
     }
 
-    /// Resets all targets back to the automatic analysis output (still undoable).
+    /// Resets all targets back to the automatic analysis output (still undoable). Does
+    /// nothing if that could not be read.
     pub fn reset_to_automatic(&mut self) {
-        if self.current_notes == self.automatic_notes {
+        let Some(automatic_notes) = self.automatic_notes.clone() else {
+            return;
+        };
+        if self.current_notes == automatic_notes {
             return;
         }
         self.push_undo();
-        self.current_notes = self.automatic_notes.clone();
+        self.current_notes = automatic_notes;
         self.dirty = false;
         self.reset_at.get_or_insert(self.undo_stack.len());
     }
@@ -330,7 +356,7 @@ impl MelodyEditor {
             analysis_id: analysis_id.into(),
             parent_revision_id: parent_revision_id.filter(|_| !self.is_reset()),
             notes: self.current_notes.clone(),
-            user_modified: self.current_notes != self.automatic_notes,
+            user_modified: self.is_corrected(),
             created_at_utc: now_utc,
         }
     }

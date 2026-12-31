@@ -944,6 +944,51 @@ fn scenario_unreadable_melody(d: &mut dyn ButtonTestDriver) {
     click_containing(d, "Note #1 ");
 }
 
+/// The earlier analysis of a corrected melody cannot be read (Plan 47), damaged as in
+/// [`scenario_damaged_attempt_and_preset`].
+fn scenario_unreadable_analysis(d: &mut dyn ButtonTestDriver) {
+    click(d, "Isolated Vocal");
+    d.act(&Action::DropFixture).unwrap();
+    wait_visible(d, "Analysis Queue (0 active/pending");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+    click_containing(d, "Note #1 ");
+    click(d, "Edit Melody (ANA-04)");
+    let reason = "This melody cannot be reset";
+    assert!(is_enabled(d, "Reset to Auto"));
+    assert!(!has_visible(d, reason));
+    click(d, "Approve Reliable");
+    click(d, "Save Revision");
+
+    let disk = rusqlite::Connection::open(d.root_dir().join("library.sqlite")).unwrap();
+    let sql = "UPDATE analyses SET result_json = 'damaged'";
+    assert_eq!(disk.execute(sql, []).unwrap(), 1);
+    drop(disk);
+    d.act(&Action::Restart).unwrap();
+    wait_visible(d, "ui-guide —");
+    click_containing(d, "ui-guide —");
+    click(d, "▶ Start Practice");
+    wait_visible(d, "▶ Play (Space)");
+    if !has_visible(d, "Melody Editor (ANA-04)") {
+        click(d, "Edit Melody (ANA-04)");
+    }
+    wait_visible(d, reason);
+    assert!(!is_enabled(d, "Reset to Auto"), "[{}]", d.frontend());
+    assert_eq!(d.evidence().unwrap().approved_notes, 1);
+
+    // A new analysis can be gone back to.
+    click(d, "Library");
+    click(d, "Re-analyse (Isolated)");
+    wait_visible(d, "Keep My Edits + Merge New Regions");
+    d.pump_frame();
+    click(d, "Keep My Edits + Merge New Regions");
+    click(d, "Practice");
+    wait_visible(d, "Melody Editor (ANA-04)");
+    assert!(is_enabled(d, "Reset to Auto"), "[{}]", d.frontend());
+    assert!(!has_visible(d, reason));
+}
+
 fn with_egui(f: impl FnOnce(&mut dyn ButtonTestDriver)) {
     let dir = tempfile::tempdir().unwrap();
     let mut driver = EguiDriver::new(dir.path()).unwrap();
@@ -993,6 +1038,11 @@ fn egui_damaged_attempt_and_preset() {
 #[test]
 fn egui_unreadable_melody() {
     with_egui(scenario_unreadable_melody);
+}
+
+#[test]
+fn egui_unreadable_analysis() {
+    with_egui(scenario_unreadable_analysis);
 }
 
 #[test]
@@ -1058,6 +1108,11 @@ mod gpui_buttons {
     #[test]
     fn gpui_unreadable_melody() {
         with_gpui(scenario_unreadable_melody);
+    }
+
+    #[test]
+    fn gpui_unreadable_analysis() {
+        with_gpui(scenario_unreadable_analysis);
     }
 
     #[test]
