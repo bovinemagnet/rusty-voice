@@ -1,6 +1,6 @@
 # Plan 46 — A saved reset forgets what was removed
 
-Status (31 December 2026): implemented on `fix/no-question-after-a-saved-reset`, headless-tested only. Requirement: ANA-04. Depends on Plans 21, 26, 42, 44 and 45. It changes a rule of Plans 42, 44 and 45.
+Status (31 December 2026): merged (PR #40), headless-tested only. Requirement: ANA-04. Depends on Plans 21, 26, 42, 44 and 45. It changes a rule of Plans 42, 44 and 45.
 
 **Goal:** after `Reset to Auto` and `Save Revision`, a new analysis is used without a question about corrections that the singer has dropped.
 

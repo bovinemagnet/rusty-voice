@@ -7125,3 +7125,155 @@ fn a_redone_deletion_is_not_taken_for_a_reset() {
     let prompt = h.ctrl.review_prompt().unwrap();
     assert!(prompt.contains("leaves out 1 new note"), "{prompt}");
 }
+
+// ---- Plan 47: an analysis that cannot be read is not taken for an empty one ----
+
+const NO_RESET: &str = "This melody cannot be reset, as its analysis could not be read. Analyse \
+     the track again to get automatic notes.";
+
+/// Damages every saved analysis and opens the track again.
+fn damage_analyses_and_open(h: TestHarness) -> TestHarness {
+    let id = loaded_id(&h);
+    let mut h = reopen(h);
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let sql = "UPDATE analyses SET result_json = 'damaged'";
+    assert!(disk.execute(sql, []).unwrap() > 0);
+    decode_and_open(&mut h, id);
+    h
+}
+
+/// ANA-04: there is nothing to go back to, so the corrections stay, here and when they are
+/// saved.
+#[test]
+fn a_melody_whose_analysis_cannot_be_read_is_not_reset() {
+    let (mut h, _) = damaged_corrections("analyses", "opened afterwards");
+    reset(&mut h);
+    assert_eq!(targets(&h), [ADDED]);
+    assert!(!h.ctrl.melody_unsaved());
+    assert_eq!(h.ctrl.reset_unavailable_reason(), Some(NO_RESET));
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    let prompt = h.ctrl.review_prompt().unwrap_or_default();
+    assert!(prompt.contains("1 user-edited target(s)"), "{prompt}");
+
+    // The new analysis can be gone back to.
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [REANALYSED, ADDED]);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    reset(&mut h);
+    assert_eq!(targets(&h), [REANALYSED]);
+}
+
+/// With every note deleted, the melody is as empty as an analysis that found nothing.
+#[test]
+fn a_melody_emptied_without_its_analysis_is_asked_about() {
+    for save in [true, false] {
+        let (mut h, _) = damaged_corrections("analyses", "opened afterwards");
+        delete_nth_note(&mut h, 0);
+        if save {
+            h.ctrl.save_current_melody_revision();
+        }
+        finish_reanalysis(&mut h);
+        let prompt = h.ctrl.review_prompt().unwrap_or_default();
+        assert!(
+            prompt.contains("may have deleted notes"),
+            "{save}: {prompt}"
+        );
+        assert_eq!(targets(&h), [], "{save}");
+    }
+}
+
+/// HIS-01: the melody that an attempt was sung to is not what the analysis found.
+#[test]
+fn a_reopened_melody_saved_without_its_analysis_is_still_corrected() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    insert_note(&mut h);
+    h.ctrl.save_current_melody_revision();
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    let sung = targets(&h);
+    let mut h = damage_analyses_and_open(h);
+    let attempt = h.ctrl.track_attempts[0].id.clone();
+    h.ctrl.reopen_attempt(&attempt);
+    assert_eq!(targets(&h), sung);
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    let prompt = h.ctrl.review_prompt().unwrap_or_default();
+    assert!(prompt.contains("1 user-edited target(s)"), "{prompt}");
+    assert_eq!(targets(&h), sung);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), Some(NO_RESET));
+}
+
+/// An uncorrected melody is just what its analysis found, so nothing is missing.
+#[test]
+fn an_uncorrected_melody_stands_in_for_its_analysis() {
+    let opened = || {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        damage_analyses_and_open(h)
+    };
+    let mut h = opened();
+    let found = targets(&h);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    delete_nth_note(&mut h, 0);
+    reset(&mut h);
+    assert_eq!(targets(&h), found);
+
+    let mut h = opened();
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis(&mut h);
+    assert_eq!(asked_about(&h), None);
+    assert_eq!(targets(&h), [REANALYSED]);
+}
+
+/// Only what could not be read stops a reset, not damage done later or finding nothing.
+#[test]
+fn a_known_analysis_can_be_gone_back_to() {
+    let (mut h, _) = damaged_corrections("analyses", "open");
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    reset(&mut h);
+    assert_eq!(targets(&h).len(), 1);
+    assert_ne!(targets(&h), [ADDED]);
+
+    let mut h = kept_note(false);
+    let id = loaded_id(&h);
+    h = reopen(h);
+    decode_and_open(&mut h, id);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    reset(&mut h);
+    assert_eq!(targets(&h), []);
+}
+
+/// There is no melody to say it of.
+#[test]
+fn a_track_without_a_melody_has_nothing_to_reset() {
+    let h = TestHarness::new();
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+}
+
+/// An attempt may have been sung to what an earlier analysis found, which does not tell what
+/// the one in use did.
+#[test]
+fn an_earlier_melody_does_not_stand_in_for_a_later_analysis() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    let sung = targets(&h);
+    h.ctrl.play();
+    push_playing_telemetry(&h, 2, 1.0);
+    push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
+    h.ctrl.poll_background_events();
+    h.ctrl.pause();
+    finish_reanalysis_with(&mut h, &[(0.6, 1.6)]);
+    let mut h = damage_analyses_and_open(h);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    let attempt = h.ctrl.track_attempts[0].id.clone();
+    h.ctrl.reopen_attempt(&attempt);
+    assert_eq!(targets(&h), sung);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), Some(NO_RESET));
+    h.ctrl.save_current_melody_revision();
+    assert!(stored_revision(&h, &loaded_id(&h)).user_modified);
+}

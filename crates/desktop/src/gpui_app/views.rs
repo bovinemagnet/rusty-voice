@@ -1900,6 +1900,7 @@ fn render_melody_editor_panel(
         .is_some_and(|e| e.can_redo());
     let has_stems = view.ctrl.loaded_has_stems;
     let audition = view.ctrl.audition_vocal_only;
+    let no_reset = view.ctrl.reset_unavailable_reason();
 
     let mut top_row = div()
         .flex()
@@ -1955,7 +1956,7 @@ fn render_melody_editor_panel(
             theme,
             "ed-reset",
             "Reset to Auto",
-            true,
+            no_reset.is_none(),
             cx,
             |this, _, _, cx| {
                 if let Some(ed) = this.ctrl.melody_editor.as_mut() {
@@ -1995,6 +1996,7 @@ fn render_melody_editor_panel(
             true,
         ))
         .child(top_row)
+        .children(no_reset.map(|reason| label(&reg, reason, theme.muted_text, 12.0, false)))
         .child(render_midi_controls(view, theme, cx));
 
     if let Some(note_id) = view.ctrl.piano_roll.selected_note_id
