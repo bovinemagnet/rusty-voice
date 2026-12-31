@@ -541,10 +541,10 @@ fn loopback_calibration_accounts_for_queued_output_buffer_depth() {
 }
 
 #[test]
-fn mid_block_loop_boundary_emits_distinct_generation_events_and_splits_input_runs() {
+fn mid_block_loop_boundary_emits_distinct_generation_events() {
     use rusty_voice_audio::engine::{OUTPUT_FLAG_LOOP_END, OUTPUT_FLAG_PLAYING};
 
-    // Part A: Output callback spanning gen 5 (with LOOP_END) -> gen 6 MUST emit
+    // Output callback spanning gen 5 (with LOOP_END) -> gen 6 MUST emit
     // separate OutputPresentationEvents so gen 6 is never falsely tagged with LOOP_END!
     let shared = SharedCallbackState::new();
     shared.set_discontinuity_generation(5);
@@ -601,75 +601,6 @@ fn mid_block_loop_boundary_emits_distinct_generation_events_and_splits_input_run
         pres_events[1].flags & OUTPUT_FLAG_LOOP_END,
         0,
         "new generation event must NOT inherit LOOP_END flag from earlier generation"
-    );
-
-    // Part B: Input ring containing gen 5 samples (220 Hz) followed by gen 6 samples (440 Hz)
-    // drained in a single worker step must NOT mix generations or mislabel gen 5 frames as gen 6!
-    let sr = 48_000_u32;
-    let ctrl = FakeBackendControl::new(sr, sr, 4096);
-    let mut core = AudioWorkerCore::new(FakeAudioBackend { ctrl: ctrl.clone() });
-    let mut events = Vec::new();
-    core.handle_command(
-        AudioCommand::LoadSource(AudioSource::from_mono(sr, &vec![0.0_f32; sr as usize * 3])),
-        &mut events,
-    );
-    core.handle_command(AudioCommand::StartMicCapture, &mut events);
-    core.handle_command(AudioCommand::SetCountIn(false), &mut events);
-    core.handle_command(AudioCommand::Play, &mut events);
-    core.step(&mut events, false);
-
-    let gen_a = core
-        .shared()
-        .presented_generation_id
-        .load(Ordering::Acquire);
-    let gen_b = gen_a + 1;
-
-    // Push 3000 samples (~62ms, > YIN window) tagged gen_a at 220 Hz, then 3000 samples tagged gen_b at 440 Hz.
-    core.shared()
-        .presented_generation_id
-        .store(gen_a, Ordering::Release);
-    ctrl.run_input_callback(&sine(220.0, sr, 0, 3000), Some(100_000_000));
-    core.shared()
-        .presented_generation_id
-        .store(gen_b, Ordering::Release);
-    ctrl.run_input_callback(&sine(440.0, sr, 0, 3000), Some(162_500_000));
-
-    events.clear();
-    // Step enough times to drain both runs cleanly.
-    for _ in 0..4 {
-        core.step(&mut events, false);
-    }
-
-    let gen_a_pitches: Vec<f64> = events
-        .iter()
-        .filter_map(|e| match e {
-            AudioEvent::PitchFrame(p) if p.generation_id == gen_a => p.estimate.freq_hz,
-            _ => None,
-        })
-        .collect();
-    let gen_b_pitches: Vec<f64> = events
-        .iter()
-        .filter_map(|e| match e {
-            AudioEvent::PitchFrame(p) if p.generation_id == gen_b => p.estimate.freq_hz,
-            _ => None,
-        })
-        .collect();
-
-    assert!(
-        !gen_a_pitches.is_empty(),
-        "gen_a must still produce pitch frames rather than being relabeled as gen_b"
-    );
-    assert!(
-        !gen_b_pitches.is_empty(),
-        "gen_b must produce its own pitch frames"
-    );
-    assert!(
-        gen_a_pitches.iter().all(|&hz| (hz - 220.0).abs() < 15.0),
-        "gen_a pitch frames must stay ~220 Hz, got {gen_a_pitches:?}"
-    );
-    assert!(
-        gen_b_pitches.iter().all(|&hz| (hz - 440.0).abs() < 15.0),
-        "gen_b pitch frames must stay ~440 Hz without gen_a bleed, got {gen_b_pitches:?}"
     );
 }
 
@@ -1148,31 +1079,6 @@ fn recorded_audio_matches_the_microphone_and_skips_the_count_in() {
     for pair in heard.windows(2) {
         assert_eq!(pair[1].1, pair[0].1 + pair[0].2.len() as i64);
     }
-}
-
-#[test]
-fn each_loop_pass_records_only_its_own_samples() {
-    let ctrl = FakeBackendControl::new(48_000, 44_100, 4096);
-    let mut core = playing_core(&ctrl);
-    core.handle_command(AudioCommand::SetTakeRecording(true), &mut Vec::new());
-    let shared = Arc::clone(core.shared());
-    let first = shared.presented_generation_id.load(Ordering::Acquire);
-
-    ctrl.run_input_callback(&numbered(0, 700), Some(0));
-    shared
-        .presented_generation_id
-        .store(first + 1, Ordering::Release);
-    let heard = take_audio(&feed_mic(&ctrl, &mut core, &numbered(700, 300)));
-
-    let of = |generation| -> Vec<f32> {
-        heard
-            .iter()
-            .filter(|(g, _, _)| *g == generation)
-            .flat_map(|(_, _, s)| s.clone())
-            .collect()
-    };
-    assert_eq!(of(first), numbered(0, 700));
-    assert_eq!(of(first + 1), numbered(700, 300));
 }
 
 #[test]
@@ -1757,6 +1663,8 @@ struct LoopReplay {
     wraps: usize,
     generation: u64,
     kept_pitch_frames: usize,
+    /// Song time of the last of them.
+    sung_sec: f64,
     /// The completed generation, the generation the app was in, and what it had kept.
     passes: Vec<(u64, u64, usize)>,
 }
@@ -1786,6 +1694,7 @@ impl LoopReplay {
                     }
                     AudioEvent::PitchFrame(p) if p.generation_id == self.generation => {
                         self.kept_pitch_frames += 1;
+                        self.sung_sec = p.song_sec;
                     }
                     AudioEvent::LoopPassCompleted {
                         completed_generation_id,
@@ -1814,8 +1723,8 @@ impl LoopReplay {
         assert_eq!(self.passes.len(), self.wraps, "{name}: passes reported");
         for (i, (completed, current, kept)) in self.passes.iter().enumerate() {
             assert_eq!(completed, current, "{name}: generation of pass {i}");
-            // A pitch frame every 10 ms, less the wait for the last of the pass before.
-            let expected = (real_sec - 0.15) * 100.0;
+            // A pitch frame every 10 ms. The first pass also waits for the first window.
+            let expected = (real_sec - if i == 0 { 0.05 } else { 0.02 }) * 100.0;
             assert!(*kept as f64 > expected, "{name}: pass {i} kept {kept}");
         }
     }
@@ -1922,4 +1831,352 @@ fn a_song_played_to_its_end_can_be_looped() {
     replay.play(&ctrl, &mut core, 4 * 38_400 + 19_200);
     assert_eq!(replay.wraps, 4);
     replay.assert_all_scored("after the end", 0.8);
+}
+
+// ---- Plan 50: every loop pass keeps its last singing ----
+
+/// A singer who follows a loop of 2 s that starts at 1 s: 220 Hz in its first half, and
+/// 330 Hz in its second. The voice reaches the app `delay_sec` after the song is heard.
+struct LateSinger {
+    delay_sec: f64,
+    speed: f64,
+    mic_rate: u32,
+    block: usize,
+    loop_sec: f64,
+    /// Whether the devices tell when sound is played and captured.
+    timestamps: bool,
+}
+
+impl Default for LateSinger {
+    fn default() -> Self {
+        Self {
+            delay_sec: 0.0,
+            speed: 1.0,
+            mic_rate: 48_000,
+            block: 256,
+            loop_sec: 2.0,
+            timestamps: true,
+        }
+    }
+}
+
+/// What an app keeps of one finished pass: it ignores all but the generation it is in.
+#[derive(Default)]
+struct KeptPass {
+    pitch: Vec<rusty_voice_audio::LivePitchPoint>,
+    /// First capture frame and samples of each piece of the recording.
+    take: Vec<(i64, Vec<f32>)>,
+}
+
+impl LateSinger {
+    /// Sings `passes` passes, and returns those reported as finished.
+    fn sing(&self, passes: usize) -> Vec<KeptPass> {
+        let ctrl = FakeBackendControl::new(48_000, self.mic_rate, 9600);
+        let loop_frames = (self.loop_sec * 48_000.0) as i64;
+        let setup = vec![
+            AudioCommand::SetPlaybackSpeed(self.speed),
+            AudioCommand::SetManualOffsetMs(self.delay_sec * 1_000.0),
+            AudioCommand::SetTakeRecording(true),
+            AudioCommand::SetLoopRegion(Some(loop_of(48_000, loop_frames, 48_000))),
+        ];
+        let source = AudioSource::from_mono(48_000, &vec![0.1; 48_000 * 4]);
+        let (mut core, _) = playing_for(&ctrl, setup, source, 0);
+        let mut first = Vec::new();
+        core.step(&mut first, true);
+        let mut generation = latest_telemetry(&first).unwrap().generation_id;
+        let shifter_sec = core
+            .timing_model()
+            .unwrap()
+            .components
+            .pitch_shifter_delay_sec;
+
+        let real_sec = passes as f64 * self.loop_sec / self.speed + self.delay_sec + 0.2;
+        let (mut finished, mut pass) = (Vec::new(), KeptPass::default());
+        // The microphone is already open when the song starts.
+        let block_ns = self.block as i64 * 1_000_000_000 / 48_000;
+        let silence = vec![0.0; self.block * self.mic_rate as usize / 48_000];
+        ctrl.run_input_callback(&silence, self.timestamps.then_some(-block_ns));
+        let mut sung = 0_usize;
+        for b in 0..(real_sec * 48_000.0) as usize / self.block {
+            let ns = (b * self.block) as i64 * 1_000_000_000 / 48_000;
+            let ns = self.timestamps.then_some(ns);
+            let _ = ctrl.run_output_callback(self.block, ns, ns);
+            let mut events = Vec::new();
+            core.step(&mut events, true);
+            let until = (b + 1) * self.block * self.mic_rate as usize / 48_000;
+            let voice: Vec<f32> = (sung..until)
+                .map(|i| {
+                    let sec = i as f64 / f64::from(self.mic_rate) - self.delay_sec - shifter_sec;
+                    self.voice(sec)
+                })
+                .collect();
+            sung = until;
+            ctrl.run_input_callback(&voice, ns);
+            for _ in 0..self.block.div_ceil(256) {
+                core.step(&mut events, true);
+            }
+            for event in events {
+                match event {
+                    AudioEvent::Telemetry(t) if t.generation_id != generation => {
+                        generation = t.generation_id;
+                        pass = KeptPass::default();
+                    }
+                    AudioEvent::PitchFrame(p) if p.generation_id == generation => {
+                        pass.pitch.push(p);
+                    }
+                    AudioEvent::TakeAudio {
+                        generation_id,
+                        start_frame,
+                        samples,
+                        ..
+                    } if generation_id == generation => pass.take.push((start_frame, samples)),
+                    AudioEvent::LoopPassCompleted {
+                        completed_generation_id,
+                        new_generation_id,
+                    } => {
+                        assert_eq!(completed_generation_id, generation);
+                        generation = new_generation_id;
+                        finished.push(std::mem::take(&mut pass));
+                    }
+                    AudioEvent::StreamDiscontinuity { reason, .. } => panic!("{reason}"),
+                    _ => {}
+                }
+            }
+        }
+        finished
+    }
+
+    /// The voice `sec` after the song started.
+    fn voice(&self, sec: f64) -> f32 {
+        if sec < 0.0 {
+            return 0.0;
+        }
+        let hz = self.note_at(1.0 + (sec * self.speed) % self.loop_sec);
+        (2.0 * std::f64::consts::PI * hz * sec).sin() as f32 * 0.45
+    }
+
+    fn note_at(&self, song_sec: f64) -> f64 {
+        if song_sec < 1.0 + self.loop_sec / 2.0 {
+            220.0
+        } else {
+            330.0
+        }
+    }
+}
+
+#[test]
+fn a_loop_pass_keeps_all_its_singing_however_late_it_arrives() {
+    let cases = [0.0, 0.03, 0.1, 0.2, 0.3, 0.5].map(|delay_sec| LateSinger {
+        delay_sec,
+        ..LateSinger::default()
+    });
+    let others = [
+        LateSinger {
+            delay_sec: 0.2,
+            speed: 0.7,
+            ..LateSinger::default()
+        },
+        LateSinger {
+            delay_sec: 0.2,
+            mic_rate: 44_100,
+            ..LateSinger::default()
+        },
+        LateSinger {
+            delay_sec: 0.2,
+            block: 2_048,
+            ..LateSinger::default()
+        },
+        LateSinger {
+            delay_sec: 0.2,
+            timestamps: false,
+            ..LateSinger::default()
+        },
+    ];
+    for singer in cases.into_iter().chain(others) {
+        let name = format!(
+            "{} s late at {}, {} Hz, blocks of {}, timestamps {}",
+            singer.delay_sec, singer.speed, singer.mic_rate, singer.block, singer.timestamps
+        );
+        let passes = singer.sing(4);
+        assert_eq!(passes.len(), 4, "{name}");
+        // The first pass starts with the song, and has nothing before it to be confused with.
+        for (i, pass) in passes.iter().enumerate().skip(1) {
+            let name = format!("{name}, pass {i}");
+            let (first, last) = (pass.pitch[0].song_sec, pass.pitch.last().unwrap().song_sec);
+            let edge = 0.02 + if singer.block > 256 { 0.03 } else { 0.0 };
+            assert!(
+                (1.0 - 0.001..1.0 + edge).contains(&first),
+                "{name}: from {first}"
+            );
+            assert!(
+                (3.0 - edge..3.0 + 0.001).contains(&last),
+                "{name}: to {last}"
+            );
+            let step = 0.010 * singer.speed;
+            for pair in pass.pitch.windows(2) {
+                let gap = pair[1].song_sec - pair[0].song_sec;
+                assert!((gap - step).abs() < 0.004, "{name}: {pair:?}");
+            }
+            // Between the notes the window hears both.
+            for p in &pass.pitch {
+                let sung = singer.note_at(p.song_sec);
+                let near_change = [1.0, 2.0, 3.0]
+                    .iter()
+                    .any(|at| (p.song_sec - at).abs() < 0.06);
+                assert!(
+                    near_change || p.estimate.freq_hz.is_some_and(|hz| (hz - sung).abs() < 5.0),
+                    "{name}: {p:?}, sung {sung}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_recording_of_a_loop_pass_ends_where_its_singing_does() {
+    for (delay_sec, block) in [(0.0, 256), (0.2, 256), (0.2, 2_048)] {
+        let singer = LateSinger {
+            delay_sec,
+            block,
+            ..LateSinger::default()
+        };
+        let name = format!("{delay_sec} s late, blocks of {block}");
+        let passes = singer.sing(4);
+        assert_eq!(passes.len(), 4, "{name}");
+        let mut next = 0;
+        for (i, pass) in passes.iter().enumerate() {
+            // No sample is lost, or in two recordings.
+            for (start, samples) in &pass.take {
+                assert_eq!(*start, next, "{name}: pass {i}");
+                next += samples.len() as i64;
+            }
+            // Where a pitch frame of the next pass may start.
+            let start = block as i64 + (delay_sec * 48_000.0) as i64;
+            let end = start + (i + 1) as i64 * 96_000;
+            assert!(
+                (next - end).abs() < 2_048,
+                "{name}: pass {i} ends at {next}, not {end}"
+            );
+        }
+    }
+}
+
+/// The samples of a new microphone are counted from 0 again, so the wait for the last
+/// singing of a pass cannot be measured with them.
+#[test]
+fn a_new_microphone_does_not_hold_up_a_finished_pass() {
+    for silent_passes in [0, 3] {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let region = Some(loop_of(48_000, 48_000, 48_000));
+        let setup = vec![
+            AudioCommand::SetManualOffsetMs(200.0),
+            AudioCommand::SetLoopRegion(region),
+        ];
+        let (mut core, _) = playing_for(&ctrl, setup, level_source(48_000, 0.1), 0);
+        core.step(&mut Vec::new(), false);
+        let mut replay = LoopReplay::default();
+        // Just past the end of the first pass, before its last singing has arrived.
+        replay.play(&ctrl, &mut core, 48_000 + 1_024);
+        assert_eq!((replay.wraps, replay.passes.len()), (1, 0));
+
+        if silent_passes > 0 {
+            core.handle_command(AudioCommand::StopMicCapture, &mut Vec::new());
+            for _ in 0..silent_passes * 48_000 / 256 {
+                let ns = replay.clock_frames * 1_000_000_000 / 48_000;
+                replay.clock_frames += 256;
+                let _ = ctrl.run_output_callback(256, Some(ns), Some(ns));
+                core.step(&mut Vec::new(), false);
+            }
+            core.handle_command(AudioCommand::StartMicCapture, &mut Vec::new());
+        } else {
+            let other = AudioCommand::SelectInputDevice {
+                device_id: Some("Other Mic".into()),
+                channel: 0,
+            };
+            core.handle_command(other, &mut Vec::new());
+        }
+        replay.play(&ctrl, &mut core, 4_800);
+        assert_eq!(replay.passes.len(), 1, "reported within 0.1 s");
+        replay.play(&ctrl, &mut core, 14_400);
+        // The delay, and twice half a window of 2,048 samples.
+        let expected = replay.position_sec - 0.2 - 2_048.0 / 48_000.0;
+        let error = (replay.sung_sec - expected).abs();
+        assert!(error < 0.015, "sung {}, not {expected}", replay.sung_sec);
+        replay.play(&ctrl, &mut core, 2 * 48_000);
+        assert_eq!(replay.passes.len(), 3);
+        // The pass after the change is whole, and in the app's own generation.
+        let (completed, current, kept) = replay.passes[2];
+        assert_eq!(completed, current);
+        assert!(kept >= 98, "kept {kept}");
+    }
+}
+
+/// A loop can be shorter than the delay. The passes that are reported are whole.
+#[test]
+fn a_loop_shorter_than_the_delay_still_gives_whole_passes() {
+    let singer = LateSinger {
+        delay_sec: 0.5,
+        loop_sec: 0.4,
+        ..LateSinger::default()
+    };
+    let passes = singer.sing(12);
+    assert!(passes.len() >= 6, "{} passes", passes.len());
+    for (i, pass) in passes.iter().enumerate().skip(1) {
+        let inside = |p: &&rusty_voice_audio::LivePitchPoint| (1.0..1.4).contains(&p.song_sec);
+        let kept = pass.pitch.iter().filter(inside).count();
+        assert!(kept >= 38, "pass {i} kept {kept}");
+    }
+}
+
+/// A callback may be marking its samples while the song is moved.
+#[test]
+fn samples_from_before_a_seek_that_arrive_after_it_are_dropped() {
+    let sung_after = |late: usize| {
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 4096);
+        let mut core = playing_core(&ctrl);
+        let before = core
+            .shared()
+            .presented_generation_id
+            .load(Ordering::Acquire);
+        feed_mic(&ctrl, &mut core, &[0.0; 256]);
+        core.handle_command(AudioCommand::SeekSeconds(1.0), &mut Vec::new());
+        core.step(&mut Vec::new(), false);
+        for sample in sine(440.0, 48_000, 0, late) {
+            let mut input = ctrl.input_end.lock().unwrap();
+            let input = input.as_mut().unwrap();
+            let frame = input
+                .shared
+                .input_captured_frames
+                .fetch_add(1, Ordering::AcqRel);
+            let late = CapturedSample {
+                sample,
+                generation_id: before,
+                capture_frame: frame as i64,
+                capture_ns: Some(0),
+            };
+            input.producer.push(late).unwrap();
+        }
+        let mut events = Vec::new();
+        // The first of these only discards what was queued before the seek.
+        for _ in 0..2 {
+            let _ = ctrl.run_output_callback(256, Some(0), Some(0));
+            core.step(&mut events, false);
+        }
+        ctrl.run_input_callback(&sine(220.0, 48_000, 0, 4_096), Some(0));
+        for _ in 0..4 {
+            core.step(&mut events, false);
+        }
+        let pitch = events.iter().filter_map(|e| match e {
+            AudioEvent::PitchFrame(p) => Some((p.song_sec, p.estimate.freq_hz.unwrap())),
+            _ => None,
+        });
+        pitch.collect::<Vec<_>>()
+    };
+    let (clean, late) = (sung_after(0), sung_after(1_500));
+    assert!(clean[0].0 > 0.9, "{clean:?}");
+    assert_eq!(clean.len(), late.len());
+    for (a, b) in clean.iter().zip(&late) {
+        assert!((b.1 - 220.0).abs() < 3.0, "{late:?}");
+        assert!((a.0 - b.0).abs() < 0.001, "{clean:?} {late:?}");
+    }
 }

@@ -418,11 +418,17 @@ struct CalibrationSession {
     capture_sr: u32,
 }
 
+/// A loop pass that was heard to its end, while its last singing is still on its way. Until
+/// that has arrived, the timing model stays on the timeline of this pass (Plan 50).
 struct PendingLoopCompletion {
     completed_generation_id: u64,
     new_generation_id: u64,
-    /// Capture frame threshold at which final sung frames for the old loop have arrived.
-    ready_at_capture_frame: i64,
+    /// What is sung from here on belongs to the next pass.
+    end_song_sec: f64,
+    /// Capture frame and song time to anchor the next pass with, once it is heard.
+    next_anchor: Option<(i64, f64)>,
+    /// Recorded audio of the next pass, sent after this one is reported.
+    next_take: Vec<AudioEvent>,
 }
 
 fn rebuild_timing_model<O, I>(
@@ -494,7 +500,6 @@ pub struct AudioWorkerCore<B: AudioBackend> {
     mic_status: MicStatus,
 
     tracker: StreamingPitchTracker,
-    tracker_generation_id: Option<u64>,
     timing_model: Option<DeviceTimingModel>,
     manual_offset_sec: f64,
 
@@ -557,7 +562,6 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             active_input: None,
             mic_status: MicStatus::Inactive,
             tracker: StreamingPitchTracker::new(48_000),
-            tracker_generation_id: None,
             timing_model,
             manual_offset_sec: 0.0,
             presented_position_sec: 0.0,
@@ -864,25 +868,10 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         //    alignment, and loop-end completion scheduling.
         self.process_presentation_events();
 
-        // 5. Emit deferred loop-pass completion once final captured frames for that
-        //    generation have arrived and been tracked.
-        if let Some(pending) = &self.pending_loop_completion
-            && self.last_capture_frame >= pending.ready_at_capture_frame
-        {
-            let done = self.pending_loop_completion.take().expect("checked");
-            self.tracker.reset(self.last_capture_frame);
-            self.presented_generation_id = done.new_generation_id;
-            self.anchored_generation_id = None;
-            events.push(AudioEvent::LoopPassCompleted {
-                completed_generation_id: done.completed_generation_id,
-                new_generation_id: done.new_generation_id,
-            });
-        }
-
-        // 6. Render new output blocks into the bounded output ring buffer.
+        // 5. Render new output blocks into the bounded output ring buffer.
         self.fill_output_ring();
 
-        // 7. Publish telemetry snapshot.
+        // 6. Publish telemetry snapshot.
         self.tick_counter += 1;
         if force_telemetry || self.tick_counter.is_multiple_of(3) {
             events.push(AudioEvent::Telemetry(Box::new(self.snapshot_telemetry())));
@@ -940,7 +929,6 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             }
         }
         self.tracker.reset(self.last_capture_frame);
-        self.tracker_generation_id = Some(new_gen);
     }
 
     fn handle_device_loss(&mut self, reason: String, events: &mut Vec<AudioEvent>) {
@@ -997,6 +985,11 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             self.selected_input_channel,
         );
         self.anchored_generation_id = None;
+        // A new model cannot tell when the last singing of a finished pass arrives, and none
+        // comes from a microphone that was replaced: do not wait for it.
+        if let Some(pending) = self.pending_loop_completion.as_mut() {
+            pending.end_song_sec = f64::NEG_INFINITY;
+        }
     }
 
     fn process_presentation_events(&mut self) {
@@ -1049,7 +1042,9 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                     ev.playback_ns,
                     in_sr,
                 );
-                if self.anchored_generation_id != Some(ev.generation_id) {
+                if let Some(pending) = self.pending_loop_completion.as_mut() {
+                    pending.next_anchor = Some((pres_cap, ev.song_sec));
+                } else if self.anchored_generation_id != Some(ev.generation_id) {
                     m.set_anchor(pres_cap, ev.song_sec);
                     self.anchored_generation_id = Some(ev.generation_id);
                 } else {
@@ -1064,28 +1059,14 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 self.presented_generation_id = ev.generation_id;
             }
 
-            // Defer loop completion until captured samples covering the end of this loop
-            // (plus total calibration/algorithmic latency) have been processed.
+            // Defer loop completion until the singing at the end of this loop has arrived.
             if (ev.flags & OUTPUT_FLAG_LOOP_END) != 0 && self.pending_loop_completion.is_none() {
-                // A capture-side wait, so song-time offsets convert to real seconds.
-                let extra_latency_sec = self.timing_model.as_ref().map_or(0.05, |m| {
-                    (m.measured_offset_sec
-                        + m.manual_offset_sec
-                        + m.components.real_time_sec()
-                        + m.components.song_time_sec() / m.playback_speed())
-                    .clamp(0.0, 0.35)
-                });
-                let extra_frames = (extra_latency_sec * f64::from(in_sr)).ceil() as i64;
-                let pres_cap = estimate_capture_frame_at_presentation(
-                    self.last_capture_frame,
-                    self.last_capture_ns,
-                    ev.playback_ns,
-                    in_sr,
-                );
                 self.pending_loop_completion = Some(PendingLoopCompletion {
                     completed_generation_id: ev.generation_id,
                     new_generation_id: ev.generation_id.wrapping_add(1).max(1),
-                    ready_at_capture_frame: pres_cap + extra_frames,
+                    end_song_sec: self.presented_until_sec,
+                    next_anchor: None,
+                    next_take: Vec::new(),
                 });
             }
         }
@@ -1186,75 +1167,41 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             .map_or(in_sr, |o| o.sample_rate_hz);
         let min_valid_gen = self.shared.flush_below_generation.load(Ordering::Acquire);
 
-        // Drain contiguous runs grouped strictly by `generation_id` so a loop
-        // boundary inside the input ring never mixes generations or mislabels frames.
-        let mut remaining_budget = self.capture_scratch.len();
-        while remaining_budget > 0 {
-            let mut read_count = 0usize;
-            let mut run_gen: Option<u64> = None;
-            let mut first_sample_frame: Option<i64> = None;
-
+        // A sample's generation tells what was heard when it was captured, not which pass it
+        // was sung to, so here it only marks what is older than the last flush (Plan 50).
+        let mut read_count = 0usize;
+        let mut slice_start_frame = 0_i64;
+        if let Some(inp) = self.active_input.as_mut() {
+            while read_count < self.capture_scratch.len()
+                && let Ok(cs) = inp.consumer.pop()
             {
-                let Some(inp) = self.active_input.as_mut() else {
-                    break;
-                };
-                while read_count < remaining_budget {
-                    let Ok(peeked) = inp.consumer.peek() else {
-                        break;
-                    };
-                    if peeked.generation_id < min_valid_gen {
-                        if let Ok(discarded) = inp.consumer.pop() {
-                            self.last_capture_frame = discarded.capture_frame;
-                            self.last_capture_ns = discarded.capture_ns;
-                        }
-                        continue;
-                    }
-                    if let Some(g) = run_gen
-                        && peeked.generation_id != g
-                    {
-                        break;
-                    }
-                    let Ok(cs) = inp.consumer.pop() else {
-                        break;
-                    };
-                    self.last_capture_frame = cs.capture_frame;
-                    self.last_capture_ns = cs.capture_ns;
-                    if run_gen.is_none() {
-                        run_gen = Some(cs.generation_id);
-                        first_sample_frame = Some(cs.capture_frame);
-                    }
-                    self.capture_scratch[read_count] = cs.sample;
-                    read_count += 1;
+                self.last_capture_frame = cs.capture_frame;
+                self.last_capture_ns = cs.capture_ns;
+                if cs.generation_id < min_valid_gen {
+                    continue;
                 }
+                if read_count == 0 {
+                    slice_start_frame = cs.capture_frame;
+                }
+                self.capture_scratch[read_count] = cs.sample;
+                read_count += 1;
             }
-
-            if read_count == 0 {
-                break;
-            }
-            remaining_budget = remaining_budget.saturating_sub(read_count);
-            let active_gen = run_gen.unwrap_or(self.presented_generation_id);
-            let slice_start_frame = first_sample_frame.unwrap_or(self.last_capture_frame);
-            self.process_captured_generation_run(
-                read_count,
-                active_gen,
-                slice_start_frame,
-                in_sr,
-                out_sr,
-                events,
-            );
+        }
+        if read_count > 0 {
+            self.process_captured_run(read_count, slice_start_frame, in_sr, out_sr, events);
         }
     }
 
-    fn process_captured_generation_run(
+    fn process_captured_run(
         &mut self,
         read_count: usize,
-        active_gen_for_slice: u64,
         slice_start_frame: i64,
         in_sr: u32,
         out_sr: u32,
         events: &mut Vec<AudioEvent>,
     ) {
         let slice = &self.capture_scratch[..read_count];
+        let mut generation_id = self.presented_generation_id;
 
         // Optional opt-in headphone monitor forwarding with mixed-rate resampling (off by default).
         if self.shared.monitoring_enabled.load(Ordering::Acquire) {
@@ -1262,7 +1209,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 for &s in slice {
                     let _ = self.mon_prod.push(MonitorSample {
                         sample: s,
-                        generation_id: active_gen_for_slice,
+                        generation_id,
                     });
                 }
             } else {
@@ -1270,7 +1217,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
                 for s in resampled {
                     let _ = self.mon_prod.push(MonitorSample {
                         sample: s,
-                        generation_id: active_gen_for_slice,
+                        generation_id,
                     });
                 }
             }
@@ -1316,13 +1263,9 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
         self.input_peak = peak;
         self.input_clipped = peak >= rusty_voice_pitch::CLIPPING_THRESHOLD;
 
-        // Reset YIN window whenever generation changes so old-generation audio cannot
-        // bleed into the new generation's pitch window.
-        if self.tracker_generation_id != Some(active_gen_for_slice)
-            || (self.tracker.total_frames_pushed() == 0 && slice_start_frame > 0)
-        {
+        // A pitch window must not span a gap in the audio. A loop going round is none.
+        if self.tracker.total_frames_pushed() != slice_start_frame {
             self.tracker.reset(slice_start_frame);
-            self.tracker_generation_id = Some(active_gen_for_slice);
         }
 
         let singing = self.transport.is_playing()
@@ -1330,25 +1273,59 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             && self.transport.mode() != PracticeMode::ListenOnly;
         let scorable = singing && !self.transport.is_reference_tone_active();
         if singing && self.record_takes && self.event_backlog <= MAX_TAKE_EVENT_BACKLOG {
-            events.push(AudioEvent::TakeAudio {
-                generation_id: active_gen_for_slice,
+            let take_audio = |generation_id, from: usize, samples: &[f32]| AudioEvent::TakeAudio {
+                generation_id,
                 sample_rate_hz: in_sr,
-                start_frame: slice_start_frame,
-                samples: slice.to_vec(),
-            });
+                start_frame: slice_start_frame + from as i64,
+                samples: samples.to_vec(),
+            };
+            let mut split = slice.len();
+            if let Some(pending) = self.pending_loop_completion.as_mut()
+                && let Some(m) = self.timing_model.as_ref()
+            {
+                split = (0..slice.len())
+                    .find(|&i| {
+                        m.capture_frame_to_song_sec(slice_start_frame + i as i64)
+                            >= pending.end_song_sec
+                    })
+                    .unwrap_or(split);
+                if split < slice.len() {
+                    let next = take_audio(pending.new_generation_id, split, &slice[split..]);
+                    pending.next_take.push(next);
+                }
+            }
+            if split > 0 {
+                events.push(take_audio(generation_id, 0, &slice[..split]));
+            }
         }
         let song_pos_fallback = self.presented_position_sec;
 
         let mut latest = self.latest_pitch;
         let song_duration_sec = 0.010 * self.transport.playback_speed();
-        let timing_ref = self.timing_model.as_ref();
+        let timing = &mut self.timing_model;
+        let pending = &mut self.pending_loop_completion;
         self.tracker.push_samples(slice, |frame| {
             latest = Some(frame.estimate);
-            let song_sec = timing_ref.map_or(song_pos_fallback, |m| {
+            let mut song_sec = timing.as_ref().map_or(song_pos_fallback, |m| {
                 m.capture_frame_to_song_sec(frame.center_frame)
             });
+            // The first frame of the next pass: report the finished one before it.
+            if let Some(m) = timing.as_mut()
+                && let Some(done) = pending.take_if(|p| song_sec >= p.end_song_sec)
+            {
+                events.push(AudioEvent::LoopPassCompleted {
+                    completed_generation_id: done.completed_generation_id,
+                    new_generation_id: done.new_generation_id,
+                });
+                events.extend(done.next_take);
+                generation_id = done.new_generation_id;
+                if let Some((capture_frame, anchor_sec)) = done.next_anchor {
+                    m.set_anchor(capture_frame, anchor_sec);
+                    song_sec = m.capture_frame_to_song_sec(frame.center_frame);
+                }
+            }
             events.push(AudioEvent::PitchFrame(LivePitchPoint {
-                generation_id: active_gen_for_slice,
+                generation_id,
                 song_sec,
                 duration_sec: 0.010,
                 song_duration_sec,
@@ -1357,6 +1334,7 @@ impl<B: AudioBackend> AudioWorkerCore<B> {
             }));
         });
         self.latest_pitch = latest;
+        self.presented_generation_id = generation_id;
     }
 
     fn snapshot_telemetry(&self) -> AudioTelemetry {
