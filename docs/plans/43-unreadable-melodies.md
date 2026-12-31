@@ -61,7 +61,7 @@ Of 27 breakages made on purpose, 26 were caught, two of them only after `a_cover
 - The app asks about a melody that cannot be read even if it had no corrections, as it does not look further.
 - Any failure to read counts as damage, including a passing one. `Cancel (Keep Existing)` then discards the new analysis, as it always does.
 - If a melody becomes unreadable while its question is on screen, `Keep My Edits + Merge New Regions` is still shown. It reports an error and the question stays.
-- With an unreadable analysis, `Reset to Auto` empties the melody, as there is nothing to go back to. `Undo` brings it back.
+- With an unreadable analysis, `Reset to Auto` empties the melody, as there is nothing to go back to. `Undo` brings it back. (Fixed in [Plan 47](47-reset-without-an-analysis.md).)
 - A waiting analysis that cannot itself be read is still not asked about. The corrections stay in use.
 
 ## Commands
