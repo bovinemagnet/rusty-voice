@@ -14,7 +14,7 @@ Status (30 December 2026): merged (PR #37), headless-tested only. Requirement: A
 ## Behaviour
 
 1. **The saved melody cannot be read.** The app asks, and says why. `Replace All with New Automatic` uses the new analysis, and `Cancel (Keep Existing)` leaves everything as it was. `Keep My Edits + Merge New Regions` is not shown, as there is nothing to merge.
-2. **Only the earlier analysis cannot be read.** The corrections themselves can be, so all three answers work. Which notes were deleted cannot be told, and the window says that merging may bring them back.
+2. **Only the earlier analysis cannot be read.** The corrections themselves can be, so all three answers work. Which notes were deleted cannot be told, and the window says that merging may bring them back. (Since [Plan 48](48-recover-damaged-analyses.md), only if they cannot be recovered.)
 3. The question comes again after a restart, until it is answered.
 4. A melody that can be read and has no corrections is still replaced without asking.
 5. A track whose analysis cannot be read is listed as `needs_review` once a job ends without replacing it.

@@ -1038,15 +1038,35 @@ impl LibraryDb {
         }))
     }
 
-    /// The notes an analysis found, before any corrections.
+    /// The notes an analysis found, before any corrections. If it cannot be read, they are
+    /// taken from the first melody saved with it, where possible (Plan 48).
     pub fn get_analysis_notes(&self, analysis_id: &str) -> Result<Vec<NoteEvent>, DbError> {
-        let json: String = self.conn.query_row(
-            "SELECT result_json FROM analyses WHERE id = ?1",
+        let read = || {
+            let json: String = self.conn.query_row(
+                "SELECT result_json FROM analyses WHERE id = ?1",
+                params![analysis_id],
+                |r| r.get(0),
+            )?;
+            let result: AnalysisResult = serde_json::from_str(&json)?;
+            Ok(result.notes)
+        };
+        read().or_else(|e| self.first_uncorrected_melody(analysis_id).ok_or(e))
+    }
+
+    /// The notes of the first melody of an analysis, if a merge kept no corrections in it. Then
+    /// they are just what the analysis found, as both are saved together. A later melody that
+    /// is marked as uncorrected may differ: by a fault that Plan 47 put right, or because the
+    /// first version of the app saved the notes of a new analysis under the one before it.
+    fn first_uncorrected_melody(&self, analysis_id: &str) -> Option<Vec<NoteEvent>> {
+        let first: rusqlite::Result<(String, bool)> = self.conn.query_row(
+            "SELECT notes_json, user_modified FROM melody_revisions
+             WHERE track_id = (SELECT track_id FROM analyses WHERE id = ?1) AND analysis_id = ?1
+             ORDER BY rowid LIMIT 1",
             params![analysis_id],
-            |r| r.get(0),
-        )?;
-        let result: AnalysisResult = serde_json::from_str(&json)?;
-        Ok(result.notes)
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        );
+        let (notes_json, user_modified) = first.ok()?;
+        (!user_modified).then(|| read_notes(&notes_json).ok())?
     }
 
     /// What the singer had removed from the melody before the analysis that `rev` names. An

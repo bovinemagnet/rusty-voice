@@ -1341,6 +1341,9 @@ impl AppController {
         };
         // Without its analysis the melody can still be corrected and saved (Plan 43).
         let analysis_id = analysis_id.or_else(|| revision.as_ref().map(|r| r.analysis_id.clone()));
+        // Its notes may still be known (Plan 48).
+        let auto_notes =
+            auto_notes.or_else(|| self.db.get_analysis_notes(analysis_id.as_deref()?).ok());
         let editor = revision
             .as_ref()
             .map(|r| melody_editor(auto_notes, r, analysis_id.as_deref()));
@@ -1901,13 +1904,8 @@ impl AppController {
         // Restore the exact melody revision used when this attempt was scored.
         match self.db.get_melody_revision_by_id(&att.melody_revision_id) {
             Ok(Some(rev)) => {
-                let auto_notes = self
-                    .db
-                    .get_latest_analysis(&track.id)
-                    .ok()
-                    .flatten()
-                    .map(|a| a.result.notes);
                 let analysis_id = self.loaded_analysis_id.as_deref();
+                let auto_notes = analysis_id.and_then(|id| self.db.get_analysis_notes(id).ok());
                 self.melody_editor = Some(melody_editor(auto_notes, &rev, analysis_id));
                 self.loaded_revision = Some(rev);
                 self.piano_roll.selected_note_id = None;

@@ -6540,12 +6540,19 @@ fn damaged_rows_that_cannot_be_deleted_stay_and_an_error_says_so() {
 
 // ---- Plan 43: corrections that cannot be read are not replaced unasked ----
 
+/// Damages the melody in this row, saved together with an analysis (Plan 48).
+fn damage_first_melody(disk: &rusqlite::Connection, row: i64) {
+    let sql = "UPDATE melody_revisions SET notes_json = 'damaged' WHERE rowid = ?1";
+    assert_eq!(disk.execute(sql, [row]).unwrap(), 1);
+}
+
 /// How the track is when its melody or analysis is damaged: open, opened afterwards, or not
 /// open at all.
 const WHEN: [&str; 3] = ["open", "opened afterwards", "not open"];
 
 /// A saved melody whose deleted note at 0.2 s gave way to one at 2 s, with either the
-/// melody's notes or the analysis it was made from damaged on the disk.
+/// melody's notes or the analysis it was made from damaged on the disk. The first melody
+/// saved with that analysis has the same notes, and is damaged with it (Plan 48).
 fn damaged_corrections(table: &str, when: &str) -> (TestHarness, String) {
     let mut h = TestHarness::new();
     open_practice_track_with_note(&mut h, 0.2, 1.8);
@@ -6561,7 +6568,10 @@ fn damaged_corrections(table: &str, when: &str) -> (TestHarness, String) {
         "melody_revisions" => {
             "UPDATE melody_revisions SET notes_json = 'damaged' WHERE user_modified = 1"
         }
-        _ => "UPDATE analyses SET result_json = 'damaged'",
+        _ => {
+            damage_first_melody(&disk, 1);
+            "UPDATE analyses SET result_json = 'damaged'"
+        }
     };
     assert_eq!(disk.execute(damage, []).unwrap(), 1);
     if when == "opened afterwards" {
@@ -6698,6 +6708,7 @@ fn deletions_from_an_analysis_that_cannot_be_read_are_asked_about() {
     let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
     disk.execute("UPDATE analyses SET result_json = 'damaged'", [])
         .unwrap();
+    damage_first_melody(&disk, 1);
     finish_reanalysis(&mut h);
     assert_eq!(
         h.ctrl.review_prompt().unwrap(),
@@ -6773,8 +6784,8 @@ fn a_covered_deletion_is_not_asked_about() {
 }
 
 /// An open track whose deleted note at 0.5 s was then missed by a second analysis, with
-/// either the first analysis or the melody that lacks the note damaged on the disk. The
-/// second analysis and its melody are whole.
+/// either the first analysis, along with the first melody saved with it, or the melody that
+/// lacks the note damaged on the disk. The second analysis and its melody are whole.
 fn damaged_history(table: &str, corrected: bool) -> (TestHarness, String) {
     let mut h = TestHarness::new();
     open_practice_track(&mut h);
@@ -6793,7 +6804,10 @@ fn damaged_history(table: &str, corrected: bool) -> (TestHarness, String) {
     let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
     let damage = match table {
         "melody_revisions" => "UPDATE melody_revisions SET notes_json = 'damaged' WHERE rowid = 2",
-        _ => "UPDATE analyses SET result_json = 'damaged' WHERE rowid = 1",
+        _ => {
+            damage_first_melody(&disk, 1);
+            "UPDATE analyses SET result_json = 'damaged' WHERE rowid = 1"
+        }
     };
     assert_eq!(disk.execute(damage, []).unwrap(), 1);
     let id = loaded_id(&h);
@@ -7131,13 +7145,17 @@ fn a_redone_deletion_is_not_taken_for_a_reset() {
 const NO_RESET: &str = "This melody cannot be reset, as its analysis could not be read. Analyse \
      the track again to get automatic notes.";
 
-/// Damages every saved analysis and opens the track again.
-fn damage_analyses_and_open(h: TestHarness) -> TestHarness {
+/// Damages every saved analysis, and the melody in this row if any, and opens the track
+/// again.
+fn damage_analyses_and_open(h: TestHarness, melody: Option<i64>) -> TestHarness {
     let id = loaded_id(&h);
     let mut h = reopen(h);
     let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
     let sql = "UPDATE analyses SET result_json = 'damaged'";
     assert!(disk.execute(sql, []).unwrap() > 0);
+    if let Some(row) = melody {
+        damage_first_melody(&disk, row);
+    }
     decode_and_open(&mut h, id);
     h
 }
@@ -7196,7 +7214,7 @@ fn a_reopened_melody_saved_without_its_analysis_is_still_corrected() {
     h.ctrl.poll_background_events();
     h.ctrl.pause();
     let sung = targets(&h);
-    let mut h = damage_analyses_and_open(h);
+    let mut h = damage_analyses_and_open(h, Some(1));
     let attempt = h.ctrl.track_attempts[0].id.clone();
     h.ctrl.reopen_attempt(&attempt);
     assert_eq!(targets(&h), sung);
@@ -7214,7 +7232,7 @@ fn an_uncorrected_melody_stands_in_for_its_analysis() {
     let opened = || {
         let mut h = TestHarness::new();
         open_practice_track(&mut h);
-        damage_analyses_and_open(h)
+        damage_analyses_and_open(h, None)
     };
     let mut h = opened();
     let found = targets(&h);
@@ -7267,13 +7285,127 @@ fn an_earlier_melody_does_not_stand_in_for_a_later_analysis() {
     push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
     h.ctrl.poll_background_events();
     h.ctrl.pause();
+    // The one in use was merged with a correction, so nothing else tells what it found.
+    insert_note(&mut h);
     finish_reanalysis_with(&mut h, &[(0.6, 1.6)]);
-    let mut h = damage_analyses_and_open(h);
-    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    h.ctrl.accept_reanalysis_merge();
+    let mut h = damage_analyses_and_open(h, None);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), Some(NO_RESET));
     let attempt = h.ctrl.track_attempts[0].id.clone();
     h.ctrl.reopen_attempt(&attempt);
     assert_eq!(targets(&h), sung);
     assert_eq!(h.ctrl.reset_unavailable_reason(), Some(NO_RESET));
     h.ctrl.save_current_melody_revision();
     assert!(stored_revision(&h, &loaded_id(&h)).user_modified);
+}
+
+// ---- Plan 48: what a damaged analysis found is also in the first melody saved with it ----
+
+const DAMAGE_ANALYSES: &str = "UPDATE analyses SET result_json = 'damaged'";
+
+/// ANA-04: the note deleted from the damaged analysis is known, so it stays deleted.
+#[test]
+fn deletions_from_a_damaged_analysis_are_still_known() {
+    for when in WHEN {
+        let mut h = TestHarness::new();
+        open_practice_track_with_note(&mut h, 0.2, 1.8);
+        insert_note(&mut h);
+        delete_nth_note(&mut h, 0);
+        h.ctrl.save_current_melody_revision();
+        let id = loaded_id(&h);
+        let mut h = match when {
+            "opened afterwards" => damage_analyses_and_open(h, None),
+            "not open" => reopen(h),
+            _ => h,
+        };
+        let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+        disk.execute(DAMAGE_ANALYSES, []).unwrap();
+
+        finish_reanalysis_of(&mut h, &id, &[(0.5, 1.5)]);
+        assert_eq!(
+            h.ctrl.review_prompt().unwrap(),
+            "\"speed_a3\" has 1 user-edited target(s). Merging leaves out 1 new note where you \
+             removed some. Choose how to apply the new automatic analysis:",
+            "{when}"
+        );
+        // How good the damaged analysis was is still not known.
+        assert_eq!(track_status(&h, &id), TrackAnalysisStatus::NeedsReview);
+        h.ctrl.accept_reanalysis_merge();
+        if when == "not open" {
+            decode_and_open(&mut h, id);
+        }
+        assert_eq!(targets(&h), [ADDED], "{when}");
+    }
+}
+
+/// So are deletions from before the analysis in use.
+#[test]
+fn deletions_before_a_damaged_analysis_are_still_known() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    delete_nth_note(&mut h, 0);
+    h.ctrl.save_current_melody_revision();
+    finish_reanalysis_with(&mut h, &[]);
+    h.ctrl.accept_reanalysis_merge();
+    let disk = rusqlite::Connection::open(h._tmp.path().join("test.sqlite")).unwrap();
+    let sql = "UPDATE analyses SET result_json = 'damaged' WHERE rowid = 1";
+    assert_eq!(disk.execute(sql, []).unwrap(), 1);
+    finish_reanalysis(&mut h);
+    let prompt = h.ctrl.review_prompt().unwrap();
+    assert!(
+        prompt.contains("has deleted notes. Merging leaves out 1 new note"),
+        "{prompt}"
+    );
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), []);
+}
+
+/// The notes can be gone back to, for the saved melody and for that of an attempt.
+#[test]
+fn a_melody_can_be_reset_to_a_damaged_analysis() {
+    for reopened in [false, true] {
+        let mut h = TestHarness::new();
+        open_practice_track(&mut h);
+        let found = targets(&h);
+        insert_note(&mut h);
+        h.ctrl.save_current_melody_revision();
+        h.ctrl.play();
+        push_playing_telemetry(&h, 2, 1.0);
+        push_sung_frames(&h, 2, 1.0, 0.2, 2.6);
+        h.ctrl.poll_background_events();
+        h.ctrl.pause();
+        let mut h = damage_analyses_and_open(h, None);
+        let error = h.ctrl.last_error.clone().unwrap();
+        assert!(error.contains("Failed to read stored analysis"), "{error}");
+        if reopened {
+            let attempt = h.ctrl.track_attempts[0].id.clone();
+            h.ctrl.reopen_attempt(&attempt);
+        }
+        assert_eq!(targets(&h).len(), 2, "{reopened}");
+        assert_eq!(h.ctrl.reset_unavailable_reason(), None, "{reopened}");
+        reset(&mut h);
+        assert_eq!(targets(&h), found, "{reopened}");
+        h.ctrl.save_current_melody_revision();
+        finish_reanalysis(&mut h);
+        assert_eq!(h.ctrl.review_prompt(), None, "{reopened}");
+    }
+}
+
+/// After a merge that kept a correction, the first melody is no help. One that was reset and
+/// saved later is, while it is in use.
+#[test]
+fn a_reset_melody_stands_in_for_a_damaged_analysis() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    insert_note(&mut h);
+    finish_reanalysis(&mut h);
+    h.ctrl.accept_reanalysis_merge();
+    assert_eq!(targets(&h), [REANALYSED, ADDED]);
+    reset(&mut h);
+    h.ctrl.save_current_melody_revision();
+    let mut h = damage_analyses_and_open(h, None);
+    assert_eq!(h.ctrl.reset_unavailable_reason(), None);
+    delete_nth_note(&mut h, 0);
+    reset(&mut h);
+    assert_eq!(targets(&h), [REANALYSED]);
 }

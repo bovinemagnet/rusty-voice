@@ -1,6 +1,6 @@
 # Plan 47 — An analysis that cannot be read is not taken for an empty one
 
-Status (31 December 2026): implemented on `fix/reset-without-an-analysis`, headless-tested only. Requirement: ANA-04. Depends on Plans 13, 21, 43 and 46.
+Status (31 December 2026): merged (PR #41), headless-tested only. Requirement: ANA-04. Depends on Plans 13, 21, 43 and 46.
 
 **Goal:** a melody whose analysis cannot be read keeps its corrections, and is still known to have them, whatever the singer clicks.
 
@@ -16,7 +16,7 @@ It also worked the other way. From reading the code, a melody without correction
 
 ## Behaviour
 
-If the analysis of a melody cannot be read:
+If the analysis of a melody cannot be read (since [Plan 48](48-recover-damaged-analyses.md), only if its notes cannot be recovered either):
 
 1. `Reset to Auto` is disabled. A line under the buttons says why, and what to do: "This melody cannot be reset, as its analysis could not be read. Analyse the track again to get automatic notes."
 2. The melody counts as corrected when it is saved, so the next analysis is asked about.
@@ -56,7 +56,7 @@ Of 15 breakages made on purpose, 14 were caught. The other one takes the notes o
 
 ## Known limitations
 
-- The notes that a damaged analysis found are often still in the first melody saved with it, and could be read from there. Then the melody could be reset, and deletions told. This was not tried.
+- The notes that a damaged analysis found are often still in the first melody saved with it, and could be read from there. Then the melody could be reset, and deletions told. This was not tried. (Done in [Plan 48](48-recover-damaged-analyses.md).)
 - An attempt may have been sung to an earlier, uncorrected analysis. If the one in use cannot be read, that melody counts as corrected once it is reopened and saved, and the app asks about it.
 - A melody that was already saved as uncorrected by one of these faults stays so.
 - The other limitations of Plan 43 remain.
