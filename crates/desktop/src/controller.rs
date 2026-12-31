@@ -147,6 +147,8 @@ const TAKES_LEFT: &str =
     " Some recordings could not be deleted: look in the takes folder beside the library.";
 const STEMS_LEFT: &str = " Some of the stem cache could not be cleared.";
 
+/// How long a loop the loop button makes, where the song goes on for as long.
+const USUAL_LOOP_SEC: f64 = 8.0;
 /// Longest recording kept of one pass: about 58 MB in memory at 48 kHz (Plan 14).
 const MAX_TAKE_SEC: usize = 600;
 const TAKE_DROPPED: &str = "Some audio was missing, so this pass was saved without its recording.";
@@ -1473,9 +1475,29 @@ impl AppController {
         self.audio.send(AudioCommand::SeekSeconds(sec.max(0.0)));
     }
 
-    pub fn set_loop_region(&mut self, region: Option<LoopRegion>) {
+    /// Sets a loop, which ends with the song at the latest: the song stops there, and would
+    /// not go round. If that leaves less than a second, the last [`USUAL_LOOP_SEC`] are looped.
+    pub fn set_loop_region(&mut self, mut region: Option<LoopRegion>) {
+        if let Some(l) = region.as_mut()
+            && l.end_sec() > self.loaded_duration_sec
+        {
+            let end = self.loaded_duration_sec;
+            let start = if end - l.start_sec() < 1.0 {
+                end - USUAL_LOOP_SEC
+            } else {
+                l.start_sec()
+            };
+            *l = LoopRegion::from_seconds(start, end, l.sample_rate_hz, l.enabled);
+        }
         self.active_loop = region;
         self.audio.send(AudioCommand::SetLoopRegion(region));
+    }
+
+    /// The loop may start earlier than was asked for: see [`Self::set_loop_region`].
+    fn seek_to_loop_start(&mut self) {
+        if let Some(l) = self.active_loop {
+            self.seek_seconds(l.start_sec());
+        }
     }
 
     pub fn toggle_loop(&mut self) {
@@ -1484,7 +1506,7 @@ impl AppController {
             self.set_loop_region(Some(l));
         } else if let Some(track) = &self.loaded_track {
             let start = self.telemetry.position_sec;
-            let end = (start + 8.0).min(self.telemetry.duration_sec.max(start + 1.0));
+            let end = start + USUAL_LOOP_SEC;
             let l = LoopRegion::from_seconds(start, end, track.sample_rate_hz, true);
             self.set_loop_region(Some(l));
         }
@@ -1673,7 +1695,7 @@ impl AppController {
                 enabled: preset.loop_enabled,
             };
             self.set_loop_region(Some(l));
-            self.seek_seconds(l.start_sec());
+            self.seek_to_loop_start();
         }
     }
 
@@ -1923,7 +1945,7 @@ impl AppController {
         if let (Some(start), Some(end)) = (att.phrase_start_sec, att.phrase_end_sec) {
             let l = LoopRegion::from_seconds(start, end, track.sample_rate_hz, true);
             self.set_loop_region(Some(l));
-            self.seek_seconds(start);
+            self.seek_to_loop_start();
         } else {
             self.set_loop_region(None);
             self.seek_seconds(0.0);

@@ -7409,3 +7409,126 @@ fn a_reset_melody_stands_in_for_a_damaged_analysis() {
     reset(&mut h);
     assert_eq!(targets(&h), [REANALYSED]);
 }
+
+// ---- Plan 49: a loop ends with the song ----
+
+/// Imports a song of 20 s and opens it.
+fn open_song_of_20_sec() -> TestHarness {
+    let mut h = TestHarness::new();
+    let wav = h.make_wav("song.wav", 220.0, 20.0);
+    h.ctrl.handle_import_paths(std::slice::from_ref(&wav));
+    let import = h.worker.take_import_requests().remove(0);
+    h.worker.push_event(WorkerEvent::ImportCompleted {
+        request_id: import.request_id,
+        batch: scan_and_probe_paths(&import.paths, &AtomicBool::new(false)),
+    });
+    h.ctrl.poll_background_events();
+    let id = h.ctrl.track_items[0].track.id.clone();
+    decode_and_open(&mut h, id);
+    h
+}
+
+/// The loop last sent to the audio engine, which is also the one shown. If the song was
+/// moved too, it was to the start of the loop.
+fn loop_sent(h: &TestHarness) -> (f64, f64) {
+    let mut sent = None;
+    let mut moved_to = None;
+    for command in h.audio.take_commands() {
+        match command {
+            AudioCommand::SetLoopRegion(region) => sent = region,
+            AudioCommand::SeekSeconds(sec) => moved_to = Some(sec),
+            _ => {}
+        }
+    }
+    assert_eq!(sent, h.ctrl.active_loop);
+    let sent = sent.unwrap();
+    assert_eq!(sent.sample_rate_hz, 44_100);
+    assert_eq!(moved_to.unwrap_or(sent.start_sec()), sent.start_sec());
+    (sent.start_sec(), sent.end_sec())
+}
+
+#[test]
+fn the_loop_button_never_loops_past_the_end_of_the_song() {
+    for (playhead, expected) in [
+        (0.0, (0.0, 8.0)),
+        (11.0, (11.0, 19.0)),
+        (15.0, (15.0, 20.0)),
+        (19.0, (19.0, 20.0)),
+        // Too little is left to practise, or nothing: the last 8 s.
+        (19.5, (12.0, 20.0)),
+        (20.0, (12.0, 20.0)),
+    ] {
+        let mut h = open_song_of_20_sec();
+        let mut tel = h.base_telemetry();
+        tel.position_sec = playhead;
+        tel.duration_sec = 20.0;
+        h.audio.push_event(AudioEvent::Telemetry(Box::new(tel)));
+        h.ctrl.poll_background_events();
+        h.ctrl.toggle_loop();
+        assert_eq!(loop_sent(&h), expected, "from {playhead} s");
+    }
+}
+
+#[test]
+fn a_song_too_short_for_the_usual_loop_is_looped_as_a_whole() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    set_playhead(&mut h, 3.0);
+    h.ctrl.toggle_loop();
+    assert_eq!(loop_sent(&h), (0.0, 3.0));
+}
+
+#[test]
+fn retrying_the_last_note_loops_to_the_end_of_the_song() {
+    let mut h = open_song_of_20_sec();
+    h.ctrl.retry_passage(18.25, 21.75);
+    assert_eq!(loop_sent(&h), (18.25, 20.0));
+}
+
+/// Earlier versions could save a loop that runs past the end of the song.
+#[test]
+fn a_saved_loop_past_the_end_of_the_song_is_put_right() {
+    let mut h = open_song_of_20_sec();
+    h.ctrl.toggle_loop();
+    h.ctrl.save_current_preset();
+    let mut preset = h.ctrl.saved_presets[0].clone();
+    for (start, end, expected) in [
+        (18, 21, (18.0, 20.0)),
+        (20, 21, (12.0, 20.0)),
+        (18, 20, (18.0, 20.0)),
+    ] {
+        preset.loop_start_frame = Some(start * 44_100);
+        preset.loop_end_frame = Some(end * 44_100);
+        h.ctrl.apply_preset(&preset);
+        assert_eq!(loop_sent(&h), expected, "{start} to {end} s");
+        preset.loop_enabled = !preset.loop_enabled;
+        h.ctrl.apply_preset(&preset);
+        let enabled = h.ctrl.active_loop.unwrap().enabled;
+        assert_eq!(enabled, preset.loop_enabled, "{start} to {end} s");
+    }
+}
+
+#[test]
+fn a_short_loop_that_ends_with_the_song_stays_as_it_was_dragged() {
+    let mut h = open_song_of_20_sec();
+    let dragged = LoopRegion::from_seconds(19.5, 20.0, 44_100, true);
+    h.ctrl.set_loop_region(Some(dragged));
+    assert_eq!(loop_sent(&h), (19.5, 20.0));
+}
+
+#[test]
+fn an_attempt_sung_in_a_loop_past_the_end_of_the_song_reopens_inside_it() {
+    let mut h = TestHarness::new();
+    open_practice_track(&mut h);
+    h.ctrl.play();
+    sing_loop_pass(&mut h, 2, 1.0, 2.6);
+    let mut attempt = h.ctrl.track_attempts[0].clone();
+    attempt.id = "past the end".into();
+    attempt.phrase_start_sec = Some(2.5);
+    attempt.phrase_end_sec = Some(3.5);
+    let disk = LibraryDb::open(&h._tmp.path().join("test.sqlite")).unwrap();
+    disk.save_attempt(&attempt).unwrap();
+    h.audio.take_commands();
+    h.ctrl.reopen_attempt(&attempt.id);
+    assert_eq!(loop_sent(&h), (0.0, 3.0));
+}
