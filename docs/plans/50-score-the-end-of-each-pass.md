@@ -1,6 +1,6 @@
 # Plan 50 — Every loop pass keeps its last singing
 
-Status (31 December 2026): implemented on `fix/score-the-end-of-each-pass`, tested with a simulated device only. Requirements: PRA-01, AUD-03, SCO-01; PRD section 7 ("Store each loop pass separately"). Depends on Plans 14, 28 and 49.
+Status (31 December 2026): merged (PR #44), tested with a simulated device only. Requirements: PRA-01, AUD-03, SCO-01; PRD section 7 ("Store each loop pass separately"). Depends on Plans 14, 28 and 49.
 
 **Goal:** a loop pass is scored, and recorded, from its first note to its last.
 
@@ -64,7 +64,7 @@ Breakages were made on purpose in several rounds, and the 16 of the last round a
 
 Both were measured on the simulated device, and are not fixed here.
 
-- **The end of a song that is not looped is not scored.** Of a song of 3 s, the last 0.24 s was not, and 0.44 s with a delay of 200 ms. The app is told that the song has stopped when its last sound is queued, about 0.2 s before it is heard.
+- **The end of a song that is not looped is not scored.** Of a song of 3 s, the last 0.24 s was not, and 0.44 s with a delay of 200 ms. The app is told that the song has stopped when its last sound is queued, about 0.2 s before it is heard. [Plan 51](51-score-a-song-to-its-end.md) fixes this.
 - **Live pitch may be placed about 0.015 s early.** A note that changed at 2.000 s was seen to change between 1.965 and 2.005 s. The centre of the pitch window, 0.021 s, seems to be taken off twice: the tracker already names the centre of the window, and the timing model takes it off again. This needs its own look, as it bears on entry timing.
 
 ## Known limitations
