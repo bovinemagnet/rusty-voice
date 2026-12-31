@@ -1880,3 +1880,46 @@ fn the_first_pass_of_a_loop_set_behind_the_song_is_scored() {
     replay.wraps -= 1; // The song before the loop was no pass.
     replay.assert_all_scored("loop behind", 0.625);
 }
+
+/// The app ends its loops with the song at the latest (Plan 49).
+#[test]
+fn a_loop_that_ends_with_the_song_goes_round() {
+    for (rate, speed) in [(48_000, 1.0), (44_100, 1.0), (48_000, 0.7)] {
+        let name = format!("{rate} Hz at {speed}");
+        let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+        let frames = i64::from(rate);
+        let source = AudioSource::from_mono(rate, &vec![0.1; 1_000 + rate as usize]);
+        let setup = vec![
+            AudioCommand::SetPlaybackSpeed(speed),
+            AudioCommand::SetLoopRegion(Some(loop_of(1_000, frames, rate))),
+        ];
+        let (mut core, _) = playing_for(&ctrl, setup, source, 0);
+        core.step(&mut Vec::new(), false);
+        let mut replay = LoopReplay::default();
+        replay.play(&ctrl, &mut core, (4.0 / speed * 48_000.0) as usize + 19_200);
+        assert_eq!(replay.wraps, 4, "{name}: passes heard");
+        replay.assert_all_scored(&name, 1.0 / speed);
+    }
+}
+
+/// The playhead stands at the end of the song, which is also where the loop ends.
+#[test]
+fn a_song_played_to_its_end_can_be_looped() {
+    let ctrl = FakeBackendControl::new(48_000, 48_000, 9600);
+    let source = AudioSource::from_mono(48_000, &vec![0.1; 48_000]);
+    let (mut core, _) = playing_for(&ctrl, vec![], source, 48_000 / 256 + 40);
+    let mut events = Vec::new();
+    core.step(&mut events, true);
+    let ended = latest_telemetry(&events).unwrap();
+    assert!(!ended.playing);
+    assert!(ended.position_sec > 0.999, "{ended:?}");
+
+    let region = Some(loop_of(9_600, 38_400, 48_000));
+    core.handle_command(AudioCommand::SetLoopRegion(region), &mut events);
+    core.handle_command(AudioCommand::Play, &mut events);
+    core.step(&mut events, false);
+    let mut replay = LoopReplay::default();
+    replay.play(&ctrl, &mut core, 4 * 38_400 + 19_200);
+    assert_eq!(replay.wraps, 4);
+    replay.assert_all_scored("after the end", 0.8);
+}
