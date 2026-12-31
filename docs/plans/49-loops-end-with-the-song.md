@@ -1,6 +1,6 @@
 # Plan 49 — A loop ends with the song
 
-Status (31 December 2026): implemented on `fix/loop-past-the-end`, headless-tested only. Requirements: PRA-01, PRA-04. Depends on Plan 28.
+Status (31 December 2026): merged (PR #43), headless-tested only. Requirements: PRA-01, PRA-04. Depends on Plan 28.
 
 **Goal:** every loop goes round, also at the end of a song.
 
@@ -51,7 +51,7 @@ This plan began as a look at loops shorter than 0.35 s, which Plan 28 lists as a
 
 A reported pass is not always saved, though. A pass is only kept in the history with more than 0.25 s of singing to score. With a delay of 100 ms, a loop of 0.4 s keeps 0.23 s of each pass after the first, because of the next fault.
 
-**The end of each pass is not scored.** This is a separate fault, and is not fixed here. The report of a finished pass waits for its last singing, but the frames that arrive meanwhile are already marked as the next pass, so the app drops them. Measured with a loop of 2 s on a simulated device, with the delay set as the manual offset:
+**The end of each pass is not scored.** This is a separate fault, fixed in [Plan 50](50-score-the-end-of-each-pass.md). The report of a finished pass waits for its last singing, but the frames that arrive meanwhile are already marked as the next pass, so the app drops them. Measured with a loop of 2 s on a simulated device, with the delay set as the manual offset:
 
 | Delay set | Last part of each pass that is not scored |
 | --- | --- |
