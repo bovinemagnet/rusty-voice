@@ -944,8 +944,8 @@ fn scenario_unreadable_melody(d: &mut dyn ButtonTestDriver) {
     click_containing(d, "Note #1 ");
 }
 
-/// The earlier analysis of a corrected melody cannot be read (Plan 47), damaged as in
-/// [`scenario_damaged_attempt_and_preset`].
+/// The earlier analysis of a corrected melody cannot be read, and then nor can the melody
+/// saved with it (Plans 47 and 48), damaged as in [`scenario_damaged_attempt_and_preset`].
 fn scenario_unreadable_analysis(d: &mut dyn ButtonTestDriver) {
     click(d, "Isolated Vocal");
     d.act(&Action::DropFixture).unwrap();
@@ -961,18 +961,26 @@ fn scenario_unreadable_analysis(d: &mut dyn ButtonTestDriver) {
     click(d, "Approve Reliable");
     click(d, "Save Revision");
 
-    let disk = rusqlite::Connection::open(d.root_dir().join("library.sqlite")).unwrap();
-    let sql = "UPDATE analyses SET result_json = 'damaged'";
-    assert_eq!(disk.execute(sql, []).unwrap(), 1);
-    drop(disk);
-    d.act(&Action::Restart).unwrap();
-    wait_visible(d, "ui-guide —");
-    click_containing(d, "ui-guide —");
-    click(d, "▶ Start Practice");
-    wait_visible(d, "▶ Play (Space)");
-    if !has_visible(d, "Melody Editor (ANA-04)") {
-        click(d, "Edit Melody (ANA-04)");
-    }
+    let damage_and_open = |d: &mut dyn ButtonTestDriver, sql: &str| {
+        let disk = rusqlite::Connection::open(d.root_dir().join("library.sqlite")).unwrap();
+        assert_eq!(disk.execute(sql, []).unwrap(), 1);
+        drop(disk);
+        d.act(&Action::Restart).unwrap();
+        wait_visible(d, "ui-guide —");
+        click_containing(d, "ui-guide —");
+        click(d, "▶ Start Practice");
+        wait_visible(d, "▶ Play (Space)");
+        if !has_visible(d, "Melody Editor (ANA-04)") {
+            click(d, "Edit Melody (ANA-04)");
+        }
+    };
+    // The first melody still has what the analysis found.
+    damage_and_open(d, "UPDATE analyses SET result_json = 'damaged'");
+    assert!(is_enabled(d, "Reset to Auto"), "[{}]", d.frontend());
+    assert!(!has_visible(d, reason));
+
+    let sql = "UPDATE melody_revisions SET notes_json = 'damaged' WHERE rowid = 1";
+    damage_and_open(d, sql);
     wait_visible(d, reason);
     assert!(!is_enabled(d, "Reset to Auto"), "[{}]", d.frontend());
     assert_eq!(d.evidence().unwrap().approved_notes, 1);

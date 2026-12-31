@@ -1199,6 +1199,8 @@ fn deleted_and_missed(db: &LibraryDb, misses: usize) -> Vec<String> {
     analyses
 }
 
+const DAMAGE_FIRST_MELODY: &str = "UPDATE melody_revisions SET notes_json = '{' WHERE rowid = 1";
+
 /// What cannot be read cannot be remembered, but must not stop the rest from being used
 /// (Plan 42). It is told, as something may have been removed there (Plan 44).
 #[test]
@@ -1227,6 +1229,8 @@ fn removals_are_read_from_earlier_melodies_as_far_as_possible() {
             if !damage.is_empty() {
                 let conn = rusqlite::Connection::open(&path).unwrap();
                 conn.execute(damage, [&analyses[damaged]]).unwrap();
+                // It has what the first analysis found (Plan 48).
+                conn.execute(DAMAGE_FIRST_MELODY, []).unwrap();
             }
             // An analysis that found nothing is no loss.
             let still_known = damaged == 1 && damage.contains("analyses");
@@ -1237,20 +1241,108 @@ fn removals_are_read_from_earlier_melodies_as_far_as_possible() {
     }
 }
 
+/// An analysis and its first melody are saved together. Unless a merge kept corrections,
+/// that melody has just what the analysis found (Plan 48).
+#[test]
+fn the_first_melody_has_the_notes_of_a_damaged_analysis() {
+    let found = sample_analysis(48_000).notes;
+    for (case, damage, expected) in [
+        ("only the analysis", "", Some(&found)),
+        ("a damaged melody", DAMAGE_FIRST_MELODY, None),
+        // Not even though the last melody is uncorrected too.
+        (
+            "a corrected melody",
+            "UPDATE melody_revisions SET user_modified = 1 WHERE rowid = 1",
+            None,
+        ),
+        ("no melody", "DELETE FROM melody_revisions", None),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("library.sqlite");
+        let db = LibraryDb::open(&path).unwrap();
+        for id in ["t0", "t1"] {
+            db.upsert_track(&sample_track(id, id)).unwrap();
+        }
+        let (stored, first) = db
+            .save_analysis("t1", &sample_analysis(48_000), None)
+            .unwrap();
+        // Before Plan 47 a melody could be saved as uncorrected by mistake.
+        let mut mistaken = first.clone();
+        mistaken.id = "later".into();
+        mistaken.notes.clear();
+        db.save_melody_revision("t1", &mistaken).unwrap();
+        // Another analysis is no help.
+        let mut other = sample_analysis(48_000);
+        other.notes.clear();
+        db.save_analysis("t0", &other, None).unwrap();
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE analyses SET result_json = '{' WHERE id = ?1",
+            [&stored.id],
+        )
+        .unwrap();
+        conn.execute_batch(damage).unwrap();
+        let notes = db.get_analysis_notes(&stored.id);
+        assert_eq!(notes.as_ref().ok(), expected, "{case}");
+        assert!(db.get_latest_analysis("t1").is_err(), "the rest is lost");
+    }
+}
+
+/// The same holds for an analysis that was asked about first (Plan 48).
+#[test]
+fn a_damaged_analysis_that_replaced_another_is_recovered_unless_corrections_were_kept() {
+    use ReanalysisPublishMode::{MergePreservingUserEdits, ReplaceAllWithAutomatic};
+    let found = sample_analysis(48_000).notes;
+    for (corrected, mode, recovered) in [
+        (false, MergePreservingUserEdits, true),
+        (true, MergePreservingUserEdits, false),
+        (true, ReplaceAllWithAutomatic, true),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("library.sqlite");
+        let db = LibraryDb::open(&path).unwrap();
+        db.upsert_track(&sample_track("t1", "One")).unwrap();
+        let mut nothing = sample_analysis(48_000);
+        nothing.notes.clear();
+        let (stored, rev) = db.save_analysis("t1", &nothing, None).unwrap();
+        if corrected {
+            let mut editor = MelodyEditor::new(rev.notes.clone(), rev.notes);
+            editor.insert_note(9.0, 9.5, 48_000, 60.0).unwrap();
+            let edited = editor.commit_revision(&stored.id, Some(rev.id), String::new());
+            db.save_melody_revision("t1", &edited).unwrap();
+        }
+        db.save_pending_reanalysis("t1", &sample_analysis(48_000), None, "")
+            .unwrap();
+        let (published, _) = db
+            .publish_pending_reanalysis("t1", mode, "")
+            .unwrap()
+            .unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE analyses SET result_json = '{'", [])
+            .unwrap();
+        let notes = db.get_analysis_notes(&published.id).ok();
+        assert_eq!(
+            notes,
+            recovered.then(|| found.clone()),
+            "{corrected} {mode:?}"
+        );
+    }
+}
+
 /// Only the last melody of an analysis shows what was removed from it, so damage to the
 /// ones before it loses nothing. One that is gone altogether may have (Plan 44).
 #[test]
 fn a_melody_that_is_not_needed_may_be_damaged() {
     let note = &sample_analysis(48_000).notes[0];
     let span = vec![(note.start_sec, note.end_sec)];
-    let sql = "UPDATE melody_revisions SET notes_json = '{' WHERE rowid = 1";
     let tmp = TempDir::new().unwrap();
     let path = tmp.path().join("library.sqlite");
     let db = LibraryDb::open(&path).unwrap();
     deleted_and_missed(&db, 1);
     let mut latest = db.get_latest_melody_revision("t1").unwrap().unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(conn.execute(sql, []).unwrap(), 1);
+    assert_eq!(conn.execute(DAMAGE_FIRST_MELODY, []).unwrap(), 1);
     assert_eq!(db.removed_before(&latest), (span, true));
 
     latest.parent_revision_id = Some("gone".into());
