@@ -13,7 +13,7 @@ This plan does not bring the lost knowledge back. Merging can still return a del
 
 ## Behaviour
 
-1. If something that is needed to tell what was deleted cannot be read, the app asks, and says that merging may bring deleted notes back. All three answers work.
+1. If something that is needed to tell what was deleted cannot be read, the app asks, and says that merging may bring deleted notes back. All three answers work. (Since [Plan 48](48-recover-damaged-analyses.md), the notes of an analysis can often be recovered.)
 2. `Replace All with New Automatic` ends this, as nothing before it matters any longer.
 3. So does `Keep My Edits + Merge New Regions` if the merged melody is the same as the new analysis. With other corrections, the app warns again at each new analysis until the singer takes a whole one.
 4. After `Cancel (Keep Existing)`, the next analysis is asked about again.
