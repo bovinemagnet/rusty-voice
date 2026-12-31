@@ -62,7 +62,7 @@ No UI journey was added. The controls are unchanged, and the journeys use the re
 - A melody that lost its removal before this plan, by merging an analysis that found nothing there with no other corrections, cannot be told from one that was replaced. It is not helped. One with other corrections is.
 - A note kept by a merge and deleted afterwards is not remembered if the analysis then in use has nothing there. A later analysis that finds it brings it back. (Fixed in [Plan 45](45-deleted-kept-notes.md).)
 - The other limitations of Plan 26 remain, and what they remove by mistake is now remembered for longer.
-- Each earlier analysis merged since the last whole one is read again for every review, on the UI thread. This has not been measured with a real song.
+- Each earlier analysis merged since the last whole one is read again for every review, on the UI thread. This has not been measured with a real song. (Measured on 31 December 2026 with a made-up song of 5 minutes, in an optimised build on an Apple M4 Pro: 7 ms with one analysis, 23 ms with three merged in a row, 77 ms with ten.)
 - Found while reading the code, and not changed here: if the latest saved melody or its analysis cannot be read when a new analysis finishes, that analysis is used without asking, and the corrections are no longer in use. (Fixed in [Plan 43](43-unreadable-melodies.md).)
 
 ## Commands

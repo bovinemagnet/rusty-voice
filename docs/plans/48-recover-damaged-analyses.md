@@ -1,6 +1,6 @@
 # Plan 48 — The notes of a damaged analysis are recovered where possible
 
-Status (31 December 2026): implemented on `fix/recover-damaged-analyses`, headless-tested only. Requirement: ANA-04. Depends on Plans 42, 43, 44 and 47.
+Status (31 December 2026): merged (PR #42), headless-tested only. Requirement: ANA-04. Depends on Plans 42, 43, 44 and 47.
 
 **Goal:** if an analysis cannot be read, the app still knows which notes it found, wherever the library holds them a second time.
 

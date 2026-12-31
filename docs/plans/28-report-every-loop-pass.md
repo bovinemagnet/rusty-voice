@@ -59,7 +59,8 @@ The replay stands in for the app. No test runs the real worker and the real app 
 
 ## Known limitations
 
-- If a loop is shorter than the wait for its last singing, a pass that ends during that wait is not reported. The wait is the calibrated delay plus the app's own, and at most 0.35 s. Without a calibrated delay, loops down to 50 ms lost nothing.
+- If a loop is shorter than the wait for its last singing, a pass that ends during that wait is not reported. The wait is the calibrated delay plus the app's own, and at most 0.35 s. Without a calibrated delay, loops down to 50 ms lost nothing. (Neither frontend can make a loop this short: see [Plan 49](49-loops-end-with-the-song.md).)
+- The last part of each pass, as long as that wait, is not scored. [Plan 49](49-loops-end-with-the-song.md) has the measurements.
 - Of several ends within one block of 512 samples (about 11 ms), only the first is reported.
 - When a loop is set while the song plays inside it, the rest of that first round counts as a pass, as before.
 
