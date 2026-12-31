@@ -42,6 +42,9 @@ pub struct MelodyEditor {
     redo_stack: Vec<Vec<NoteEvent>>,
     next_note_id: u64,
     dirty: bool,
+    /// How many edits could be undone when the singer took the whole analysis with a reset.
+    /// Undoing more than that undoes the reset (Plan 46).
+    reset_at: Option<usize>,
 }
 
 impl MelodyEditor {
@@ -62,6 +65,7 @@ impl MelodyEditor {
             redo_stack: Vec::new(),
             next_note_id: max_id + 1,
             dirty,
+            reset_at: None,
         }
     }
 
@@ -90,7 +94,15 @@ impl MelodyEditor {
         !self.redo_stack.is_empty()
     }
 
+    /// Whether the melody was made from the whole analysis, by a reset that still stands.
+    fn is_reset(&self) -> bool {
+        self.reset_at.is_some_and(|at| self.undo_stack.len() >= at)
+    }
+
     fn push_undo(&mut self) {
+        if !self.is_reset() {
+            self.reset_at = None;
+        }
         self.undo_stack.push(self.current_notes.clone());
         self.redo_stack.clear();
         self.dirty = true;
@@ -230,6 +242,7 @@ impl MelodyEditor {
         self.push_undo();
         self.current_notes = self.automatic_notes.clone();
         self.dirty = false;
+        self.reset_at.get_or_insert(self.undo_stack.len());
     }
 
     /// Replaces the whole melody with imported notes as one undoable edit (Plan 13).
@@ -303,7 +316,8 @@ impl MelodyEditor {
             .count()
     }
 
-    /// Produces a new `MelodyRevision` child snapshot ready for persistence.
+    /// Produces a new `MelodyRevision` child snapshot ready for persistence. After a reset it
+    /// has no parent, so that nothing removed before is remembered (Plan 46).
     #[must_use]
     pub fn commit_revision(
         &self,
@@ -314,7 +328,7 @@ impl MelodyEditor {
         MelodyRevision {
             id: Uuid::new_v4().to_string(),
             analysis_id: analysis_id.into(),
-            parent_revision_id,
+            parent_revision_id: parent_revision_id.filter(|_| !self.is_reset()),
             notes: self.current_notes.clone(),
             user_modified: self.current_notes != self.automatic_notes,
             created_at_utc: now_utc,
@@ -478,6 +492,43 @@ impl ReanalysisReview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A melody saved after a reset starts anew, unless the reset was undone (Plan 46).
+    #[test]
+    fn a_reset_melody_has_no_parent() {
+        let note = |id| {
+            let at = id as f64;
+            NoteEvent::new(id, at, at + 0.5, 100, 60.0, ConfidenceClass::Reliable, 0.9)
+        };
+        let parent = |ed: &MelodyEditor| {
+            let rev = ed.commit_revision("a", Some("before".into()), String::new());
+            rev.parent_revision_id
+        };
+        let kept = Some("before".to_string());
+        let mut ed = MelodyEditor::new(vec![note(1)], vec![note(1), note(2)]);
+        assert!(ed.delete_note(1));
+        assert_eq!(parent(&ed), kept);
+        ed.reset_to_automatic();
+        assert_eq!(parent(&ed), None);
+        // Later edits, and another reset, are made to the same whole analysis.
+        assert!(ed.move_note_pitch(1, 62.0));
+        assert_eq!(parent(&ed), None);
+        ed.reset_to_automatic();
+        assert!(ed.undo() && ed.undo());
+        assert_eq!(parent(&ed), None);
+        assert!(ed.undo());
+        assert_eq!(parent(&ed), kept);
+        assert!(ed.redo());
+        assert_eq!(parent(&ed), None);
+        // An edit in its place ends it for good.
+        assert!(ed.undo() && ed.delete_note(2));
+        assert_eq!(parent(&ed), kept);
+
+        // A reset that changes nothing could not be undone, so it does not count.
+        let mut ed = MelodyEditor::new(vec![note(1)], vec![note(1)]);
+        ed.reset_to_automatic();
+        assert_eq!(parent(&ed), kept);
+    }
 
     #[test]
     fn edit_undo_redo_reset_and_reanalysis_review() {
