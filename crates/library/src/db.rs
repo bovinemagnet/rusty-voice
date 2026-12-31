@@ -9,7 +9,8 @@ use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusty_voice_analysis::{
     AnalysisInputMode, AnalysisJob, AnalysisJobState, AnalysisMethod, AnalysisQualityState,
-    AnalysisResult, MelodyRevision, ReanalysisReview, removed_spans, separate_note_ids,
+    AnalysisResult, MelodyRevision, ReanalysisReview, is_correction, removed_spans,
+    separate_note_ids,
 };
 use rusty_voice_scoring::{
     Difficulty, NoteEvent, PhraseScoreSummary, RangeSummary, SingerProfile, VocalRange,
@@ -1052,6 +1053,9 @@ impl LibraryDb {
     /// analysis that finds nothing there does not show it, so it is worked out from the
     /// melodies that `rev` was made from (Plan 42). Also tells whether all that is needed for
     /// this could be read. If not, more may have been removed (Plan 44).
+    ///
+    /// Includes where the singer corrected a note that had been found. A merge keeps the
+    /// corrected note, and once `rev` lacks it, it has been removed too (Plan 45).
     #[must_use]
     pub fn removed_before(&self, rev: &MelodyRevision) -> (Vec<(f64, f64)>, bool) {
         // Back to the first melody made from this analysis, and the last one before it. The
@@ -1087,7 +1091,9 @@ impl LibraryDb {
         let (removed_before, known) = self.removed_before(&last_before);
         let known = known && auto_notes.is_ok();
         let auto_notes = auto_notes.unwrap_or_default();
-        let removed = removed_spans(&auto_notes, &removed_before, &last_before.notes);
+        let mut uncorrected = last_before.notes;
+        uncorrected.retain(|n| !is_correction(n));
+        let removed = removed_spans(&auto_notes, &removed_before, &uncorrected);
         (removed, known)
     }
 

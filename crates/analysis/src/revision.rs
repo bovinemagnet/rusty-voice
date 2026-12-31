@@ -352,6 +352,12 @@ pub fn separate_note_ids(notes: &mut [NoteEvent]) {
     }
 }
 
+/// Whether the singer changed, added or judged this note, so that a merge keeps it.
+#[must_use]
+pub fn is_correction(note: &NoteEvent) -> bool {
+    note.source != NoteSource::Automatic || note.excluded || note.user_approved
+}
+
 /// Where the analysis has a note and the melody made from it has none, which is what the
 /// singer removed, and what was `removed_before` that analysis and still has no note.
 /// Compared by time, as every analysis numbers its notes from 1.
@@ -427,7 +433,7 @@ impl ReanalysisReview {
         let user_edited: Vec<NoteEvent> = existing_revision
             .notes
             .iter()
-            .filter(|n| n.source != NoteSource::Automatic || n.excluded || n.user_approved)
+            .filter(|n| is_correction(n))
             .cloned()
             .collect();
 
