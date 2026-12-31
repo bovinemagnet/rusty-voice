@@ -26,6 +26,8 @@ Status (31 December 2026): implemented on `fix/score-the-end-of-each-pass`, test
 4. If the microphone is changed during the wait, the finished pass is reported without waiting longer.
 5. What is heard does not change. Seeking, stopping and changing the speed still discard what is on its way.
 
+**A wrap is no longer a flush of the microphone.** PRD section 7 asks to flush old buffers on a seek or a loop, and to ignore late results. For a loop, that threw away the end of the pass it was meant to protect, so late singing now goes to its own pass instead. PRA-01 still holds: no singing or score of one pass counts for the next. The one thing they share is the pitch window at the wrap: for about 0.02 s on each side it hears both, as at any change of note. Seeks still flush.
+
 ## Components
 
 - `crates/audio/src/engine.rs`, in the audio worker. When the end of a pass is heard, the timing model stays on the timeline of that pass. Frames up to the loop's end belong to it. The first frame past the end reports the pass, and moves the model to the next one. The mark on a sample now only tells what is older than the last flush.
@@ -48,6 +50,8 @@ Test seam: the simulated audio backend, which runs the real queues and callbacks
 - `timing_and_queues.rs`: `a_loop_pass_keeps_all_its_singing_however_late_it_arrives` (delays up to 0.5 s, a slower speed, a microphone at 44.1 kHz, buffers of 2,048 frames, devices without timestamps), `the_recording_of_a_loop_pass_ends_where_its_singing_does`, `a_new_microphone_does_not_hold_up_a_finished_pass`. The first two failed first, as intended. The third failed on the first version of the fix.
 - Added after the breakages below: `a_loop_shorter_than_the_delay_still_gives_whole_passes`, and `samples_from_before_a_seek_that_arrive_after_it_are_dropped`, which guards behaviour that was right before.
 
+The first of these is the loop's part of the seek and loop reset regression: it checks the note of every frame, on both sides of each wrap.
+
 Corrected contracts. The first two set the mark on the samples by hand, and expected it to decide the pass, which was the fault:
 
 - `mid_block_loop_boundary_emits_distinct_generation_events_and_splits_input_runs` lost its second half and the end of its name. Its first half, on the output callback, is unchanged.
@@ -65,8 +69,8 @@ Both were measured on the simulated device, and are not fixed here.
 
 ## Known limitations
 
-- If the wait for the last singing is longer than the loop, only about every second pass is reported, and those are whole. This needs a delay of about 0.35 s for a loop of 0.4 s. Before, all were reported, with nothing left in them to score.
-- With a negative manual offset and no measured delay, the start of each pass can still be missed, as it was before: 0.05 s with -50 ms, and 0.15 s with -150 ms.
+- If the wait for the last singing is longer than the loop, only about every second pass is reported. Those are whole. The singing of the pass between is placed before the start of the loop, where it does not count. This needs a delay of about 0.35 s for a loop of 0.4 s. Before, all were reported, with nothing left in them to score.
+- With a negative manual offset and no measured delay, the start of each pass is still missed, as it was before: 0.05 s with -50 ms, and 0.15 s with -150 ms. A few frames are then placed past the end of the loop, where they do not count.
 - Passes saved by earlier versions keep their scores, which leave out the end.
 
 ## Commands

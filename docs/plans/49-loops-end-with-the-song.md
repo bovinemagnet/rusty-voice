@@ -47,7 +47,7 @@ Of 12 breakages made on purpose, 11 were caught. The other one removed a check f
 
 ## Found on the way
 
-This plan began as a look at loops shorter than 0.35 s, which Plan 28 lists as a limitation. Neither frontend can make one: a dragged loop is at least 0.4 s long, `Retry` gives at least 0.5 s, and a slower speed makes a loop last longer. On a simulated device, every pass of a loop of 0.4 s was reported with buffers of up to 1,024 frames, whatever the delay. With 2,048 frames and a delay of 340 ms or more, some were not. That is left as it is.
+This plan began as a look at loops shorter than 0.35 s, which Plan 28 lists as a limitation. Neither frontend can make one: a dragged loop is at least 0.4 s long, `Retry` gives at least 0.5 s, and a slower speed makes a loop last longer. On a simulated device, every pass of a loop of 0.4 s was reported with buffers of up to 1,024 frames, whatever the delay. With 2,048 frames and a delay of 340 ms or more, some were not. That is left as it is. [Plan 50](50-score-the-end-of-each-pass.md) changed both this and the next paragraph: see its table and limitations.
 
 A reported pass is not always saved, though. A pass is only kept in the history with more than 0.25 s of singing to score. With a delay of 100 ms, a loop of 0.4 s keeps 0.23 s of each pass after the first, because of the next fault.
 
