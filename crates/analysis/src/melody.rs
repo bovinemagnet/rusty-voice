@@ -623,6 +623,10 @@ fn drop_frames_before_phrases(
                 ambiguous[idx] = false;
                 idx += 1;
             }
+            // A blip dropped whole is still part of the rest.
+            if contour.get(idx).is_none_or(|frame| frame.midi.is_none()) {
+                continue;
+            }
         }
         rest = 0;
         idx += 1;
@@ -923,8 +927,8 @@ mod tests {
     }
 
     /// Frames left with a pitch, of 60 that are 10 ms apart. Each has a pitch unless
-    /// `unpitched` holds it, and the sound is at `level` of the time in ms.
-    fn frames_kept(unpitched: std::ops::Range<usize>, level: impl Fn(usize) -> f32) -> Vec<usize> {
+    /// it is in a `rest`, and the sound is at `level` of the time in ms.
+    fn frames_kept(rest: impl Fn(usize) -> bool, level: impl Fn(usize) -> f32) -> Vec<usize> {
         let hop = 480;
         let mono: Vec<f32> = (0..70 * hop).map(|i| level(i / 48)).collect();
         let mut contour: Vec<PitchFrame> = (0..60)
@@ -932,8 +936,8 @@ mod tests {
                 time_sec: i as f64 * 0.01,
                 frame_index: (i * hop) as i64,
                 sample_rate_hz: 48_000,
-                freq_hz: (!unpitched.contains(&i)).then_some(220.0),
-                midi: (!unpitched.contains(&i)).then_some(57.0),
+                freq_hz: (!rest(i)).then_some(220.0),
+                midi: (!rest(i)).then_some(57.0),
                 voicing: 0.9,
                 confidence: 0.9,
                 clipped: false,
@@ -952,17 +956,20 @@ mod tests {
     fn only_quiet_frames_at_the_start_of_a_phrase_are_dropped() {
         // A phrase after a rest: pitched from 200 ms, but heard from 230 ms.
         let heard_at = |ms: usize, quiet: f32| move |t: usize| if t < ms { quiet } else { 0.4 };
-        assert_eq!(frames_kept(0..20, heard_at(230, 0.0))[0], 24);
+        assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.0))[0], 24);
         // The song may begin with one: at most half a window is dropped.
-        assert_eq!(frames_kept(0..0, heard_at(70, 0.0))[0], 4);
+        assert_eq!(frames_kept(|_| false, heard_at(70, 0.0))[0], 4);
         // A backing within 12 dB of the phrase does not say when it starts.
-        assert_eq!(frames_kept(0..20, heard_at(230, 0.15))[0], 20);
-        assert_eq!(frames_kept(0..20, heard_at(230, 0.05))[0], 24);
+        assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.15))[0], 20);
+        assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.05))[0], 24);
         // A gap short enough to bridge is inside a note, and is not made longer.
-        let bridged = frames_kept(20..24, heard_at(270, 0.0));
+        let bridged = frames_kept(|i| (20..24).contains(&i), heard_at(270, 0.0));
         assert!(bridged.contains(&24), "{bridged:?}");
+        // A blip that is dropped is part of the rest before the phrase.
+        let blip = frames_kept(|i| i < 20 || i == 22 || i == 23, heard_at(270, 0.0));
+        assert_eq!(blip[0], 28);
         // A phrase that swells slowly keeps its soft start.
-        let swell = frames_kept(0..20, |t| t.saturating_sub(190) as f32 * 0.001);
+        let swell = frames_kept(|i| i < 20, |t| t.saturating_sub(190) as f32 * 0.001);
         assert!(swell[0] <= 24, "{swell:?}");
     }
 
