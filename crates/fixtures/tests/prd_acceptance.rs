@@ -653,6 +653,66 @@ fn delayed_capture_replay_reports_late_entries() {
     }
 }
 
+/// The song is analysed here, as the analysis sets when its notes start. At half
+/// speed an error there counts twice, and `Advanced` allows 50 ms.
+#[test]
+fn an_entry_on_time_reads_on_time_against_an_analysed_song_at_half_speed() {
+    let (sr, speed, start_sec) = (48_000_u32, 0.5, 1.0);
+    let place = |tone: &[f32], at_sec: f64, length_sec: f64| {
+        let mut pcm = vec![0.0_f32; (length_sec * f64::from(sr)) as usize];
+        let at = (at_sec * f64::from(sr)).round() as usize;
+        pcm[at..at + tone.len()].copy_from_slice(tone);
+        pcm
+    };
+    let signature = DeviceRouteSignature {
+        input_device_id: "usb-mic".into(),
+        input_channel: 0,
+        output_device_id: "wired-hp".into(),
+        input_sample_rate_hz: sr,
+        output_sample_rate_hz: sr,
+        input_buffer_frames: Some(256),
+        output_buffer_frames: Some(256),
+        route_description: "wired".into(),
+    };
+    let mut timing = DeviceTimingModel::new(signature, LatencyComponents::default());
+    timing.set_playback_speed(speed);
+    timing.set_anchor(0, 0.0);
+
+    for hz in [147.0, 440.0] {
+        // A voice in the middle, with hiss at the sides.
+        let mut noise = 7_u32;
+        let mut hiss = || {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            0.1 * ((noise >> 16) as f32 / 65_536.0 - 0.5)
+        };
+        let voice = synth_vocal_tone(hz, 1.0, sr, 0.45, 0.0);
+        let song: Vec<f32> = place(&voice, start_sec, 2.5)
+            .iter()
+            .flat_map(|&v| [v + hiss(), v + hiss()])
+            .collect();
+        let (analysis, _) =
+            SongAnalyzer::default().analyze_stereo(&song, sr, AnalysisInputMode::FullMix, |_| {});
+
+        let sung = synth_vocal_tone(hz, 1.0 / speed, sr, 0.45, 0.0);
+        let singing = place(&sung, start_sec / speed, 2.5 / speed);
+        let samples = replay_simulated_capture(&singing, sr, sr, 0.0, &timing);
+        let entry = &score_onsets(
+            &analysis.notes,
+            &samples,
+            OnsetConfig {
+                difficulty: Difficulty::Advanced,
+                semitone_shift: 0,
+                playback_speed: speed,
+                calibrated: true,
+                phrase_window_sec: None,
+            },
+        )
+        .expect("the analysed phrase has an entry")
+        .entries[0];
+        assert_eq!(entry.verdict, OnsetVerdict::OnTime, "{hz} Hz: {entry:?}");
+    }
+}
+
 #[test]
 fn entry_after_short_rest_is_judged_in_replay() {
     // A 200 ms rest after a phrase sung to its end: the tracker's voicing tail
