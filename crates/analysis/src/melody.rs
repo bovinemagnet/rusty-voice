@@ -606,7 +606,7 @@ fn drop_frames_before_phrases(
         }
         if rest > longest_bridge {
             // At most half a window, as the first one held some of the phrase.
-            let last = (idx + MIX_WINDOW / 2 / hop).min(contour.len());
+            let last = (idx + (MIX_WINDOW / 2).div_ceil(hop)).min(contour.len());
             while idx < last && contour[idx].midi.is_some() {
                 let centre = contour[idx].frame_index as usize;
                 let reached = (centre..centre + MIX_WINDOW)
@@ -888,10 +888,10 @@ mod tests {
     /// below the level at which the analysis finds pitches in the hiss itself.
     #[test]
     fn a_phrase_after_a_rest_does_not_start_before_the_voice() {
-        let sr = 48_000_u32;
-        for (mode, hiss_level) in [
-            (AnalysisInputMode::FullMix, 0.02),
-            (AnalysisInputMode::IsolatedVocal, 0.002),
+        for (mode, sr, hiss_level) in [
+            (AnalysisInputMode::FullMix, 44_100_u32, 0.04),
+            (AnalysisInputMode::FullMix, 48_000, 0.02),
+            (AnalysisInputMode::IsolatedVocal, 48_000, 0.002),
         ] {
             for freq_hz in [220.0, 440.0, 880.0] {
                 for at in [1.5, 1.503, 1.506] {
@@ -918,8 +918,8 @@ mod tests {
                         .expect("the phrase is found");
                     let off_ms = (note.start_sec - at) * 1_000.0;
                     assert!(
-                        (-10.0..=12.0).contains(&off_ms),
-                        "{mode:?}, {freq_hz} Hz at {at} s: starts {off_ms:+.1} ms from the voice"
+                        (-8.0..=12.0).contains(&off_ms),
+                        "{mode:?} at {sr}, {freq_hz} Hz at {at} s: starts {off_ms:+.1} ms from the voice"
                     );
                 }
             }
@@ -958,7 +958,7 @@ mod tests {
         let heard_at = |ms: usize, quiet: f32| move |t: usize| if t < ms { quiet } else { 0.4 };
         assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.0))[0], 24);
         // The song may begin with one: at most half a window is dropped.
-        assert_eq!(frames_kept(|_| false, heard_at(70, 0.0))[0], 4);
+        assert_eq!(frames_kept(|_| false, heard_at(70, 0.0))[0], 5);
         // A backing within 12 dB of the phrase does not say when it starts.
         assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.15))[0], 20);
         assert_eq!(frames_kept(|i| i < 20, heard_at(230, 0.05))[0], 24);
