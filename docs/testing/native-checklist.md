@@ -166,7 +166,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.9 | Let a song play to its end, then turn on `Loop A–B` and click `Play` | The last 8 s are looped |
 | 8.10 | With takes recorded, sing a loop whose last note is held to its end, twice round. Play the takes | The last note counts in both scores, and is heard to its end in both takes |
 | 8.11 | At full speed and without a loop, with takes recorded, sing a song to its end, and hold its last note. Look at the history, and play the take | The button shows `Pause` until the song has ended. The pass is in the history, its last note counts, and the take holds it to its end |
-| 8.12 | After calibrating, leave the microphone at the speaker, and play a song whose voice is alone. Look at where the pitch line changes from note to note | It changes where the notes do, and not before them |
+| 8.12 | After calibrating, leave the microphone at the speaker, and play a song with clear entries in `Sing Along`, on `Standard`. Write down the median of the timing line | The entries are on time. The median is a little late, by up to about 50 ms, and not early |
 
 ## 9. Deleting everything (Plans 39 and 40)
 

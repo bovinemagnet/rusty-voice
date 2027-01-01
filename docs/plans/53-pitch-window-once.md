@@ -11,20 +11,29 @@ Status (1 January 2027): implemented on `fix/live-pitch-time`, tested with a sim
 
 ## Effect on entries
 
-This matters most, as it changes what singers are told. Measured with a voice that enters exactly on a note, averaged over the 10 ms between frames, at five pitches from 98 to 880 Hz, at 44.1 and 48 kHz:
+This matters most, as it changes what singers are told. Measured with a voice that enters exactly on a note, averaged over the 10 ms between frames, at five pitches from 98 to 880 Hz, at 44.1 and 48 kHz, at full speed:
 
 | | Before | Now |
 | --- | --- | --- |
 | Change of note, against when it was sung | 14 to 19 ms early | 4 to 7 ms late |
 | Entry, against when it was sung | 22 ms early to 4 ms late | 1 to 25 ms late |
-| Entry, against the same note as found by the analysis of a song | 14 ms early to 16 ms late | 9 to 38 ms late |
 
-An entry on time now reads about 21 ms later than before. The tolerance is 120, 80 or 50 ms, by difficulty. The fault had hidden two others, which are not fixed here, as no honest correction can be read from these tones:
+On-time entries against a mixed song, as judged by the scoring code. Fifty at each speed:
+
+| Speed | Before | Now | Read as late on `Advanced` now |
+| --- | --- | --- | --- |
+| 100% | 18 ms early to 29 ms late | 4 to 52 ms late | 2 of 50 |
+| 70% | 18 ms early to 34 ms late | 3 to 57 ms late | 5 of 50 |
+| 50% | 35 ms early to 47 ms late | 14 ms early to 70 ms late | 20 of 50 |
+
+Before, none was misjudged at any level. Now none is on `Beginner` or `Standard`, whose tolerances are 120 and 80 ms. On `Advanced`, with 50 ms, some are. It is worse at slow speeds, as the early start of an analysed note is in song time, and counts for more when the song is slowed.
+
+An entry on time now reads about 21 ms later than before. The fault had hidden two others, which are not fixed here, as no honest correction can be read from these tones:
 
 - The analysis mostly starts its notes early, by up to 20 ms.
 - The live tracker hears a low voice late, by about 25 ms at 98 Hz.
 
-Both need their own look, and real voices. The tones here fade in over 25 ms, which is part of these numbers.
+Both need their own look soon, and real voices. The tones here fade in over 25 ms, which is part of these numbers.
 
 ## Components
 
@@ -60,9 +69,11 @@ The code was then broken on purpose in 4 ways: frames that carry the start or th
 
 - **A note change is still heard about 6 ms late.** The detector reads only the first part of its window: about 1,430 of 2,048 samples for 267 Hz at 48 kHz. So what it hears is centred before the centre of the window, by 3 to 8 ms, depending on the pitch.
 - The two faults of entries, above.
+- In a song whose voice is alone, steady made-up tones of 98 to 220 Hz were marked as ambiguous by the analysis, and so were not judged. Whether this happens to real voices is not known.
 
 ## Known limitations
 
+- On `Advanced`, some entries on time read as late against an analysed song, as shown above. Notes from a MIDI file, or moved by hand, do not start early, and are affected less.
 - A manual offset that was set by ear to make up for this fault is now off by about 21 ms. A measured calibration is not affected.
 - Saved attempts keep their scores, and saved recordings keep their length. The timing of an older attempt reads about 21 ms earlier than the same singing would now.
 
