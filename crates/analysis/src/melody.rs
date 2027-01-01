@@ -922,6 +922,50 @@ mod tests {
         }
     }
 
+    /// Frames left with a pitch, of 60 that are 10 ms apart. Each has a pitch unless
+    /// `unpitched` holds it, and the sound is at `level` of the time in ms.
+    fn frames_kept(unpitched: std::ops::Range<usize>, level: impl Fn(usize) -> f32) -> Vec<usize> {
+        let hop = 480;
+        let mono: Vec<f32> = (0..70 * hop).map(|i| level(i / 48)).collect();
+        let mut contour: Vec<PitchFrame> = (0..60)
+            .map(|i| PitchFrame {
+                time_sec: i as f64 * 0.01,
+                frame_index: (i * hop) as i64,
+                sample_rate_hz: 48_000,
+                freq_hz: (!unpitched.contains(&i)).then_some(220.0),
+                midi: (!unpitched.contains(&i)).then_some(57.0),
+                voicing: 0.9,
+                confidence: 0.9,
+                clipped: false,
+            })
+            .collect();
+        let mut ambiguous = vec![true; 60];
+        drop_frames_before_phrases(&mut contour, &mut ambiguous, &mono, 0.045);
+        let kept: Vec<usize> = (0..60).filter(|&i| contour[i].midi.is_some()).collect();
+        for &i in &kept {
+            assert!(ambiguous[i], "frame {i} keeps its mark");
+        }
+        kept
+    }
+
+    #[test]
+    fn only_quiet_frames_at_the_start_of_a_phrase_are_dropped() {
+        // A phrase after a rest: pitched from 200 ms, but heard from 230 ms.
+        let heard_at = |ms: usize, quiet: f32| move |t: usize| if t < ms { quiet } else { 0.4 };
+        assert_eq!(frames_kept(0..20, heard_at(230, 0.0))[0], 24);
+        // The song may begin with one: at most half a window is dropped.
+        assert_eq!(frames_kept(0..0, heard_at(70, 0.0))[0], 4);
+        // A backing within 12 dB of the phrase does not say when it starts.
+        assert_eq!(frames_kept(0..20, heard_at(230, 0.15))[0], 20);
+        assert_eq!(frames_kept(0..20, heard_at(230, 0.05))[0], 24);
+        // A gap short enough to bridge is inside a note, and is not made longer.
+        let bridged = frames_kept(20..24, heard_at(270, 0.0));
+        assert!(bridged.contains(&24), "{bridged:?}");
+        // A phrase that swells slowly keeps its soft start.
+        let swell = frames_kept(0..20, |t| t.saturating_sub(190) as f32 * 0.001);
+        assert!(swell[0] <= 24, "{swell:?}");
+    }
+
     #[test]
     fn instrumental_intro_creates_no_scored_targets_and_panned_solo_creates_rest() {
         // PRD ANA-02 & Section 9:
