@@ -1,6 +1,6 @@
 # Plan 52 — No test opens the real app
 
-Status (1 January 2027): implemented on `fix/test-opens-the-real-app`. Requirements: none of the PRD's directly; the rule in `AGENTS.md` that tests run without windows or personal files. Depends on Plan 5.
+Status (1 January 2027): merged (PR #46). Requirements: none of the PRD's directly; the rule in `AGENTS.md` that tests run without windows or personal files. Depends on Plan 5.
 
 **Goal:** no test can open the app on the real library, whatever was built before it.
 

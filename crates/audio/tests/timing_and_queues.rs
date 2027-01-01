@@ -392,7 +392,6 @@ fn mixed_rate_monitoring_resamples_and_latency_components_propagate_once() {
     assert!((model.components.decoder_padding_sec - 576.0 / 48_000.0).abs() < 1e-9);
     assert!(model.components.resampler_delay_sec > 0.0);
     assert!(model.components.pitch_shifter_delay_sec > 0.0);
-    assert!(model.components.analysis_window_center_sec > 0.0);
 
     // Push 480 samples at 48 kHz (10 ms) -> resampled monitor at 44.1 kHz produces ~441 frames.
     let cap_in = sine(440.0, in_sr, 0, 480);
@@ -2023,6 +2022,19 @@ fn a_loop_pass_keeps_all_its_singing_however_late_it_arrives() {
                 let gap = pair[1].song_sec - pair[0].song_sec;
                 assert!((gap - step).abs() < 0.004, "{name}: {pair:?}");
             }
+            // Without timestamps, the blocks are only known to the nearest one.
+            if singer.timestamps {
+                let heard = || {
+                    let pitched = |p: &rusty_voice_audio::LivePitchPoint| {
+                        Some((p.song_sec, p.estimate.freq_hz? > 275.0))
+                    };
+                    pass.pitch.iter().filter_map(pitched)
+                };
+                let (last_low, _) = heard().rfind(|(sec, high)| *sec < 2.5 && !high).unwrap();
+                let (first_high, _) = heard().find(|(sec, high)| *sec > 1.5 && *high).unwrap();
+                let change = (last_low + first_high) / 2.0;
+                assert!((change - 2.0).abs() < 0.010, "{name}: changed at {change}");
+            }
             // Between the notes the window hears both.
             for p in &pass.pitch {
                 let sung = singer.note_at(p.song_sec);
@@ -2056,11 +2068,11 @@ fn the_recording_of_a_loop_pass_ends_where_its_singing_does() {
                 assert_eq!(*start, next, "{name}: pass {i}");
                 next += samples.len() as i64;
             }
-            // Where a pitch frame of the next pass may start.
+            // When the end of the pass was sung. Blocks are not split, which costs a little.
             let start = block as i64 + (delay_sec * 48_000.0) as i64;
             let end = start + (i + 1) as i64 * 96_000;
             assert!(
-                (next - end).abs() < 2_048,
+                (next - end).abs() < 200,
                 "{name}: pass {i} ends at {next}, not {end}"
             );
         }
@@ -2104,8 +2116,8 @@ fn a_new_microphone_does_not_hold_up_a_finished_pass() {
         replay.play(&ctrl, &mut core, 4_800);
         assert_eq!(replay.passes.len(), 1, "reported within 0.1 s");
         replay.play(&ctrl, &mut core, 14_400);
-        // The delay, and twice half a window of 2,048 samples.
-        let expected = replay.position_sec - 0.2 - 2_048.0 / 48_000.0;
+        // The delay, and half a window of 2,048 samples.
+        let expected = replay.position_sec - 0.2 - 1_024.0 / 48_000.0;
         let error = (replay.sung_sec - expected).abs();
         assert!(error < 0.015, "sung {}, not {expected}", replay.sung_sec);
         replay.play(&ctrl, &mut core, 2 * 48_000);
@@ -2305,7 +2317,7 @@ fn a_song_is_scored_to_its_end_however_late_the_singing_arrives() {
             // The recording ends with the singing too, and not later.
             let sung = song.end_frame + (late_sec * 48_000.0) as i64;
             let missing = sung - song.take_frames as i64;
-            assert!(missing.abs() < 2_100, "{name}: {missing} samples missing");
+            assert!(missing.abs() < 200, "{name}: {missing} samples missing");
         }
     }
 }

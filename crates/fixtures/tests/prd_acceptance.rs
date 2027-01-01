@@ -15,7 +15,6 @@ use rusty_voice_library::{
     StemCache, TrackAnalysisStatus, compute_file_sha256, decode_audio_file, filter_and_sort_tracks,
     import_paths, rescan_library,
 };
-use rusty_voice_pitch::YinConfig;
 use rusty_voice_scoring::{
     AttemptFault, ConfidenceClass, Difficulty, NoteEvent, OnsetConfig, OnsetVerdict, ScoringConfig,
     SingerProfile, VocalRange, cents_error, compute_fit_summary, compute_range_summary,
@@ -147,14 +146,7 @@ fn aud_03_and_pra_01_calibrated_end_to_end_replay_and_loop_generation_isolation(
         .unwrap()
         .expect("saved calibration");
 
-    let mut timing = DeviceTimingModel::new(
-        sig.clone(),
-        LatencyComponents {
-            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
-                .window_center_delay_sec(),
-            ..Default::default()
-        },
-    );
+    let mut timing = DeviceTimingModel::new(sig.clone(), LatencyComponents::default());
     assert!(timing.apply_saved_calibration(
         &loaded_cal.signature,
         loaded_cal.measured_offset_sec,
@@ -431,14 +423,7 @@ fn cross_crate_replay_with_drift_non_vocal_spans_and_separate_loop_generations()
         output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
-    let mut timing = DeviceTimingModel::new(
-        sig.clone(),
-        LatencyComponents {
-            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
-                .window_center_delay_sec(),
-            ..Default::default()
-        },
-    );
+    let mut timing = DeviceTimingModel::new(sig.clone(), LatencyComponents::default());
     assert!(timing.apply_saved_calibration(&sig, 0.045, 0.0));
     timing.set_anchor(0, 0.0);
 
@@ -507,14 +492,7 @@ fn slowed_replay_scores_sung_target_at_seventy_percent() {
         output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
-    let mut timing = DeviceTimingModel::new(
-        sig.clone(),
-        LatencyComponents {
-            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
-                .window_center_delay_sec(),
-            ..Default::default()
-        },
-    );
+    let mut timing = DeviceTimingModel::new(sig.clone(), LatencyComponents::default());
     assert!(timing.apply_saved_calibration(&sig, delay_sec, 0.0));
     timing.set_playback_speed(speed);
     timing.set_anchor(0, 0.0);
@@ -592,14 +570,7 @@ fn replay_entries(
         output_buffer_frames: Some(256),
         route_description: "wired".into(),
     };
-    let mut timing = DeviceTimingModel::new(
-        sig.clone(),
-        LatencyComponents {
-            analysis_window_center_sec: YinConfig::for_sample_rate(cap_sr)
-                .window_center_delay_sec(),
-            ..Default::default()
-        },
-    );
+    let mut timing = DeviceTimingModel::new(sig.clone(), LatencyComponents::default());
     assert!(timing.apply_saved_calibration(&sig, delay_sec, 0.0));
     timing.set_playback_speed(speed);
     timing.set_anchor(0, 0.0);
