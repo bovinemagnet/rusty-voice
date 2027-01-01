@@ -54,7 +54,7 @@ fn run_offline_smoke_check(data_dir: PathBuf) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mode = match parse_cli_args(&args, cfg!(feature = "ui-test")) {
+    let mode = match parse_cli_args(&args, cfg!(feature = "ui-test"), cfg!(feature = "gpui")) {
         Ok(mode) => mode,
         Err(e) => {
             eprintln!("{e}");
@@ -127,10 +127,7 @@ fn main() -> ExitCode {
                 #[cfg(not(all(feature = "gpui", feature = "ui-test")))]
                 {
                     let _ = data_dir;
-                    eprintln!(
-                        "GPUI native UI testing requires both the gpui and ui-test build features (rebuild with --features \"gpui,ui-test\")."
-                    );
-                    ExitCode::from(2)
+                    unreachable!("refused by parse_cli_args")
                 }
             }
         },
@@ -174,10 +171,7 @@ fn main() -> ExitCode {
                 }
                 #[cfg(not(feature = "gpui"))]
                 {
-                    eprintln!(
-                        "GPUI frontend is not enabled in this build. Rebuild with: cargo run -p rusty-voice-desktop --features gpui -- --gpui"
-                    );
-                    ExitCode::from(2)
+                    unreachable!("refused by parse_cli_args")
                 }
             }
         },
