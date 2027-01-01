@@ -14,7 +14,7 @@ Neither is corrected with a fixed offset. Over a loud backing, phrases did not s
 ## Behaviour
 
 1. At the start of a phrase, a frame has a pitch only once the sound has reached its centre: once the 10 ms before it are at least a quarter as loud (12 dB below) as the sound soon gets.
-2. This looks only at frames after a rest too long to bridge, and drops at most half a window. Notes inside a phrase are not split or moved.
+2. This looks only at frames after a rest too long to bridge, and drops at most half a window. A short blip that is dropped whole counts as part of the rest. Notes inside a phrase are not split or moved.
 3. Where the backing is within 12 dB of the voice, nothing is dropped.
 4. The pitch detector compares samples around the centre of its window, for every pitch. The analysis uses the same detector.
 5. The analysis is now `melody-v2`. **Songs analysed before are marked "earlier analysis"**, and keep their early starts until `Analyse Again` is clicked. Corrected melodies are asked about first, as before ([Plan 20](20-outdated-analyses.md)).
@@ -59,7 +59,7 @@ Test seams: made-up sound, and `replay_simulated_capture`, which runs the live t
 - `crates/fixtures/tests/prd_acceptance.rs`: `an_entry_on_time_reads_on_time_against_an_analysed_song_at_half_speed`. It was written after the code, and seen to fail with the old code put back.
 - `segmentation_settings_belong_to_the_algorithm_version` now expects `melody-v2`.
 
-The code was then broken on purpose in 10 ways. All are caught.
+The code was then broken on purpose in 10 ways. All are caught. Reading it again found one more fault, which was fixed with its own failing check: after a blip was dropped whole, the phrase just after it was left early.
 
 ## Found on the way
 
