@@ -43,6 +43,9 @@ const PHRASE_START_LEVEL: f32 = 0.25;
 /// How far a sound may be from repeating itself, as a YIN threshold, and still be
 /// two voices at once. Hiss and breath are further from it.
 const TWO_VOICES_THRESHOLD: f32 = 0.65;
+/// How strong the fundamental of one voice is at least, against its strongest
+/// harmonic: a twentieth, or 26 dB below.
+const FUNDAMENTAL_LEVEL: f32 = 0.05;
 /// Analysis algorithm version used for cache invalidation.
 pub const ANALYSIS_ALGORITHM_VERSION: &str = "melody-v3";
 
@@ -388,7 +391,10 @@ impl SongAnalyzer {
                 let cands = extract_harmonic_candidates(&fft_buf, sample_rate_hz, win);
                 if cands.len() >= 2
                     && cands[1].score >= cands[0].score * 0.68
-                    && (freq_hz.is_some() || two_voices_detector.detect(slice).freq_hz.is_some())
+                    && match freq_hz {
+                        Some(f0_hz) => !has_fundamental(&fft_buf, sample_rate_hz, f0_hz),
+                        None => two_voices_detector.detect(slice).freq_hz.is_some(),
+                    }
                 {
                     // Two strong competing pitches (e.g. harmony / duet): mark ambiguous!
                     is_ambig = true;
@@ -641,6 +647,20 @@ fn drop_frames_before_phrases(
         rest = 0;
         idx += 1;
     }
+}
+
+/// Whether a sound that repeats at `f0_hz` has a tone of that pitch, as one voice has.
+///
+/// Two voices in harmony repeat together at a lower pitch, which neither sings.
+fn has_fundamental(spectrum: &[Complex<f32>], sample_rate_hz: u32, f0_hz: f64) -> bool {
+    let bin_hz = f64::from(sample_rate_hz) / spectrum.len() as f64;
+    // Only the nearest bin: at 60 Hz the next harmonic reaches the one after it.
+    let level = |harmonic: u32| {
+        let bin = (f0_hz * f64::from(harmonic) / bin_hz).round() as usize;
+        spectrum[bin.min(spectrum.len() / 2)].norm()
+    };
+    let strongest = (1..=10).map(level).fold(0.0, f32::max);
+    level(1) >= FUNDAMENTAL_LEVEL * strongest
 }
 
 /// Checks whether a candidate fundamental frequency's harmonic energy distribution
@@ -1080,6 +1100,66 @@ mod tests {
         );
         assert!((v1.unwrap().midi_center - 57.0).abs() < 0.5);
         assert!((v2.unwrap().midi_center - 60.0).abs() < 0.5);
+    }
+
+    /// Notes found in a short isolated recording of a sound, with and without hiss.
+    fn notes_sung(sr: u32, sound: impl Fn(f64) -> f32) -> [Vec<NoteEvent>; 2] {
+        [0.0, 0.05].map(|hiss_level| {
+            let mut noise = 7_u32;
+            let stereo: Vec<f32> = (0..3 * sr / 5)
+                .flat_map(|i| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let hiss = (noise >> 16) as f32 / 65_536.0 - 0.5;
+                    [0.4 * sound(f64::from(i) / f64::from(sr)) + hiss_level * hiss; 2]
+                })
+                .collect();
+            let mode = AnalysisInputMode::IsolatedVocal;
+            let (result, _) = SongAnalyzer::default().analyze_stereo(&stereo, sr, mode, |_| {});
+            result.notes
+        })
+    }
+
+    /// Harmonics of one low voice can look like a second voice. They are not one.
+    #[test]
+    fn a_single_voice_is_reliable_however_low_it_is() {
+        for sr in [44_100_u32, 48_000] {
+            for hz in [87.3, 110.0, 147.0, 196.0, 262.0, 330.0] {
+                // As loud as its overtones, and 15 dB below the strongest of them.
+                for cut in [0.0, 0.5] {
+                    let found = notes_sung(sr, |t| {
+                        synth_voice_sample(hz, t) - (cut * (2.0 * PI * hz * t).sin()) as f32
+                    });
+                    for notes in found {
+                        assert!(
+                            notes.len() == 1 && notes[0].confidence == ConfidenceClass::Reliable,
+                            "{hz} Hz at {sr}, fundamental cut by {cut}: {notes:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two voices often repeat together at a pitch that neither of them sings.
+    #[test]
+    fn two_voices_are_ambiguous_at_every_interval() {
+        for sr in [44_100_u32, 48_000] {
+            for hz in [110.0, 196.0, 262.0, 440.0] {
+                for semitones in [3.0, 4.0, 5.0, 7.0, 8.0, 9.0] {
+                    let upper_hz = hz * 2.0_f64.powf(semitones / 12.0);
+                    let found = notes_sung(sr, |t| {
+                        0.5 * (synth_voice_sample(hz, t) + synth_voice_sample(upper_hz, t))
+                    });
+                    for notes in found {
+                        let unsure = |n: &NoteEvent| n.confidence == ConfidenceClass::Ambiguous;
+                        assert!(
+                            !notes.is_empty() && notes.iter().all(unsure),
+                            "{hz} Hz and {semitones} semitones up at {sr}: {notes:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
