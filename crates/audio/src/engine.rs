@@ -484,8 +484,6 @@ fn rebuild_timing_model<O, I>(
         decoder_padding_sec: transport.decoder_padding_sec(),
         separation_alignment_sec: 0.0,
         resampler_delay_sec: transport.resampler_delay_sec(o.sample_rate_hz),
-        analysis_window_center_sec: rusty_voice_pitch::YinConfig::for_sample_rate(in_sr)
-            .window_center_delay_sec(),
         pitch_shifter_delay_sec: transport.pitch_shifter_delay_sec(o.sample_rate_hz),
     };
     let mut model = DeviceTimingModel::new(sig, components);

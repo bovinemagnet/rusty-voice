@@ -49,12 +49,6 @@ impl YinConfig {
             rms_gate: DEFAULT_RMS_GATE,
         }
     }
-
-    /// Half the analysis window in seconds (centre-of-window delay).
-    #[must_use]
-    pub fn window_center_delay_sec(&self) -> f64 {
-        (self.window_size as f64 * 0.5) / f64::from(self.sample_rate_hz)
-    }
 }
 
 /// Result of pitch estimation on one audio analysis frame.

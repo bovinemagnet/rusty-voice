@@ -19,12 +19,13 @@ pub struct DeviceRouteSignature {
 }
 
 /// Explicit algorithmic latency components accounted for exactly once (Section 7.3).
+/// The centre of the pitch window is not one of them: the tracker already gives each pitch
+/// frame the time of its centre (Plan 53).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct LatencyComponents {
     pub decoder_padding_sec: f64,
     pub separation_alignment_sec: f64,
     pub resampler_delay_sec: f64,
-    pub analysis_window_center_sec: f64,
     pub pitch_shifter_delay_sec: f64,
 }
 
@@ -35,14 +36,13 @@ impl LatencyComponents {
         self.decoder_padding_sec
             + self.separation_alignment_sec
             + self.resampler_delay_sec
-            + self.analysis_window_center_sec
             + self.pitch_shifter_delay_sec
     }
 
-    /// Delays that elapse in real (device) time: analysis window centre and pitch shifter.
+    /// Delays that elapse in real (device) time: the pitch shifter.
     #[must_use]
     pub fn real_time_sec(&self) -> f64 {
-        self.analysis_window_center_sec + self.pitch_shifter_delay_sec
+        self.pitch_shifter_delay_sec
     }
 
     /// Offsets measured on the song timeline: decoder padding, separation and resampler.
@@ -154,7 +154,7 @@ impl DeviceTimingModel {
     }
 
     /// Maps a captured audio sample frame (e.g. window centre) to the calibrated
-    /// song timeline position in seconds. Real-time delays (loopback, manual, analysis,
+    /// song timeline position in seconds. Real-time delays (loopback, manual,
     /// pitch shifter) are removed before scaling by playback speed; song-time offsets after.
     #[must_use]
     pub fn capture_frame_to_song_sec(&self, capture_frame: i64) -> f64 {
@@ -240,8 +240,7 @@ mod tests {
             decoder_padding_sec: 0.03,
             separation_alignment_sec: 0.01,
             resampler_delay_sec: 0.01,
-            analysis_window_center_sec: 0.06,
-            pitch_shifter_delay_sec: 0.04,
+            pitch_shifter_delay_sec: 0.10,
         };
         assert!((components.real_time_sec() - 0.10).abs() < 1e-12);
         assert!((components.song_time_sec() - 0.05).abs() < 1e-12);
