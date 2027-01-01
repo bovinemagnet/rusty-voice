@@ -153,8 +153,11 @@ impl YinDetector {
         let w = n - self.max_tau - 1;
         self.diff[0] = 0.0;
         for tau in 1..=self.max_tau {
+            // The samples compared lie around the centre of the window for every
+            // tau, as that is the time the estimate is given.
+            let first = (n - w - tau) / 2;
             let mut acc = 0.0_f32;
-            for j in 0..w {
+            for j in first..first + w {
                 let delta = (slice[j] - dc) - (slice[j + tau] - dc);
                 acc += delta * delta;
             }
@@ -386,6 +389,39 @@ mod tests {
                 "target={target_hz} Hz measured={measured:.2} Hz err={err:.2} cents"
             );
             assert!(est.confidence > 0.85);
+        }
+    }
+
+    /// A frame has the time of its window's centre, so a change of note must be
+    /// heard when it reaches the centre, whatever the pitch.
+    #[test]
+    fn a_change_of_note_is_heard_at_the_centre_of_the_window() {
+        let sr = 48_000;
+        let mut det = YinDetector::new(YinConfig::for_sample_rate(sr));
+        let n = det.config().window_size;
+        for low_hz in [220.0, 440.0, 880.0] {
+            let middle_hz = low_hz * 2.0_f64.powf(0.125);
+            let low = rich_vocal_wave(low_hz, sr, n, 0.5);
+            let high = rich_vocal_wave(low_hz * 2.0_f64.powf(0.25), sr, n, 0.5);
+            let mut heard = |at: usize| {
+                let window: Vec<f32> = low[..at].iter().chain(&high[at..]).copied().collect();
+                det.detect(&window).freq_hz
+            };
+            // Slide the change through the window: the last place where the new note
+            // is heard, and the first where the old one is.
+            let places: Vec<usize> = (0..=n).step_by(64).collect();
+            let new = places
+                .iter()
+                .rfind(|&&at| heard(at).is_some_and(|hz| hz > middle_hz));
+            let old = places
+                .iter()
+                .find(|&&at| heard(at).is_some_and(|hz| hz < middle_hz));
+            let change = (new.unwrap() + old.unwrap()) as f64 / 2.0;
+            let off_ms = (change - n as f64 / 2.0) / f64::from(sr) * 1_000.0;
+            assert!(
+                off_ms.abs() < 3.0,
+                "{low_hz} Hz: heard {off_ms:+.1} ms from the centre"
+            );
         }
     }
 

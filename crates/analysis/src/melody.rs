@@ -35,8 +35,13 @@ impl std::error::Error for AnalysisError {}
 
 /// Proposed 10 ms analysis hop (PRD Section 5).
 pub const ANALYSIS_HOP_SEC: f64 = 0.010;
+/// Samples in each analysis window of a full mix.
+const MIX_WINDOW: usize = 4096;
+/// How loud the sound must be, against the level it soon reaches, for a phrase to
+/// have begun: a quarter, or 12 dB below.
+const PHRASE_START_LEVEL: f32 = 0.25;
 /// Analysis algorithm version used for cache invalidation.
-pub const ANALYSIS_ALGORITHM_VERSION: &str = "melody-v1";
+pub const ANALYSIS_ALGORITHM_VERSION: &str = "melody-v2";
 
 /// Input mode selected for offline song analysis (ANA-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -260,7 +265,7 @@ impl SongAnalyzer {
         }
         on_progress(0.35);
 
-        let (contour, frame_ambiguous) = match mode {
+        let (mut contour, mut frame_ambiguous) = match mode {
             AnalysisInputMode::IsolatedVocal => {
                 self.track_isolated_contour(&mono_target, sample_rate_hz, cancel_flag, |p| {
                     on_progress(0.35 + 0.50 * p);
@@ -286,6 +291,12 @@ impl SongAnalyzer {
             return Err(AnalysisError::Cancelled);
         }
         on_progress(0.90);
+        drop_frames_before_phrases(
+            &mut contour,
+            &mut frame_ambiguous,
+            &mono_target,
+            self.segmentation.max_gap_bridge_sec,
+        );
         let notes = segment_contour_to_notes(&contour, &frame_ambiguous, self.segmentation);
         let range_summary = compute_range_summary(&notes);
         let quality_state = classify_quality(&range_summary, &notes);
@@ -411,7 +422,7 @@ impl SongAnalyzer {
         F: FnMut(f32),
     {
         let hop = ((f64::from(sample_rate_hz) * ANALYSIS_HOP_SEC).round() as usize).max(64);
-        let win = 4096usize;
+        let win = MIX_WINDOW;
         if vocal_mono.len() < win {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -557,6 +568,64 @@ impl SongAnalyzer {
         }
         on_progress(1.0);
         Ok((contour, ambiguous))
+    }
+}
+
+/// Clears the pitch of frames before the sound of a phrase has reached their centre.
+///
+/// A window is long, and after a quiet rest its pitch is found as soon as the phrase
+/// fills a small part of it. That put the start of the phrase up to half a window
+/// early. Only frames after a rest too long to bridge are looked at, so no note is
+/// split, and a phrase over a backing as loud as itself is left as it was found.
+fn drop_frames_before_phrases(
+    contour: &mut [PitchFrame],
+    ambiguous: &mut [bool],
+    mono: &[f32],
+    max_gap_bridge_sec: f64,
+) {
+    let [first, second, ..] = contour else {
+        return;
+    };
+    let hop = (second.frame_index - first.frame_index) as usize;
+    let hop_sec = second.time_sec - first.time_sec;
+    let longest_bridge = (max_gap_bridge_sec / hop_sec).round() as usize;
+    // Level of the hop of sound that ends at a sample.
+    let level = |end: usize| {
+        let end = end.min(mono.len());
+        let hop_samples = &mono[end.saturating_sub(hop)..end];
+        (hop_samples.iter().map(|s| s * s).sum::<f32>() / hop as f32).sqrt()
+    };
+
+    let mut rest = usize::MAX;
+    let mut idx = 0;
+    while idx < contour.len() {
+        if contour[idx].midi.is_none() {
+            rest = rest.saturating_add(1);
+            idx += 1;
+            continue;
+        }
+        if rest > longest_bridge {
+            // At most half a window, as the first one held some of the phrase.
+            let last = (idx + MIX_WINDOW / 2 / hop).min(contour.len());
+            while idx < last && contour[idx].midi.is_some() {
+                let centre = contour[idx].frame_index as usize;
+                let reached = (centre..centre + MIX_WINDOW)
+                    .step_by(hop)
+                    .map(level)
+                    .fold(0.0, f32::max);
+                if level(centre) >= PHRASE_START_LEVEL * reached {
+                    break;
+                }
+                contour[idx].freq_hz = None;
+                contour[idx].midi = None;
+                contour[idx].voicing = 0.0;
+                contour[idx].confidence = 0.0;
+                ambiguous[idx] = false;
+                idx += 1;
+            }
+        }
+        rest = 0;
+        idx += 1;
     }
 }
 
@@ -808,6 +877,49 @@ mod tests {
         let w = 2.0 * PI * freq_hz * t;
         (0.55 * w.sin() + 0.28 * (2.0 * w).sin() + 0.12 * (3.0 * w).sin() + 0.05 * (4.0 * w).sin())
             as f32
+    }
+
+    /// A phrase after a rest starts when the voice does, not when a long analysis
+    /// window first reaches it. Hiss fills the rests; for an isolated vocal it is
+    /// below the level at which the analysis finds pitches in the hiss itself.
+    #[test]
+    fn a_phrase_after_a_rest_does_not_start_before_the_voice() {
+        let sr = 48_000_u32;
+        for (mode, hiss_level) in [
+            (AnalysisInputMode::FullMix, 0.02),
+            (AnalysisInputMode::IsolatedVocal, 0.002),
+        ] {
+            for freq_hz in [220.0, 440.0, 880.0] {
+                for at in [1.5, 1.503, 1.506] {
+                    let mut noise = 7_u32;
+                    let stereo: Vec<f32> = (0..3 * sr)
+                        .flat_map(|i| {
+                            let t = f64::from(i) / f64::from(sr);
+                            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            let hiss = (noise >> 16) as f32 / 65_536.0 - 0.5;
+                            let voice = if (at..at + 1.0).contains(&t) {
+                                synth_voice_sample(freq_hz, t - at) * 0.4
+                            } else {
+                                0.0
+                            };
+                            [voice + hiss_level * hiss; 2]
+                        })
+                        .collect();
+                    let (result, _) =
+                        SongAnalyzer::default().analyze_stereo(&stereo, sr, mode, |_| {});
+                    let note = result
+                        .notes
+                        .iter()
+                        .find(|n| n.duration_sec() > 0.5)
+                        .expect("the phrase is found");
+                    let off_ms = (note.start_sec - at) * 1_000.0;
+                    assert!(
+                        (-10.0..=12.0).contains(&off_ms),
+                        "{mode:?}, {freq_hz} Hz at {at} s: starts {off_ms:+.1} ms from the voice"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1088,7 +1200,7 @@ mod tests {
     /// `ANALYSIS_ALGORITHM_VERSION`, or older analyses are not offered again.
     #[test]
     fn segmentation_settings_belong_to_the_algorithm_version() {
-        assert_eq!(ANALYSIS_ALGORITHM_VERSION, "melody-v1");
+        assert_eq!(ANALYSIS_ALGORITHM_VERSION, "melody-v2");
         assert_eq!(
             SegmentationConfig::default(),
             SegmentationConfig {
