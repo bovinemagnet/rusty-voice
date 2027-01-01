@@ -48,7 +48,14 @@ Options:
   -h, --help                    Print this help message";
 
 /// Parses command-line arguments (excluding `argv[0]`).
-pub fn parse_cli_args(args: &[String], ui_test_enabled: bool) -> Result<LaunchMode, String> {
+///
+/// `--gpui` is refused here if the build has no GPUI frontend, so that this can be tested
+/// without starting the app (Plan 52).
+pub fn parse_cli_args(
+    args: &[String],
+    ui_test_enabled: bool,
+    gpui_enabled: bool,
+) -> Result<LaunchMode, String> {
     let mut frontend: Option<Frontend> = None;
     let mut smoke_check: Option<PathBuf> = None;
     let mut ui_test_dir: Option<PathBuf> = None;
@@ -105,6 +112,14 @@ pub fn parse_cli_args(args: &[String], ui_test_enabled: bool) -> Result<LaunchMo
         }
     }
 
+    if frontend == Some(Frontend::Gpui) && !gpui_enabled {
+        return Err(
+            "GPUI frontend is not enabled in this build. Rebuild with: cargo run -p rusty-voice-desktop --features gpui -- --gpui\n\
+             For --ui-test-data-dir, rebuild with --features \"gpui,ui-test\"."
+                .into(),
+        );
+    }
+
     if let Some(data_dir) = smoke_check {
         if ui_test_dir.is_some() {
             return Err("Cannot combine --smoke-check-offline with --ui-test-data-dir.".into());
@@ -134,19 +149,19 @@ mod tests {
     #[test]
     fn defaults_to_egui_and_supports_explicit_egui_and_gpui_flags() {
         assert_eq!(
-            parse_cli_args(&[], false),
+            parse_cli_args(&[], false, true),
             Ok(LaunchMode::Native {
                 frontend: Frontend::Egui
             })
         );
         assert_eq!(
-            parse_cli_args(&s(&["--egui"]), false),
+            parse_cli_args(&s(&["--egui"]), false, true),
             Ok(LaunchMode::Native {
                 frontend: Frontend::Egui
             })
         );
         assert_eq!(
-            parse_cli_args(&s(&["--gpui"]), false),
+            parse_cli_args(&s(&["--gpui"]), false, true),
             Ok(LaunchMode::Native {
                 frontend: Frontend::Gpui
             })
@@ -155,32 +170,54 @@ mod tests {
 
     #[test]
     fn rejects_conflicting_frontend_flags_and_unknown_args() {
-        assert!(parse_cli_args(&s(&["--egui", "--gpui"]), false).is_err());
-        assert!(parse_cli_args(&s(&["--gpui", "--egui"]), false).is_err());
-        assert!(parse_cli_args(&s(&["--bogus"]), false).is_err());
+        assert!(parse_cli_args(&s(&["--egui", "--gpui"]), false, true).is_err());
+        assert!(parse_cli_args(&s(&["--gpui", "--egui"]), false, true).is_err());
+        assert!(parse_cli_args(&s(&["--bogus"]), false, true).is_err());
     }
 
     #[test]
     fn supports_smoke_check_and_ui_test_flags_with_frontend_selection() {
         assert_eq!(
-            parse_cli_args(&s(&["--smoke-check-offline", "/tmp/rv"]), false),
+            parse_cli_args(&s(&["--smoke-check-offline", "/tmp/rv"]), false, true),
             Ok(LaunchMode::SmokeCheckOffline {
                 data_dir: PathBuf::from("/tmp/rv"),
             })
         );
-        assert!(parse_cli_args(&s(&["--ui-test-data-dir", "/tmp/ui"]), false).is_err());
+        assert!(parse_cli_args(&s(&["--ui-test-data-dir", "/tmp/ui"]), false, true).is_err());
         assert_eq!(
-            parse_cli_args(&s(&["--gpui", "--ui-test-data-dir", "/tmp/ui"]), true),
+            parse_cli_args(&s(&["--gpui", "--ui-test-data-dir", "/tmp/ui"]), true, true),
             Ok(LaunchMode::UiTestNative {
                 frontend: Frontend::Gpui,
                 data_dir: PathBuf::from("/tmp/ui"),
             })
         );
         assert_eq!(
-            parse_cli_args(&s(&["--ui-test-data-dir", "/tmp/ui", "--egui"]), true),
+            parse_cli_args(&s(&["--ui-test-data-dir", "/tmp/ui", "--egui"]), true, true),
             Ok(LaunchMode::UiTestNative {
                 frontend: Frontend::Egui,
                 data_dir: PathBuf::from("/tmp/ui"),
+            })
+        );
+    }
+
+    #[test]
+    fn refuses_gpui_in_a_build_without_it() {
+        for args in [
+            &["--gpui"][..],
+            &["--gpui", "--ui-test-data-dir", "/tmp/ui"],
+            &["--smoke-check-offline", "/tmp/rv", "--gpui"],
+        ] {
+            let refused = parse_cli_args(&s(args), true, false).unwrap_err();
+            assert!(refused.contains("not enabled in this build"), "{refused}");
+        }
+        assert_eq!(
+            parse_cli_args(&s(&["--gpui", "--help"]), false, false),
+            Ok(LaunchMode::Help)
+        );
+        assert_eq!(
+            parse_cli_args(&[], false, false),
+            Ok(LaunchMode::Native {
+                frontend: Frontend::Egui
             })
         );
     }

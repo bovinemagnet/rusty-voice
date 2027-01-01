@@ -31,18 +31,23 @@ fn conflicting_egui_and_gpui_flags_exit_with_code_2() {
     );
 }
 
+/// Never starts the app itself: if a build with GPUI has replaced the program, a plain `--gpui`
+/// would open it on the real library, and wait for ever (Plan 52).
 #[cfg(not(feature = "gpui"))]
 #[test]
 fn gpui_flag_without_gpui_feature_fails_fast_with_clear_message() {
     let bin = env!("CARGO_BIN_EXE_rusty-voice");
+    let dir = tempfile::tempdir().unwrap();
     let out = Command::new(bin)
-        .arg("--gpui")
+        .args(["--gpui", "--smoke-check-offline"])
+        .arg(dir.path())
         .output()
         .expect("execute rusty-voice --gpui");
-    assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("--features gpui"),
-        "expected feature hint in stderr: {stderr}"
+        stderr.contains("not enabled in this build"),
+        "--gpui was not refused; was the program rebuilt with other features? {stderr}"
     );
+    assert!(stderr.contains("--features gpui"), "no hint: {stderr}");
+    assert_eq!(out.status.code(), Some(2));
 }

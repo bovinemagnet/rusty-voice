@@ -1,6 +1,6 @@
 # Plan 51 — A song is scored to its end
 
-Status (1 January 2027): implemented on `fix/score-the-end-of-a-song`, tested with a simulated device only. Requirements: PRA-01, AUD-03, SCO-01, HIS-01. Depends on Plans 27 and 50.
+Status (1 January 2027): merged (PR #45), tested with a simulated device only. Requirements: PRA-01, AUD-03, SCO-01, HIS-01. Depends on Plans 27 and 50.
 
 **Goal:** a song that is sung to its end, without a loop, is scored to its last note and added to the history.
 
@@ -69,7 +69,7 @@ The code was then broken on purpose in 21 ways, over several rounds. `a_song_end
 
 ## Found on the way
 
-- **A test can open the real app on the real library.** `gpui_flag_without_gpui_feature_fails_fast_with_clear_message` in `cli_dispatch.rs` starts `target/debug/rusty-voice`. If a build with the `gpui` feature replaces that program while the workspace tests run, the app opens and the test waits for ever. This happened while this plan was checked. Until it is fixed, give builds with other features their own `CARGO_TARGET_DIR`.
+- **A test can open the real app on the real library.** `gpui_flag_without_gpui_feature_fails_fast_with_clear_message` in `cli_dispatch.rs` starts `target/debug/rusty-voice`. If a build with the `gpui` feature replaces that program while the workspace tests run, the app opens and the test waits for ever. This happened while this plan was checked. [Plan 52](52-tests-never-open-the-app.md) fixes this.
 
 ## Commands
 
