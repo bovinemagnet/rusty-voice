@@ -1,6 +1,6 @@
 # Plan 53 — The pitch window is taken off once
 
-Status (1 January 2027): implemented on `fix/live-pitch-time`, tested with a simulated device and made-up tones only. Requirements: AUD-03, SCO-01; PRD section 7, item 3 ("Account for … analysis window centres … exactly once"). Depends on Plans 50 and 51.
+Status (1 January 2027): merged (PR #47), tested with a simulated device and made-up tones only. Requirements: AUD-03, SCO-01; PRD section 7, item 3 ("Account for … analysis window centres … exactly once"). Depends on Plans 50 and 51.
 
 **Goal:** live pitch, and the recordings of passes, are placed in the song where they were sung.
 
@@ -33,7 +33,7 @@ An entry on time now reads about 21 ms later than before. The fault had hidden t
 - The analysis mostly starts its notes early, by up to 20 ms.
 - The live tracker hears a low voice late, by about 25 ms at 98 Hz.
 
-Both need their own look soon, and real voices. The tones here fade in over 25 ms, which is part of these numbers.
+[Plan 54](54-entries-read-on-time.md) looks at both. Real voices are still needed. The tones here fade in over 25 ms, which is part of these numbers.
 
 ## Components
 

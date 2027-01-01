@@ -6,7 +6,7 @@ Status (25 December 2026): merged (PR #14), headless-tested only. Requirements: 
 
 **Before this plan:** each stored analysis named the versions that made it, but nothing compared them with the current ones.
 
-**Nothing is marked today.** The versions have not changed since the first commit. The marks appear once a release changes `ANALYSIS_ALGORITHM_VERSION` or the separator.
+**Nothing was marked at first,** as the versions had not changed since the first commit. [Plan 54](54-entries-read-on-time.md) is the first to change one. The marks appear once a release changes `ANALYSIS_ALGORITHM_VERSION` or the separator.
 
 ## Behaviour
 

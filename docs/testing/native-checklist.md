@@ -166,7 +166,8 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.9 | Let a song play to its end, then turn on `Loop A–B` and click `Play` | The last 8 s are looped |
 | 8.10 | With takes recorded, sing a loop whose last note is held to its end, twice round. Play the takes | The last note counts in both scores, and is heard to its end in both takes |
 | 8.11 | At full speed and without a loop, with takes recorded, sing a song to its end, and hold its last note. Look at the history, and play the take | The button shows `Pause` until the song has ended. The pass is in the history, its last note counts, and the take holds it to its end |
-| 8.12 | After calibrating, leave the microphone at the speaker, and play a song with clear entries in `Sing Along`, on `Standard`. Write down the median of the timing line | The entries are on time. The median is a little late, by up to about 50 ms, and not early |
+| 8.12 | After calibrating, leave the microphone at the speaker, and play a song with clear entries in `Sing Along`, on `Standard`. Write down the median of the timing line | The entries are on time, and the median is within about 30 ms |
+| 8.13 | Open a song analysed before Plan 54. Click `Analyse Again`, and repeat 8.12 at 50% speed on `Advanced` | The song is marked "earlier analysis" until it is analysed again. The entries are on time |
 
 ## 9. Deleting everything (Plans 39 and 40)
 
