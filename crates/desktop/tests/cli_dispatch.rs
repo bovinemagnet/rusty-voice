@@ -46,7 +46,7 @@ fn gpui_flag_without_gpui_feature_fails_fast_with_clear_message() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("not enabled in this build"),
-        "expected a refusal, or the program was built with other features: {stderr}"
+        "--gpui was not refused; was the program rebuilt with other features? {stderr}"
     );
     assert!(stderr.contains("--features gpui"), "no hint: {stderr}");
     assert_eq!(out.status.code(), Some(2));

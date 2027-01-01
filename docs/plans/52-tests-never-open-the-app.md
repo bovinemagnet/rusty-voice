@@ -10,7 +10,7 @@ Status (1 January 2027): implemented on `fix/test-opens-the-real-app`. Requireme
 
 1. A build without GPUI refuses `--gpui` while it reads its arguments, before anything starts. It still prints why, and ends with exit code 2.
 2. It now also refuses `--gpui` together with `--smoke-check-offline`, where it ignored `--gpui` before. `--gpui --help` still prints the help.
-3. The message is the same for `--ui-test-data-dir`, and names the features that it needs.
+3. In a build with `ui-test` but without GPUI, `--gpui --ui-test-data-dir` gets the same message, which names both features. Without `ui-test`, that feature is still asked for first.
 
 ## Components
 
@@ -27,8 +27,13 @@ Status (1 January 2027): implemented on `fix/test-opens-the-real-app`. Requireme
 
 ## Tests
 
+Test seams: the argument parser, and the compiled program, run only with arguments that end it.
+
+
 - `cli.rs`: `refuses_gpui_in_a_build_without_it`, without starting a program.
 - `cli_dispatch.rs`: the test above now adds `--smoke-check-offline` and a temporary folder. These arguments end the program in every build, so it cannot open the app. It also looks for the refusal itself, as the hint `--features gpui` is in the help text too.
+
+The other tests that start the program end it in every build too: `--help`, `--egui --gpui`, and `--smoke-check-offline` with a temporary folder (`plan4_journeys.rs`).
 
 The code was then broken on purpose in 2 ways: `main` always claiming to have GPUI, and a parser that does not refuse. Both are caught.
 
