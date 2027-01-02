@@ -713,6 +713,49 @@ fn an_entry_on_time_reads_on_time_against_an_analysed_song_at_half_speed() {
     }
 }
 
+/// A teacher's recorded guide, low and with audible hiss, is a melody to be scored
+/// against: one note, and rests where nobody sings.
+#[test]
+fn singing_with_a_low_isolated_guide_is_scored() {
+    let sr = 48_000_u32;
+    for hz in [98.0, 147.0, 220.0] {
+        let mut recording = vec![0.0_f32; 3 * sr as usize];
+        let guide = synth_vocal_tone(hz, 1.0, sr, 0.4, 0.0);
+        recording[sr as usize..2 * sr as usize].copy_from_slice(&guide);
+        let mut noise = 7_u32;
+        let song: Vec<f32> = recording
+            .iter()
+            .flat_map(|&v| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [v + 0.05 * ((noise >> 16) as f32 / 65_536.0 - 0.5); 2]
+            })
+            .collect();
+        let mode = AnalysisInputMode::IsolatedVocal;
+        let (analysis, _) = SongAnalyzer::default().analyze_stereo(&song, sr, mode, |_| {});
+        assert_eq!(analysis.notes.len(), 1, "{hz} Hz: {:?}", analysis.notes);
+
+        let signature = DeviceRouteSignature {
+            input_device_id: "usb-mic".into(),
+            input_channel: 0,
+            output_device_id: "wired-hp".into(),
+            input_sample_rate_hz: sr,
+            output_sample_rate_hz: sr,
+            input_buffer_frames: Some(256),
+            output_buffer_frames: Some(256),
+            route_description: "wired".into(),
+        };
+        let mut timing = DeviceTimingModel::new(signature, LatencyComponents::default());
+        timing.set_anchor(0, 0.0);
+        let samples = replay_simulated_capture(&recording, sr, sr, 0.0, &timing);
+        let summary = score_phrase(&analysis.notes, &samples, ScoringConfig::default(), &[]);
+        assert!(
+            summary.overall_score.is_some_and(|score| score > 95.0),
+            "{hz} Hz: {:?}",
+            summary.overall_score
+        );
+    }
+}
+
 #[test]
 fn entry_after_short_rest_is_judged_in_replay() {
     // A 200 ms rest after a phrase sung to its end: the tracker's voicing tail

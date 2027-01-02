@@ -168,6 +168,7 @@ sqlite3 "$HOME/rusty-voice-check/Library/Application Support/rusty-voice/library
 | 8.11 | At full speed and without a loop, with takes recorded, sing a song to its end, and hold its last note. Look at the history, and play the take | The button shows `Pause` until the song has ended. The pass is in the history, its last note counts, and the take holds it to its end |
 | 8.12 | After calibrating, leave the microphone at the speaker, and play a song with clear entries in `Sing Along`, on `Standard`. Write down the median of the timing line | The entries are on time, and the median is within about 30 ms |
 | 8.13 | Open a song analysed before Plan 54. Click `Analyse Again`, and repeat 8.12 at 50% speed on `Advanced` | The song is marked "earlier analysis" until it is analysed again. The entries are on time |
+| 8.14 | Record a low voice alone, with rests, in an ordinary room. Import it as an isolated vocal, and sing along with it | The rests have no notes, or few. The sung notes are not marked as uncertain, and the attempt has a score |
 
 ## 9. Deleting everything (Plans 39 and 40)
 

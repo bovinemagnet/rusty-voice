@@ -1,6 +1,6 @@
 # Plan 54 — Entries on time read as on time
 
-Status (2 January 2027): implemented on `fix/entries-read-on-time`, tested with made-up tones and a simulated capture only. Requirements: ANA-03, AUD-03, SCO-01; PRD section 7, item 3. Depends on [Plan 53](53-pitch-window-once.md).
+Status (2 January 2027): merged (PR #48), tested with made-up tones and a simulated capture only. Requirements: ANA-03, AUD-03, SCO-01; PRD section 7, item 3. Depends on [Plan 53](53-pitch-window-once.md).
 
 **Goal:** a singer who enters on the note is told so, at every level and speed, in a full mix or over a clean isolated vocal. An isolated vocal with audible hiss is not covered, see below.
 
@@ -75,7 +75,7 @@ The test for the start of a phrase uses a tenth of the hiss for an isolated voca
 
 ## Found on the way
 
-**Hiss is taken for singing when the voice is alone.** In an analysis of an isolated vocal, hiss above about -46 dBFS was given a pitch in every frame of a rest, and made-up notes that are not scored. A phrase after such a rest still starts up to 42 ms early, and may not be judged as an entry, as the notes before it leave no rest. This has its own cause, and is not fixed here.
+**Hiss is taken for singing when the voice is alone.** In an analysis of an isolated vocal, hiss above about -46 dBFS was given a pitch in every frame of a rest, and made-up notes that are not scored. A phrase after such a rest still starts up to 42 ms early, and may not be judged as an entry, as the notes before it leave no rest. This has its own cause, and is not fixed here. [Plan 55](55-one-voice-in-an-isolated-vocal.md) fixes it.
 
 ## Known limitations
 
