@@ -920,6 +920,7 @@ mod tests {
         for (mode, sr, hiss_level) in [
             (AnalysisInputMode::FullMix, 44_100_u32, 0.04),
             (AnalysisInputMode::FullMix, 48_000, 0.02),
+            (AnalysisInputMode::IsolatedVocal, 48_000, 0.002),
             (AnalysisInputMode::IsolatedVocal, 44_100, 0.05),
             (AnalysisInputMode::IsolatedVocal, 48_000, 0.05),
         ] {

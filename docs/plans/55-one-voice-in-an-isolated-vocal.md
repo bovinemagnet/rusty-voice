@@ -29,7 +29,7 @@ Share of the frames of 20 s of noise alone at -34 dBFS, by how near the sound is
 | Rumble (below 200 Hz) | 0.33 | 0.53 | 0.84 | 1.20 |
 | Duets, by kind | 0.15 to 0.29 | 0.15 to 0.34 | 0.27 to 0.51 | 0.53 to 0.64 |
 
-The tone at the detected pitch was 0.058 of the strongest harmonic or more for one voice, even with its fundamental cut by 15 dB. For two voices it was 0.028 or less in nine frames of ten, for nearly every kind.
+The tone at the detected pitch was 0.058 of the strongest harmonic or more for one voice, even with its fundamental cut by 15 dB. For two voices it was 0.026 or less in nine frames of ten, for most kinds, with no hiss or at -36 dBFS. Where it was more, the detector had mostly settled on one of the voices. This was measured at the exact pitch; the code uses the nearest point of the spectrum, which the table below and the tests cover.
 
 Share of the sung time that can be scored, at nine pitches from 98 to 440 Hz, in three timbres, with and without vibrato, at 44.1 and 48 kHz:
 
@@ -41,6 +41,7 @@ Share of the sung time that can be scored, at nine pitches from 98 to 440 Hz, in
 | Two voices, equally loud | None | 1% | 1% |
 | Two voices, one 3 dB softer | None | 6% | 7% |
 | Two voices, one 6 dB softer | None | 14% | 18% |
+| Two voices, one octave apart | None | 32% | 74% |
 | Two voices, two octaves apart | None | 27% | 80% |
 
 - White noise, pink noise and breath now get no pitch at all, from -44 to -26 dBFS. Phrases start 4 ms early to 16 ms late at every level of hiss.
@@ -63,7 +64,7 @@ Share of the sung time that can be scored, at nine pitches from 98 to 440 Hz, in
 Test seams: made-up sound, and `replay_simulated_capture`.
 
 - `crates/analysis/src/melody.rs`: `hiss_in_an_isolated_vocal_is_not_given_a_pitch`, `a_single_voice_is_reliable_however_low_it_is`, and `two_voices_are_ambiguous_at_every_interval`. The last passed before, and guards against going too far.
-- `a_phrase_after_a_rest_does_not_start_before_the_voice` now has 25 times the hiss for an isolated vocal, and both sample rates. Plan 54 had to use less.
+- `a_phrase_after_a_rest_does_not_start_before_the_voice` now also has 25 times the hiss for an isolated vocal, at both sample rates. Plan 54 could only test it with little.
 - `crates/fixtures/tests/prd_acceptance.rs`: `singing_with_a_low_isolated_guide_is_scored`. It was written after the code, and seen to fail with the code of `main`, and with only the first fault fixed.
 - `segmentation_settings_belong_to_the_algorithm_version` now expects `melody-v3`.
 
@@ -71,8 +72,9 @@ The code was then broken on purpose in 5 ways. All are caught.
 
 ## Known limitations
 
-- **Low rumble is still given pitches** in about a fifth of its frames, and not nine in ten. They now make more, shorter notes: 20 in 10 s, where there were 2 to 5. None can be scored.
-- Two voices two octaves apart are now taken for one, as their sound is that of one voice with a strong fourth harmonic. An octave apart they already were.
+- **Low rumble is still given pitches** in about a fifth of its frames, and not nine in ten. They now make more, shorter notes: 13 to 20 in 10 s, where there were 2 to 13. Noise mostly at 20 to 30 Hz keeps a pitch in 7 to 12% of its frames. None of these notes can be scored.
+- With hiss as loud as -26 dBFS, 10 of 108 single voices give no note, before and now.
+- **Two voices one or two octaves apart are now mostly taken for one,** the lower, as their sound is that of one voice with some stronger harmonics. Before, they were mostly uncertain, as any low voice was.
 - Where one of two voices is much softer, slightly more of the time is scored, and sometimes at a pitch that neither sings: in 79 of 648 cases and not 68, at 6 dB softer with no hiss.
 - A low voice whose fundamental was removed, as by a telephone or a strong low cut, is still uncertain. How common that is in real recordings was not measured.
 - The limits of 0.65 and 26 dB come from made-up sound.
